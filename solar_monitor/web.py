@@ -124,6 +124,7 @@ class DashboardServer(ThreadingHTTPServer):
     """HTTP server holding the database path, time zone, clock and static-file version for handlers."""
 
     daemon_threads = True
+    request_queue_size = 128
 
     def __init__(
         self,
