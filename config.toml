@@ -1,0 +1,16 @@
+# Settings that say nothing about the household. Safe to commit.
+# Private values (PVS serial and address, site name, bill details) go in .env; see .env.example.
+
+[pvs]
+# Seconds between polls, 300 to 600 (other values are clamped). The PVS refreshes panel data
+# every 5 minutes, and the panel alarms and outage detection assume that pace.
+poll_seconds = 300
+
+[site]
+# IANA time zone for "today" and history charts, e.g. "America/Los_Angeles". Empty = this computer's.
+timezone = ""
+
+[dashboard]
+# 0.0.0.0 = reachable from other devices on the home Wi-Fi.
+host = "0.0.0.0"
+port = 8080

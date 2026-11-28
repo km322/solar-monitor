@@ -1,0 +1,46 @@
+# PG&E charges shared by all residential schedules. Source research: docs/pge-billing-spec.md (section 3.3).
+# Every value cites a PG&E or CPUC source; "status" says how it was checked.
+retrieved = 2026-11-27
+review_by = 2026-12-31          # PG&E's Annual Electric True-Up changes rates on 2027-01-01
+expected_change = 2027-01-01
+
+[sources]
+ETOUC = "https://www.pge.com/tariffs/assets/pdf/tariffbook/ELEC_SCHEDS_E-TOU-C.pdf"
+AL7797 = "https://www.pge.com/tariffs/assets/pdf/adviceletter/ELEC_7797-E.pdf"
+AL7846 = "https://www.pge.com/tariffs/assets/pdf/adviceletter/ELEC_7846-E.pdf"
+CDTFA = "https://cdtfa.ca.gov/taxes-and-fees/special-taxes-and-fees-tax-rates/"
+CC_PAGE = "https://www.pge.com/en/account/billing-and-assistance/understand-your-bill/california-climate-credit.html"
+
+# NEM2 non-bypassable charges ($/kWh), charged on hourly net imports; exports are credited net of them.
+[[nbc]]
+start = 2026-01-01
+total_non_care = 0.03445
+total_medical_baseline = 0.02854   # derived: total minus wildfire fund 0.00591
+status = "derived"
+src = ["AL7797"]
+
+[[nbc]]
+start = 2026-03-01
+total_non_care = 0.01230           # PPP 0.00614 + ND -0.00002 + CTC 0.00027 + WFC 0.00591
+total_medical_baseline = 0.00639   # derived: total minus wildfire fund
+status = "verified"
+src = ["ETOUC", "AL7846"]
+
+# California Electrical Energy Surcharge, shown on bills as "Energy Commission Tax".
+[state_surcharge]
+start = 2019-01-01
+rate_per_kwh = 0.00030
+status = "verified"
+src = ["CDTFA"]
+
+[[climate_credit]]
+bill_month = "2026-08"
+amount = 36.18
+status = "verified"
+src = ["CC_PAGE"]
+
+[[climate_credit]]
+bill_month = "2026-09"
+amount = 36.18
+status = "verified"
+src = ["CC_PAGE"]

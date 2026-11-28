@@ -1,0 +1,14 @@
+{
+  "/sys/livedata/time": "1775820600",
+  "/sys/livedata/pv_p": "2.971486",
+  "/sys/livedata/pv_en": "11992.030273",
+  "/sys/livedata/net_p": "-1.44736",
+  "/sys/livedata/net_en": "-5843.060059",
+  "/sys/livedata/site_load_p": "1.524126",
+  "/sys/livedata/site_load_en": "6148.970215",
+  "/sys/livedata/ess_en": "nan",
+  "/sys/livedata/ess_p": "nan",
+  "/sys/livedata/soc": "nan",
+  "/sys/livedata/backupTimeRemaining": "0",
+  "/sys/livedata/midstate": "2"
+}

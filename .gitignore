@@ -1,0 +1,17 @@
+# Private settings and personal data: never commit
+.env
+config.local.toml
+.env.*
+!.env.example
+captures/
+data/
+logs/
+
+# Python and tooling
+__pycache__/
+*.pyc
+.venv/
+.ruff_cache/
+
+# macOS
+.DS_Store

@@ -1,0 +1,13 @@
+[project]
+name = "solar-monitor"
+version = "0.1.0"
+description = "Local logger and dashboard for a SunPower PVS solar system"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]

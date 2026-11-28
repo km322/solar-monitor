@@ -1,0 +1,192 @@
+/** Shared page widgets: chart tooltip, info popover, tiles, tables and the banner. */
+
+import { $, el, icon, setChildren } from "./dom.js";
+
+const tooltip = $("tooltip");
+const popover = $("popover");
+let popoverAnchor = null;
+
+/** Where floating layers must live to be visible: the open modal dialog (top layer), else the page. */
+function topLayerHost(node) {
+  return (node && node.closest && node.closest("dialog[open]")) || document.body;
+}
+
+/** Put the tooltip and popover back on the page (after the dialog that held them closes). */
+export function returnOverlaysToPage() {
+  document.body.append(tooltip, popover);
+}
+
+export function showTooltip(event, title, rows, notes = []) {
+  tooltip.replaceChildren(el("div", { className: "tt-title", text: title }));
+  for (const row of rows) {
+    const key = el("span", { className: "tt-key", "aria-hidden": "true" });
+    key.style.background = row.color || "transparent";
+    tooltip.append(el("div", { className: "tt-row" }, [el("strong", { text: row.value }), el("span", { className: "tt-label" }, [key, row.label])]));
+  }
+  for (const note of notes) tooltip.append(el("div", { className: "tt-note", text: note }));
+  const host = topLayerHost(event.target);
+  if (tooltip.parentNode !== host) host.append(tooltip);
+  tooltip.hidden = false;
+  const box = tooltip.getBoundingClientRect();
+  let x;
+  let y;
+  if (event.type.startsWith("pointer")) {
+    x = event.clientX + 16;
+    y = event.clientY - box.height - 14;
+  } else {
+    const target = event.target.getBoundingClientRect();
+    x = target.left + target.width / 2 + 10;
+    y = target.top + 10;
+  }
+  if (x + box.width > window.innerWidth - 8) x = Math.max(8, x - box.width - 32);
+  if (y < 8) y = 8;
+  tooltip.style.left = `${x}px`;
+  tooltip.style.top = `${y}px`;
+}
+
+export function hideTooltip() {
+  tooltip.hidden = true;
+}
+
+function openPopover(anchor, title, content) {
+  closePopover();
+  const close = el("button", { type: "button", className: "icon-btn icon-btn-sm", "aria-label": "Close", onclick: closePopover }, [icon("close")]);
+  setChildren(popover, [el("div", { className: "pop-head" }, [el("strong", { text: title }), close]), ...content]);
+  popover.setAttribute("aria-label", title);
+  const host = topLayerHost(anchor);
+  if (popover.parentNode !== host) host.append(popover);
+  popover.hidden = false;
+  popoverAnchor = anchor;
+  anchor.setAttribute("aria-expanded", "true");
+  placePopover();
+  close.focus({ preventScroll: true });
+}
+
+export const isPopoverOpen = () => popoverAnchor !== null;
+
+/**
+ * Keep the popover next to its anchor (below it, or above when there is no room).
+ * It closes when the anchor scrolled out of view or a re-render replaced it.
+ */
+export function placePopover() {
+  if (!popoverAnchor) return;
+  if (!popoverAnchor.isConnected) {
+    closePopover();
+    return;
+  }
+  const a = popoverAnchor.getBoundingClientRect();
+  if (a.bottom < 0 || a.top > window.innerHeight) {
+    closePopover();
+    return;
+  }
+  const box = popover.getBoundingClientRect();
+  const x = Math.min(Math.max(12, a.left + a.width / 2 - box.width / 2), window.innerWidth - box.width - 12);
+  let y = a.bottom + 8;
+  if (y + box.height > window.innerHeight - 12) y = Math.max(12, a.top - box.height - 8);
+  popover.style.left = `${x}px`;
+  popover.style.top = `${y}px`;
+}
+
+export function closePopover() {
+  if (!popoverAnchor) return;
+  popover.hidden = true;
+  popoverAnchor.setAttribute("aria-expanded", "false");
+  const anchor = popoverAnchor;
+  popoverAnchor = null;
+  if (popover.contains(document.activeElement)) anchor.focus({ preventScroll: true });
+}
+
+function wirePopover(button, title, build) {
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (popoverAnchor === button) closePopover();
+    else openPopover(button, title, build());
+  });
+  return button;
+}
+
+export function infoButton(title, build) {
+  const button = el("button", { type: "button", className: "info-btn", "aria-label": `About ${title}`, "aria-expanded": "false" }, [icon("info")]);
+  return wirePopover(button, title, build);
+}
+
+/** The "Same scale" cue on a fixed-axis chart; it doubles as the chart's info button. */
+export function scalePill(title, build) {
+  const button = el(
+    "button",
+    { type: "button", className: "scale-pill", "aria-label": `Same scale. About ${title}`, "aria-expanded": "false" },
+    [icon("lock"), el("span", { text: "Same scale" })]
+  );
+  return wirePopover(button, title, build);
+}
+
+/** Page-wide popover behavior: a click outside or Escape closes it, scrolling keeps it placed. */
+export function initOverlays() {
+  document.addEventListener("click", (event) => {
+    if (popoverAnchor && !popover.contains(event.target)) closePopover();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && popoverAnchor) {
+      event.preventDefault();
+      closePopover();
+    }
+  });
+  document.addEventListener("scroll", placePopover, { passive: true, capture: true });
+}
+
+export function defList(pairs) {
+  return el("dl", { className: "pop-dl" }, pairs.flatMap(([term, text]) => [el("dt", { text: term }), el("dd", { text })]));
+}
+
+export function tile({ kind, iconNode, label, value, unit, extra }) {
+  return el("div", { className: `tile tile-${kind}` }, [
+    el("span", { className: "tile-icon", "aria-hidden": "true" }, [iconNode]),
+    el("p", { className: "tile-label", text: label }),
+    el("p", { className: "tile-value" }, [value, unit ? el("span", { className: "unit", text: unit }) : null]),
+    extra ? el("div", { className: "tile-extra" }, [extra]) : null,
+  ]);
+}
+
+/** The small "label  amount" lines under a cost figure; null entries are left out. */
+export function costLines(lines) {
+  return el(
+    "dl",
+    { className: "cost-lines" },
+    lines.map((line) => line && el("div", { className: "cost-line" }, [el("dt", { text: line[0] }), el("dd", { text: line[1] })]))
+  );
+}
+
+/** A table row's heading for a chart bucket. */
+export const rowTitle = (bucket) => `${bucket.tooltipTitle || bucket.label}${bucket.estimated ? " (estimated)" : ""}`;
+
+/**
+ * A plain data table. head: column titles; rows and foot: [row title, ...cells].
+ * Null titles and cells are left out (optional columns).
+ */
+export function dataTable({ head, rows, foot = null }) {
+  const row = ([title, ...cells]) =>
+    el("tr", {}, [el("th", { scope: "row", text: title }), ...cells.map((text) => (text === null ? null : el("td", { text })))]);
+  return el("table", {}, [
+    el("thead", {}, el("tr", {}, head.map((text) => (text === null ? null : el("th", { scope: "col", text }))))),
+    el("tbody", {}, rows.map(row)),
+    foot ? el("tfoot", {}, row(foot)) : null,
+  ]);
+}
+
+export function setBanner(message) {
+  const banner = $("banner");
+  banner.replaceChildren();
+  if (message) banner.append(icon("wifiOff"), el("span", { text: message }));
+  banner.hidden = !message;
+}
+
+export function reportLoadError(error) {
+  console.error(error);
+  setBanner("Can't load the latest numbers. Is the solar computer on? Trying again every minute.");
+}
+
+export function setSiteName(now) {
+  if (!now || !now.site_name) return;
+  $("site-name").textContent = now.site_name;
+  document.title = now.site_name;
+}

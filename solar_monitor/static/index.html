@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Solar">
+  <title>Solar</title>
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/static/icon.svg">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#home">
+        <svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true" focusable="false">
+          <circle class="bm-sun" cx="27" cy="12" r="6"/>
+          <path class="bm-rays" d="M27 2.5v2M27 19.5v2M17.5 12h2M34.5 12h2M20.3 5.3l1.4 1.4M32.3 17.3l1.4 1.4M20.3 18.7l1.4-1.4M32.3 6.7l1.4-1.4"/>
+          <path class="bm-roof" d="M4 23.5 15 14l11 9.5"/>
+          <path class="bm-house" d="M7 21.5V35h16V21.5"/>
+          <path class="bm-door" d="M13 35v-6h4v6"/>
+        </svg>
+        <span id="site-name">Solar</span>
+      </a>
+      <nav class="tabs" aria-label="Sections">
+        <a href="#home" id="tab-home" data-view="home">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3.5 11 12 4l8.5 7M6 9.5V20h12V9.5M10 20v-5.5h4V20"/></svg>
+          <span>Home</span>
+        </a>
+        <a href="#history" id="tab-history" data-view="history">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 4v16h16M8.5 16.5v-4M12.5 16.5V8M16.5 16.5v-6.5"/></svg>
+          <span>History</span>
+        </a>
+        <a href="#panels" id="tab-panels" data-view="panels">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 4h14l1.5 11h-17ZM9.6 4l-.6 11M14.4 4l.6 11M4.3 9.5h15.4M12 15v4.5M8 19.5h8"/></svg>
+          <span>Panels</span>
+        </a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="banner" id="banner" role="status" hidden></div>
+
+  <main>
+    <section id="view-home" class="view" aria-labelledby="home-heading">
+      <h1 class="sr-only" id="home-heading">Home</h1>
+      <div class="status-line" id="status-line"></div>
+      <div class="card scene-card">
+        <div id="scene-holder"></div>
+        <div class="readout" id="readout" hidden></div>
+      </div>
+      <section class="health" id="home-health" aria-label="Panel health" hidden></section>
+
+      <div class="section-head">
+        <h2 id="today-title">Today</h2>
+        <span id="today-info"></span>
+      </div>
+      <div class="tiles" id="today-tiles"></div>
+
+      <section class="card money" id="money" aria-labelledby="money-title" hidden></section>
+
+      <article class="card chart-card" id="today-card">
+        <div class="card-head">
+          <h3 class="card-title">Today by hour</h3>
+          <span id="today-scale"></span>
+          <div class="legend" id="today-legend"></div>
+        </div>
+        <div class="chart" id="today-chart"></div>
+        <details class="table-view">
+          <summary>Show as a table</summary>
+          <div id="today-table"></div>
+        </details>
+      </article>
+
+      <p class="lifetime" id="lifetime"></p>
+    </section>
+
+    <section id="view-history" class="view" aria-labelledby="history-heading" hidden>
+      <h1 class="sr-only" id="history-heading">History</h1>
+      <div class="hist-controls">
+        <div class="segmented seg-range" role="group" aria-label="Time range" id="range-buttons">
+          <button type="button" data-range="day" aria-pressed="true">Day</button>
+          <button type="button" data-range="week" aria-pressed="false">Week</button>
+          <button type="button" data-range="month" aria-pressed="false">Month</button>
+          <button type="button" data-range="year" aria-pressed="false">Year</button>
+          <button type="button" data-range="lifetime" aria-pressed="false">Lifetime</button>
+        </div>
+        <div class="segmented seg-mode" role="group" aria-label="Show" id="mode-buttons" hidden>
+          <button type="button" data-mode="energy" aria-pressed="true">kWh</button>
+          <button type="button" data-mode="money" aria-pressed="false">$</button>
+        </div>
+        <div class="pager">
+          <button type="button" class="icon-btn" id="hist-prev" aria-label="Previous">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M15 5l-7 7 7 7"/></svg>
+          </button>
+          <h2 class="pager-title" id="hist-title" aria-live="polite"></h2>
+          <button type="button" class="icon-btn" id="hist-next" aria-label="Next">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 5l7 7-7 7"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="tiles" id="hist-tiles"></div>
+      <article class="card chart-card" id="hist-card">
+        <div class="card-head">
+          <h3 class="card-title" id="hist-chart-title">Energy by hour</h3>
+          <span id="hist-scale"></span>
+          <div class="legend" id="hist-legend"></div>
+        </div>
+        <div class="chart chart-tall" id="hist-chart"></div>
+        <details class="table-view" id="hist-table-view">
+          <summary>Show as a table</summary>
+          <div id="hist-table"></div>
+        </details>
+      </article>
+    </section>
+
+    <section id="view-panels" class="view" aria-labelledby="panels-heading" hidden>
+      <h1 class="sr-only" id="panels-heading">Panels</h1>
+      <section class="health" id="panels-health" aria-label="Panel health" hidden></section>
+      <div class="tiles tiles-2" id="panel-summary"></div>
+      <div class="controls-row">
+        <div class="segmented" role="group" aria-label="Color the panels by" id="metric-buttons">
+          <button type="button" data-metric="today" aria-pressed="true">Energy today</button>
+          <button type="button" data-metric="power" aria-pressed="false">Power now</button>
+        </div>
+        <div class="ramp-legend" id="ramp-legend"></div>
+      </div>
+      <div class="roof" id="roof">
+        <div class="panel-grid" id="panel-grid"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    Made by Ketan. Tip me on Venmo
+    <span class="nowrap"><a href="https://venmo.com/u/Ketan-Mittal-1" target="_blank" rel="noopener noreferrer">@Ketan-Mittal-1</a> :D</span>
+  </footer>
+
+  <dialog id="panel-dialog" aria-labelledby="pd-title">
+    <div class="pd-head">
+      <span class="pd-icon" id="pd-icon" aria-hidden="true"></span>
+      <div class="pd-heading">
+        <h2 id="pd-title">Panel</h2>
+        <div id="pd-status" class="pd-status"></div>
+      </div>
+      <button type="button" class="icon-btn" id="pd-close" aria-label="Close">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <div class="pd-body" id="pd-body"></div>
+  </dialog>
+
+  <div class="tooltip" id="tooltip" aria-hidden="true" hidden></div>
+  <div class="popover" id="popover" role="dialog" hidden></div>
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

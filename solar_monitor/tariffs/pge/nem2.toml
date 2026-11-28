@@ -1,0 +1,39 @@
+# NEM 2.0 (Net Energy Metering successor tariff) rules. Source research: docs/pge-billing-spec.md (1.3, 3.4).
+retrieved = 2026-11-27
+review_by = 2026-12-26          # next Net Surplus Compensation month is posted in late December
+
+[sources]
+NEM2 = "https://www.pge.com/tariffs/assets/pdf/tariffbook/ELEC_SCHEDS_NEM2.pdf"
+AL5257 = "https://www.pge.com/tariffs/assets/pdf/adviceletter/ELEC_5257-E.pdf"
+AL7351 = "https://www.pge.com/tariffs/assets/pdf/adviceletter/ELEC_7351-E.pdf"
+NSC = "https://www.pge.com/assets/pge/docs/clean-energy/solar/AB920-RateTable.pdf"
+
+[program]
+id = "NEM2"
+nbc_interval_minutes = 60        # AL 5257-E: NBCs on "positive net hourly consumption"
+settlement = "annual"            # charges and credits accrue and settle at the true-up
+annual_rule = "max_net_charges_nbc"   # true-up due = max(YTD net charges, YTD NBCs); AL 7351-E (medium confidence)
+leftover_credit = "zeroed"
+nsc_eligibility = "bundled_only"
+src = ["NEM2", "AL5257", "AL7351"]
+
+# Net Surplus Compensation ($/kWh of net annual surplus) by true-up month.
+[nsc]
+status = "verified"
+src = ["NSC"]
+rates = [
+  { true_up_month = "2025-11", rate = 0.03094 },
+  { true_up_month = "2025-12", rate = 0.03145 },
+  { true_up_month = "2026-01", rate = 0.03116 },
+  { true_up_month = "2026-02", rate = 0.03025 },
+  { true_up_month = "2026-03", rate = 0.02962 },
+  { true_up_month = "2026-04", rate = 0.02860 },
+  { true_up_month = "2026-05", rate = 0.02897 },
+  { true_up_month = "2026-06", rate = 0.02862 },
+  { true_up_month = "2026-07", rate = 0.03089 },
+  { true_up_month = "2026-08", rate = 0.02684 },
+  { true_up_month = "2026-09", rate = 0.02751 },
+  { true_up_month = "2026-10", rate = 0.02740 },
+  { true_up_month = "2026-11", rate = 0.02781 },
+  { true_up_month = "2026-12", rate = 0.02804 },
+]
