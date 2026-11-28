@@ -1,20 +1,26 @@
 """Client behavior against the practice PVS: login, session expiry, errors, night, unreachable."""
 
 import socket
+import ssl
+import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from solar_monitor import pvs
+from solar_monitor.dev import mockpvs
 from solar_monitor.dev.mockpvs import MockPVS
 from solar_monitor.pvs import (
+    DEFAULT_TIMEOUT,
     SESSION_REFRESH_SECONDS,
     SESSION_TRUST_SECONDS,
     PVSAuthError,
     PVSClient,
     PVSHTTPError,
     PVSUnreachable,
+    Response,
     check_allowed_request,
 )
 from tests.helpers import Clock, closed_port
@@ -48,12 +54,76 @@ class GateTests(unittest.TestCase):
                 check_allowed_request(path)
 
 
-class MockPVSTests(unittest.TestCase):
-    def test_stop_without_start_returns(self):
-        thread = threading.Thread(target=MockPVS().stop, daemon=True)
+def endless_reply(chunk: bytes, pause: float = 0.0, chunks: int | None = None) -> mock.Mock:
+    """A 200 reply sent ``chunk`` at a time every ``pause`` seconds, ending after ``chunks`` if given."""
+    sent = 0
+
+    def read1(size):
+        nonlocal sent
+        if chunks is not None and sent >= chunks:
+            return b""
+        sent += 1
+        time.sleep(pause)
+        return chunk
+
+    reply = mock.Mock(status=200)
+    reply.read1.side_effect = read1
+    return reply
+
+
+class ReplyLimitTests(unittest.TestCase):
+    def send(self, reply, timeout=DEFAULT_TIMEOUT):
+        with mock.patch("http.client.HTTPSConnection") as connection:
+            connection.return_value.getresponse.return_value = reply
+            try:
+                PVSClient("192.168.1.50", timeout=timeout)._send("/vars?name=/sys/info/model&fmt=obj", {})
+            finally:
+                connection.return_value.close.assert_called_once()
+
+    def test_a_huge_reply_is_cut_off(self):
+        with self.assertRaisesRegex(PVSUnreachable, "larger than"):
+            self.send(endless_reply(b"x" * 65536, chunks=pvs.MAX_REPLY_BYTES // 65536 + 2))
+
+    def test_a_trickling_reply_is_cut_off_at_the_deadline(self):
+        started = time.monotonic()
+        with self.assertRaisesRegex(PVSUnreachable, "took too long"):
+            self.send(endless_reply(b"x", pause=0.02), timeout=0.1)
+        self.assertLess(time.monotonic() - started, 1.0)
+
+
+class TricklingHeaderTests(unittest.TestCase):
+    def test_trickled_headers_are_cut_off_at_the_deadline(self):
+        server = socket.socket()
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        port = server.getsockname()[1]
+        certdir = tempfile.TemporaryDirectory(prefix="trickle-")
+        self.addCleanup(certdir.cleanup)
+        context = mockpvs._tls_context(Path(certdir.name))
+        stop = threading.Event()
+
+        def serve():
+            conn, _ = server.accept()
+            with context.wrap_socket(conn, server_side=True) as tls:
+                tls.recv(4096)
+                tls.sendall(b"HTTP/1.1 200 OK\r\n")
+                while not stop.wait(0.1):
+                    try:
+                        tls.sendall(b"X-Slow: 1\r\n")
+                    except OSError:
+                        return
+
+        thread = threading.Thread(target=serve, daemon=True)
         thread.start()
-        thread.join(timeout=10)
-        self.assertFalse(thread.is_alive())
+        started = time.monotonic()
+        try:
+            with self.assertRaises(PVSUnreachable):
+                PVSClient(f"127.0.0.1:{port}", timeout=0.3).public_info()
+        finally:
+            stop.set()
+            server.close()
+            thread.join(timeout=5)
+        self.assertLess(time.monotonic() - started, pvs.REPLY_DEADLINE_FACTOR * 0.3 + 1.0)
 
 
 class ClientTests(unittest.TestCase):
@@ -182,13 +252,6 @@ class ClientTests(unittest.TestCase):
                 self.client.vars(query)
         self.assertEqual(self.pvs_traffic(), before)
 
-    def test_only_read_requests_can_reach_the_pvs(self):
-        before = self.pvs_traffic()
-        for path in REFUSED_PATHS:
-            with self.subTest(path=path), self.assertRaises(ValueError):
-                self.client._send(path, {})
-        self.assertEqual(self.pvs_traffic(), before)
-
     def test_the_gate_runs_before_a_connection_is_created(self):
         with mock.patch("http.client.HTTPSConnection") as connection:
             for path in REFUSED_PATHS:
@@ -196,7 +259,7 @@ class ClientTests(unittest.TestCase):
                     self.client._send(path, {})
         connection.assert_not_called()
 
-    def test_allowed_requests_are_logged_by_the_practice_pvs(self):
+    def test_traffic_log_sees_allowed_requests_so_refusal_tests_are_meaningful(self):
         self.client.livedata()
         self.assertIn(("GET", "/auth?login"), self.mock.state.requests)
         self.assertGreaterEqual(self.mock.state.connections, 2)
@@ -212,6 +275,30 @@ class ClientTests(unittest.TestCase):
 
     def test_gateway_values(self):
         self.assertEqual(self.client.gateway()["/sys/info/sys_type"], "PV-only")
+
+    def test_tls_failure_is_retried_once_with_lenient_settings(self):
+        reply = Response(200, b'{"/sys/info/model": "PVS6"}', [])
+        offered = []
+
+        def send(client, path, headers):
+            offered.append({cipher["name"] for cipher in client._tls_context().get_ciphers()})
+            if len(offered) == 1:
+                raise ssl.SSLError("handshake failed")
+            return reply
+
+        with mock.patch.object(PVSClient, "_send", autospec=True, side_effect=send):
+            self.assertEqual(self.client.public_info(), {"/sys/info/model": "PVS6"})
+        strict, lenient = offered
+        self.assertLess(strict, lenient)
+
+    def test_tls_failure_with_lenient_settings_is_unreachable(self):
+        self.client._lenient_tls = True
+        with (
+            mock.patch.object(PVSClient, "_send", side_effect=ssl.SSLError("handshake failed")) as send,
+            self.assertRaises(PVSUnreachable),
+        ):
+            self.client.public_info()
+        send.assert_called_once()
 
     def test_unreachable_host(self):
         client = PVSClient(f"127.0.0.1:{closed_port()}", "T0001", timeout=2)

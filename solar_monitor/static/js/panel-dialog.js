@@ -171,7 +171,8 @@ export function redraw() {
   if (dialog.open && drawCharts) drawCharts();
 }
 
-export function init() {
+/** Wire the dialog's close controls; onClose runs after it closes. */
+export function init(onClose) {
   $("pd-close").addEventListener("click", () => dialog.close());
   dialog.addEventListener("click", (event) => {
     if (event.target === dialog) dialog.close();
@@ -182,5 +183,6 @@ export function init() {
     hideTooltip();
     closePopover();
     returnOverlaysToPage();
+    onClose();
   });
 }

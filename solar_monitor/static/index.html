@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-title" content="Solar">
   <title>Solar</title>
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="/static/icon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -92,17 +92,17 @@
           <button type="button" data-mode="money" aria-pressed="false">$</button>
         </div>
         <div class="pager">
-          <button type="button" class="icon-btn" id="hist-prev" aria-label="Previous">
+          <button type="button" class="icon-btn" id="hist-prev" aria-label="Previous" disabled>
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M15 5l-7 7 7 7"/></svg>
           </button>
           <h2 class="pager-title" id="hist-title" aria-live="polite"></h2>
-          <button type="button" class="icon-btn" id="hist-next" aria-label="Next">
+          <button type="button" class="icon-btn" id="hist-next" aria-label="Next" disabled>
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 5l7 7-7 7"/></svg>
           </button>
         </div>
       </div>
       <div class="tiles" id="hist-tiles"></div>
-      <article class="card chart-card" id="hist-card">
+      <article class="card chart-card" id="hist-card" hidden>
         <div class="card-head">
           <h3 class="card-title" id="hist-chart-title">Energy by hour</h3>
           <span id="hist-scale"></span>
@@ -120,7 +120,7 @@
       <h1 class="sr-only" id="panels-heading">Panels</h1>
       <section class="health" id="panels-health" aria-label="Panel health" hidden></section>
       <div class="tiles tiles-2" id="panel-summary"></div>
-      <div class="controls-row">
+      <div class="controls-row" id="panel-controls" hidden>
         <div class="segmented" role="group" aria-label="Color the panels by" id="metric-buttons">
           <button type="button" data-metric="today" aria-pressed="true">Energy today</button>
           <button type="button" data-metric="power" aria-pressed="false">Power now</button>

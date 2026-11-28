@@ -3,10 +3,14 @@
 The PVS reports cumulative counters (lifetime kWh). Energy over a period is the
 change in a counter, so a Wi-Fi outage loses only the timeline, not the total:
 
-* Between two samples less than ``GAP_SECONDS`` apart, the change is spread over
-  the buckets the interval overlaps, in proportion to time.
+* Between two samples at most ``GAP_SECONDS`` apart, the change is spread over
+  the buckets the interval overlaps, in proportion to time. This covers the
+  PVS's nightly reboot (about 10 minutes, so 15-20 minutes between readings).
 * Across a longer gap, the whole change is put in the bucket where the data
   resumes and that bucket is flagged ``estimated``. Gaps are never zero-filled.
+  With ``spread_gaps`` (used for money, so energy is priced at the hours it
+  most likely flowed) the change is instead spread in proportion to time like a
+  normal interval, and every bucket it touches is flagged ``estimated``.
 * For counters that only go up (production, home usage, panel lifetime):
 
   - a dip below 10% of the last good value that later recovers to within 10% of
@@ -26,7 +30,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-GAP_SECONDS = 750
+GAP_SECONDS = 25 * 60
 JITTER_KWH = 0.01
 BAD_READ_RATIO = 0.1
 ESTIMATE_MIN_KWH = 0.001
@@ -122,13 +126,15 @@ def distribute(
     buckets: list[Bucket],
     series: str,
     gap_seconds: int = GAP_SECONDS,
+    spread_gaps: bool = False,
 ) -> None:
     """Add each interval's energy into the overlapping buckets (see module docstring)."""
     if not buckets:
         return
     starts = [b.start for b in buckets]
     for t0, t1, delta in deltas:
-        if t1 - t0 > gap_seconds:
+        gap = t1 - t0 > gap_seconds
+        if gap and not spread_gaps:
             index = bisect.bisect_right(starts, t1 - 1) - 1
             if 0 <= index < len(buckets) and t1 <= buckets[index].end:
                 bucket = buckets[index]
@@ -137,8 +143,9 @@ def distribute(
                 if abs(delta) >= ESTIMATE_MIN_KWH:
                     bucket.estimated = True
             continue
-        first = max(0, bisect.bisect_right(starts, t0) - 1)
-        for bucket in buckets[first:]:
+        estimated = gap and abs(delta) >= ESTIMATE_MIN_KWH
+        for index in range(max(0, bisect.bisect_right(starts, t0) - 1), len(buckets)):
+            bucket = buckets[index]
             if bucket.start >= t1:
                 break
             overlap = min(t1, bucket.end) - max(t0, bucket.start)
@@ -146,6 +153,8 @@ def distribute(
                 continue
             bucket.values[series] = bucket.values.get(series, 0.0) + delta * overlap / (t1 - t0)
             bucket.has_data = True
+            if estimated:
+                bucket.estimated = True
 
 
 def midnight(day: date, tz: ZoneInfo) -> int:

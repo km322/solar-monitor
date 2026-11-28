@@ -1,5 +1,6 @@
 """Energy-from-counters math: splitting, gaps, bad reads, resets, and local-time buckets."""
 
+import time
 import unittest
 from datetime import date, timedelta
 
@@ -95,24 +96,67 @@ class DistributeTests(unittest.TestCase):
         self.assertFalse(target[0].estimated)
         self.assertTrue(target[0].has_data)
 
-    def test_ten_minute_interval_is_split_not_a_gap(self):
-        target = buckets((0, 3600), (3600, 7200))
-        distribute([(3300, 3900, 2.0)], target, "e")
-        self.assertAlmostEqual(target[0].values["e"], 1.0)
-        self.assertFalse(any(b.estimated for b in target))
-
-    def test_fifteen_minute_interval_is_a_gap(self):
+    def test_fifteen_minute_reboot_interval_is_split_not_a_gap(self):
         target = buckets((0, 3600), (3600, 7200))
         distribute([(3150, 4050, 2.0)], target, "e")
+        self.assertAlmostEqual(target[0].values["e"], 1.0)
+        self.assertAlmostEqual(target[1].values["e"], 1.0)
+        self.assertFalse(any(b.estimated for b in target))
+
+    def test_twenty_five_minute_interval_is_split_not_a_gap(self):
+        target = buckets((0, 3600), (3600, 7200))
+        distribute([(3000, 4500, 5.0)], target, "e")
+        self.assertAlmostEqual(target[0].values["e"], 2.0)
+        self.assertAlmostEqual(target[1].values["e"], 3.0)
+        self.assertFalse(any(b.estimated for b in target))
+
+    def test_thirty_minute_interval_is_a_gap(self):
+        target = buckets((0, 3600), (3600, 7200))
+        distribute([(2700, 4500, 2.0)], target, "e")
         self.assertNotIn("e", target[0].values)
         self.assertAlmostEqual(target[1].values["e"], 2.0)
         self.assertTrue(target[1].estimated)
+
+    def test_spread_gaps_spreads_a_gap_over_every_hour_it_covers_as_estimated(self):
+        target = buckets(*[(h * 3600, (h + 1) * 3600) for h in range(24)])
+        distribute([(10 * 3600, 16 * 3600 + 300, 14.8)], target, "e", spread_gaps=True)
+        per_second = 14.8 / (6 * 3600 + 300)
+        for hour in range(10, 16):
+            self.assertAlmostEqual(target[hour].values["e"], per_second * 3600)
+            self.assertTrue(target[hour].estimated)
+        self.assertAlmostEqual(target[16].values["e"], per_second * 300)
+        self.assertTrue(target[16].estimated)
+        self.assertFalse(any(b.estimated or b.has_data for b in target[:10] + target[17:]))
+        self.assertAlmostEqual(sum(b.values.get("e", 0) for b in target), 14.8)
+
+    def test_spread_gaps_leaves_normal_intervals_and_empty_gaps_unflagged(self):
+        target = buckets((0, 3600), (3600, 7200))
+        distribute([(3300, 3900, 1.0), (3900, 7200, 0.0)], target, "e", spread_gaps=True)
+        self.assertAlmostEqual(target[0].values["e"], 0.5)
+        self.assertAlmostEqual(target[1].values["e"], 0.5)
+        self.assertTrue(target[1].has_data)
+        self.assertFalse(any(b.estimated for b in target))
 
     def test_total_energy_is_conserved(self):
         target = buckets(*[(h * 3600, (h + 1) * 3600) for h in range(24)])
         samples = [(t, t / 3600 * 0.7) for t in range(0, 86400 + 1, 300)]
         distribute(counter_deltas(samples, True), target, "e")
         self.assertAlmostEqual(sum(b.values.get("e", 0) for b in target), 24 * 0.7, places=6)
+
+    def test_a_year_of_five_minute_deltas_over_hourly_buckets_is_fast_and_exact(self):
+        first = date(2025, 1, 1)
+        start = midnight(first, LA)
+        hours = span_buckets("day", first, date(2028, 12, 31), LA)
+        samples = [(start + i * 300, i * 0.05) for i in range(365 * 288 + 1)]
+        deltas = counter_deltas(samples, True)
+        began = time.perf_counter()
+        distribute(deltas, hours, "e")
+        self.assertLess(time.perf_counter() - began, 2.0)
+        self.assertAlmostEqual(sum(b.values.get("e", 0) for b in hours), 365 * 288 * 0.05, places=6)
+        for hour in hours[: 365 * 24]:
+            self.assertAlmostEqual(hour.values["e"], 0.6, places=6)
+        self.assertFalse(any(b.has_data for b in hours[365 * 24 :]))
+        self.assertFalse(any(b.estimated for b in hours))
 
 
 class BucketTests(unittest.TestCase):

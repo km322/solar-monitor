@@ -1,7 +1,5 @@
 # PG&E solar billing spec for the parents' dashboard
 
-Prepared 2026-11-27 for the lead engineer. This is research only. No project files were changed.
-
 **Household assumptions**
 - PG&E electric service in Northern California.
 - A SunPower PV system with no battery. (The household's own plan details live in its private `.env`, not here.)
@@ -19,22 +17,6 @@ Prepared 2026-11-27 for the lead engineer. This is research only. No project fil
 - **Rates** are bundled and non-CARE unless stated. Unless marked otherwise, current values took effect 2026-03-01, were confirmed current on 2026-11-27, and are expected to be replaced on 2027-01-01.
 
 ---
-
-## What we need from the homeowner (short version)
-
-Please send three documents:
-1. The latest PG&E statement PDF, all pages.
-2. The last annual True-Up statement.
-3. One statement from a June-September billing period.
-
-If that is too much, these five items from the latest bill are the minimum:
-- Rate Schedule
-- Enrolled Programs
-- True-up month
-- Whether a CCA name appears in "Electric Generation Charges"
-- Baseline Territory and Heat Source
-
-Section 5 has the full list, with where to find each item and the default we use if it is missing.
 
 ## Key points for implementation
 
@@ -55,9 +37,9 @@ Section 5 has the full list, with where to find each item and the default we use
 | Question | Answer | Conf. / source |
 |---|---|---|
 | NEM2 window | NEM1 closed when PG&E hit its cap on 2016-12-15. NEM2 took effect 2016-12-16 and closed to applications submitted after 2023-04-14. | [H] AL4999, NEM2 Sheet 1 |
-| This home | A PTO in 2020-2021 falls inside NEM2, sub-schedule NEM2S (solar 30 kW or less). The install year itself is an inference from lifetime kWh. | [H] NEM2 Sheet 8 |
+| NEM2 sub-schedule | A NEM2 solar system of 30 kW or less is on sub-schedule NEM2S. Confirm NEM2 (not NEM1) from the PTO date (Section 5, row 15). | [H] NEM2 Sheet 8 |
 | PTO before 2016-12-16 | NEM1: no NBCs, and TOU is not required. Not modeled here. | [H] AL4999 |
-| Legacy term | NEM2 lasts 20 years from the original PTO, ending with the Relevant Period that ends on or after the 20th anniversary (about 2040-2041). It stays with the system if the system stays at this address. | [H] NEM2 SC 8.a, 8.c |
+| Legacy term | NEM2 lasts 20 years from the original PTO, ending with the Relevant Period that ends on or after the 20th anniversary. It stays with the system if the system stays at this address. | [H] NEM2 SC 8.a, 8.c |
 | Bill identification | NEM bills say "Enrolled Programs: Net Energy Metering (NEM)" and "Summary of Your Year-to-Date (YTD) NEM Charges". That label does not separate NEM1 from NEM2, so use the PTO date. NBT bills say "Enrolled Programs: Solar Billing Plan" and "Rate Schedule: EELEC Electric Home", and show an "Energy Export Credit Bank". E-ELEC alone does not prove NBT. A suffix like "ETOUC/NEM2" is unverified. | [H] SAMPLE_M, SBPGUIDE, EELEC Sheet 1 |
 | Rate schedule | NEM2 requires a TOU schedule. Candidates: E-TOU-C (PG&E moved most residential customers to it from Oct 2020 through 2022; NEM customers moved at their true-up), E-TOU-D, EV2-A (needs an EV, the battery pilot, or a primary heat pump), and E-ELEC (NEM/NEM2 customers need an eligible technology). E-6 closed 2016-05-31. Read the "Rate Schedule:" line on the bill. | [H] SOLARPAGE, TOUFAQ, EV2, EELEC, E6 |
 | Battery | NEM paired storage (NEM2 SC 9) bills differently and is not modeled. Confirm there is no battery. | [H] NEM2 |
@@ -166,7 +148,7 @@ Section 5 has the full list, with where to find each item and the default we use
 
 ### 1.4 NBT (Solar Billing Plan) in plain language
 
-This section applies only if the bill says "Solar Billing Plan". This home is almost certainly not on NBT (see 1.1 and 1.6).
+This section applies only if the bill says "Solar Billing Plan". A NEM2 home stays off NBT unless one of the events in 1.6 happens.
 
 - The home must be on E-ELEC.
 - Every imported kWh is charged at the full price.
@@ -241,7 +223,7 @@ This section applies only if the bill says "Solar Billing Plan". This home is al
 ### 1.6 Events that would move this NEM2 home to NBT
 
 Any of the following would move the home to NBT:
-1. Expanding the system after 2023-04-14 by more than the greater of 10% of nameplate or 1 kW (for 5-6 kW, 1 kW governs, roughly 3 more panels) and choosing whole-system NBT. The alternative is to interconnect the addition separately as Rule 21 non-export, which keeps NEM2.
+1. Expanding the system after 2023-04-14 by more than the greater of 10% of nameplate or 1 kW (1 kW governs for systems under 10 kW) and choosing whole-system NBT. The alternative is to interconnect the addition separately as Rule 21 non-export, which keeps NEM2.
 2. Adding storage with an SGIP reservation accepted on or after 2024-06-04, outside the equity, low-income resiliency and San Joaquin Valley budgets.
 3. Switching voluntarily, which permanently forfeits NEM2.
 4. Moving the system to a new location.
@@ -331,7 +313,7 @@ cash_m = sum_{d in m, d >= 2026-03-01} bsc_d * (1 + uut)
 Annual bill with solar = `sum_m cash_m + trueup_due` (from 2.9) - NSC paid as a check (if any).
 
 Notes:
-- `bsc_d` uses the tier from the bill's per-day BSC rate. The city franchise surcharge on the BSC (seen as a separate line, e.g. "San Jose Franchise Surcharge") was not researched; omit it unless the household supplies the bill line. [U]
+- `bsc_d` uses the tier from the bill's per-day BSC rate. The city franchise surcharge on the BSC (seen as a separate line, e.g. "<City> Franchise Surcharge") was not researched; omit it unless the household supplies the bill line. [U]
 - If the household is on monthly NEM payment (R7 override), add `pretax_m + tax_m` to `cash_m` and drop it from the true-up ledger.
 
 ### 2.6 (b) Bill without solar (counterfactual)
@@ -374,7 +356,7 @@ savings_year = sum_m savings_m - forfeited + nsc_amount        # forfeited and n
 
 - The BSC and Climate Credit appear on both sides and cancel. [M | LOOKBACK]
 - If the system is leased or under a PPA, net savings must subtract those payments, which are outside PG&E billing.
-- **Display rule.** "Saved today" uses `sum sav_h` for the day. Month-to-date views add the baseline correction computed with month-to-date allowance. The true-up card adds the projected forfeiture and NSC.
+- **Display rule.** Every daily figure, including "Saved today" and the days in the Day, Week and Month views, uses `sum sav_h` for the day, so the views always add up. The baseline correction `dbase_m` appears only in month totals (computed with the month-to-date allowance) and in the true-up figures, which also add the projected forfeiture and NSC.
 
 ### 2.8 (d) Export credit value
 
@@ -474,6 +456,8 @@ With good inputs and calibration, the remaining material error sources are the b
 ---
 
 ## 3. Tariff data model (TOML)
+
+This section is the original research proposal, kept for its rate values and sources. It was not implemented as written: the shipped files are `solar_monitor/tariffs/pge/common.toml`, `nem2.toml` and `e-tou-c.toml`, with the simpler flat schema described in 7.3. There are no invariant tests, no `revision` field, and values are parsed as floats.
 
 ### 3.1 Conventions
 
@@ -1079,7 +1063,7 @@ src = ["EFFS", "SCP_PCIA"]
 pcia_ffs_basis = "monthly_net_kwh_in_pg_e_nem_charges"   # unverified (L); conflicting reports; see Section 4
 ```
 
-### 3.8 `programs/NBT.toml` (reference; probably unused for this home)
+### 3.8 `programs/NBT.toml` (reference; not shipped)
 
 ```toml
 schema_version = 1
@@ -1336,7 +1320,7 @@ Tag every PCIA value with its effective date. [L | ERRA27]
 | 10 | Billing period dates | Statement period dates on page 1 | Matches PG&E's monthly cycles | Calendar months |
 | 11 | Imports / Exports / Net Usage | Service Information box | Calibrates the logger against PG&E's meter | Skip calibration (warn) |
 | 12 | CCA NEM balance | "Details of <CCA> Electric Generation Charges" | Seeds the CCA ledger | 0 |
-| 13 | Battery added? System expanded by more than about 3 panels? SGIP storage? Switched plans? | Ask verbally | Any of these could change NEM2 billing or eligibility | No |
+| 13 | Battery added? System expanded by more than the greater of 10% or 1 kW? SGIP storage? Switched plans? | Ask verbally | Any of these could change NEM2 billing or eligibility | No |
 | 14 | Owned outright, or lease/PPA payments? | Ask verbally | Net savings should subtract payments | Owned, no payments |
 | 15 | PTO date | Interconnection approval letter or installer documents | Confirms NEM2 (not NEM1) and the legacy end date | Infer from true-up month |
 
@@ -1345,6 +1329,8 @@ Sources for the field locations: [H | SAMPLE_M, SBPGUIDE, BASELINE] [M | RCEA_GU
 ---
 
 ## 6. Dashboard wording
+
+This section is the original research proposal. The dashboard's actual labels and tooltips live in `solar_monitor/static/js/`, and not every label below is used.
 
 Avoid jargon in primary labels: never "NEM", "NBC", "PCIA", "true-up" without explanation. Put technical terms in a "details" view. Show daily figures to the cent and monthly or annual figures to the dollar, prefixed with "about" or "est.".
 
@@ -1404,13 +1390,17 @@ Avoid jargon in primary labels: never "NEM", "NBC", "PCIA", "true-up" without ex
 
 ### 7.3 Update procedure
 
-1. Add a new epoch with `start`, `status`, `authority` (advice letter), `src` and the retrieval date. Do not edit old epochs.
-2. Run the invariant tests (3.1). For the new epoch, totals must equal the sum of components.
-3. Recompute every hour on or after the new `start`. Recompute the current Relevant Period's true-up projection.
-4. Bump `revision` and update `review_by` (next expected change, or 6 months out if none is announced).
-5. Convert provisional epochs to verified only when the final advice letter or tariff sheet shows the same numbers. Otherwise replace them.
+The rate files are `solar_monitor/tariffs/pge/common.toml`, `nem2.toml` and `e-tou-c.toml`. Do not edit old entries; add new ones.
+
+1. In `e-tou-c.toml`, add an `[[epochs]]` block after the last one with the same keys: `start`, `status`, `authority`, `src`, `rates = { summer_peak = ..., summer_off_peak = ..., winter_peak = ..., winter_off_peak = ... }` (total $/kWh), `baseline_credit`, `minimum_delivery_per_day` and `base_services_per_day = { tier1 = ..., tier2 = ..., tier3 = ... }`. Add any new source to `[sources]`. Only epochs with `status = "verified"` are used, so filed but not final numbers can be stored as `"provisional"` and switched to `"verified"` when the final advice letter or tariff sheet shows the same numbers.
+2. In `common.toml`, add an `[[nbc]]` block with `start`, `total_non_care`, `total_medical_baseline`, `status` and `src`. `[[nbc]]` blocks with `status = "provisional"` are ignored; switch them to `"verified"` once final. Add a `[[climate_credit]]` entry once the year's credit is set.
+3. In `nem2.toml`, append each newly posted month to the `[nsc]` `rates` list and move `review_by` to the next posting.
+4. In `common.toml` and `e-tou-c.toml`, update `retrieved`, `review_by` (the next expected change, or 6 months out if none is announced) and `expected_change`.
+5. Run the unit tests: `python3 -W error::ResourceWarning -m unittest discover -s tests -t .`.
 
 ### 7.4 How the app warns when rates are stale
+
+This table is the original proposal. Only W1 is implemented: once today is past the earlier `review_by` of `common.toml` and the schedule file, the dashboard says the rate table may be out of date.
 
 | Rule | Trigger | Behavior |
 |---|---|---|
@@ -1422,16 +1412,6 @@ Avoid jargon in primary labels: never "NEM", "NBC", "PCIA", "true-up" without ex
 | W6 | `household.defaults_used` is not empty | "Using defaults: ..." badge linking to Section 5's list. |
 | W7 | An hour falls before the earliest epoch | No dollar value; "No rates for this period." |
 | W8 | Optional: a user-run checker reports a changed Last-Modified header on a tariff PDF, the NSC table or the EEC ZIP | "PG&E published an update; review needed." |
-
-### 7.5 Immediate maintenance item
-
-PG&E's rates change on 2027-01-01, about five weeks from today. After the final AET advice letter is posted (expected late December 2026), add 2027-01-01 epochs for:
-- every schedule file in use,
-- the NBC in `common.toml`,
-- PCIA/FFS (if CCA),
-- the 2027 Climate Credit (when set).
-
-Until then, W1 and W2 fire from 2027-01-01. [H | AL8025]
 
 ---
 
@@ -1448,7 +1428,7 @@ Until then, W1 and W2 fire from 2027-01-01. [H | AL8025]
 | 7 | CARE NBC and CARE/FERA volumetric discounts not researched | Large overestimate if the home is enrolled | Ask; add D-CARE/E-FERA if needed | [U] DCARE |
 | 8 | CCA PCIA/FFS treatment under NEM; CCA TOU generation rates not compiled; CCA rules change often | About +/-0.037 $/kWh x net kWh; CCA ledger incomplete | Real CCA bill; per-CCA dated config | [L] PELEGRI |
 | 9 | 2027 rates, NBC, PCIA and Climate Credit not final | All January 2027 figures provisional | W1/W2 warnings; update in late December | [L] AL8025, ERRA27 |
-| 10 | Rates before 2026-01-01 and MDC history not compiled | Back-filled savings for 2020-2025 impossible today | Archived tariffs if a back-fill is wanted | [U] |
+| 10 | Rates before 2026-01-01 and MDC history not compiled | Back-filled savings for years before 2026 impossible today | Archived tariffs if a back-fill is wanted | [U] |
 | 11 | PG&E sample-bill numbers are illustrative (e.g. BSC 0.79350 vs tariff 0.79343; EV2A sample peak 0.44746 vs tariff 0.41099) | Wrong rates if copied | Never take rates from sample bills | [H] SAMPLE_M |
 | 12 | Climate Credit applied against the true-up (inferred) | Small timing differences in cash shown | Treat as a cash-side credit; verify on an Aug/Sep bill | [L] CC_PAGE |
 | 13 | Tax basis (UUT on signed NEM amounts, ECS basis, franchise surcharge) | A few percent of amounts due, at most | Calibrate with the true-up statement | [M] SAMPLE_TU, CDTFA |

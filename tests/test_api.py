@@ -6,6 +6,7 @@ from unittest import mock
 
 from solar_monitor import api, billing, store
 from solar_monitor.api import scales
+from solar_monitor.api.home_view import POWER_CYCLE_HINT
 from tests.helpers import LA, LEDGER_DAY, DatabaseTestCase, local_ts, readings, write_ledger_day
 
 DAY = date(2026, 6, 10)
@@ -21,7 +22,9 @@ class ApiTestCase(DatabaseTestCase):
 
 class NowTests(ApiTestCase):
     def test_waiting_before_any_reading(self):
-        self.assertEqual(api.now(self.conn, LA, NOON)["state"], "waiting")
+        result = api.now(self.conn, LA, NOON)
+        self.assertEqual(result["state"], "waiting")
+        self.assertIsNone(result["message"])
 
     def test_unreachable_before_first_reading(self):
         store.record_poll(self.conn, NOON, "h", None, error="PVSUnreachable: x")
@@ -47,10 +50,18 @@ class NowTests(ApiTestCase):
         self.poll(NOON, pv_kw=3.0, load_kw=1.0, pv_en=100, load_en=50, net_en=-50)
         result = api.now(self.conn, LA, NOON + 21 * 60)
         self.assertEqual(result["state"], "offline")
-        self.assertIn("Can't reach the solar system", result["message"])
+        self.assertIsNone(result["message"])
         self.assertIsNone(result["solar_kw"])
         self.assertIsNone(result["grid_direction"])
         self.assertEqual(result["last_update"], NOON)
+
+    def test_a_day_offline_suggests_restarting_the_monitoring_box(self):
+        self.poll(NOON, pv_kw=3.0, load_kw=1.0, pv_en=100, load_en=50, net_en=-50)
+        self.assertIsNone(api.now(self.conn, LA, NOON + 23 * 3600)["message"])
+        result = api.now(self.conn, LA, NOON + 25 * 3600)
+        self.assertEqual(result["state"], "offline")
+        self.assertEqual(result["message"], POWER_CYCLE_HINT)
+        self.assertIn("breaker off for 10 seconds", result["message"])
 
     def test_reading_just_inside_twenty_minutes_is_live(self):
         self.poll(NOON, pv_kw=3.0, load_kw=1.0, pv_en=100, load_en=50, net_en=-50)
@@ -69,6 +80,20 @@ class NowTests(ApiTestCase):
         self.assertAlmostEqual(today["net"], -4.5)
         self.assertEqual(today["energy_mix"], 200)
 
+    def test_energy_mix_is_zero_when_solar_made_nothing(self):
+        for i in range(4):
+            self.poll(
+                MIDNIGHT + 3600 + i * 300,
+                pv_kw=0,
+                load_kw=1,
+                pv_en=100.0,
+                load_en=50 + i * 0.1,
+                net_en=i * 0.1,
+            )
+        today = api.now(self.conn, LA, MIDNIGHT + 2 * 3600)["today"]
+        self.assertEqual(today["production"], 0.0)
+        self.assertEqual(today["energy_mix"], 0)
+
 
 class HistoryTests(ApiTestCase):
     def test_day_history_totals_and_estimated_gap(self):
@@ -77,12 +102,36 @@ class HistoryTests(ApiTestCase):
         self.poll(MIDNIGHT + 14 * 3600, pv_kw=1, load_kw=1, pv_en=15.1, load_en=13.1, net_en=-2.0)
         data = api.history(self.conn, "day", DAY, LA, DAY)
         self.assertAlmostEqual(data["totals"]["production"], 5.1)
-        self.assertTrue(data["totals"]["estimated"])
         estimated = [b for b in data["buckets"] if b["estimated"]]
         self.assertEqual(len(estimated), 1)
         self.assertEqual(estimated[0]["label"], "1 PM")
         self.assertIsNone(data["next"])
-        self.assertEqual(data["prev"], "2026-06-09")
+
+    def test_previous_stops_at_the_first_reading(self):
+        self.assertIsNone(api.history(self.conn, "day", DAY, LA, DAY)["prev"])
+        self.poll(MIDNIGHT - 3600, pv_kw=0, load_kw=1, pv_en=10.0, load_en=10.0, net_en=0.0)
+        self.poll(MIDNIGHT + 3600, pv_kw=0, load_kw=1, pv_en=10.0, load_en=12.0, net_en=2.0)
+        self.assertEqual(api.history(self.conn, "day", DAY, LA, DAY)["prev"], "2026-06-09")
+        self.assertIsNone(api.history(self.conn, "day", DAY - timedelta(days=1), LA, DAY)["prev"])
+        self.assertEqual(api.history(self.conn, "month", date(2026, 7, 1), LA, DAY)["prev"], "2026-06-01")
+        self.assertIsNone(api.history(self.conn, "month", DAY, LA, DAY)["prev"])
+        self.assertIsNone(api.history(self.conn, "year", DAY, LA, DAY)["prev"])
+        self.assertIsNone(api.history(self.conn, "year", date(2000, 1, 1), LA, DAY)["prev"])
+        self.assertIsNone(api.history(self.conn, "lifetime", DAY, LA, DAY)["prev"])
+
+    def test_only_fully_logged_buckets_are_complete(self):
+        start = local_ts(2026, 6, 6, 16)
+        resume = local_ts(2026, 6, 9, 8)
+        times = [*range(start, local_ts(2026, 6, 8, 11) + 1, 300), *range(resume, NOON + 1, 300)]
+        for i, ts in enumerate(times):
+            self.poll(ts, pv_kw=1, load_kw=1, pv_en=100 + i * 0.1, load_en=50 + i * 0.1, net_en=0.0)
+        buckets = {b["label"]: b for b in api.history(self.conn, "month", DAY, LA, DAY)["buckets"]}
+        complete = {
+            label: b["complete"] for label, b in buckets.items() if label in ("5", "6", "7", "8", "9", "10")
+        }
+        self.assertEqual(complete, {"5": False, "6": False, "7": True, "8": False, "9": False, "10": False})
+        self.assertTrue(buckets["8"]["has_data"])
+        self.assertTrue(buckets["9"]["estimated"])
 
     def test_unknown_range_rejected(self):
         with self.assertRaises(ValueError):
@@ -123,6 +172,56 @@ class EnergyIntegrityTests(ApiTestCase):
         sources = [r[0] for r in self.conn.execute("SELECT source FROM site ORDER BY ts")]
         self.assertIn("meters", sources)
         self.assertLess(api.history(self.conn, "day", DAY, LA, DAY)["totals"]["consumption"], 1.0)
+
+    def test_a_data_source_switch_marks_its_hour_estimated(self):
+        base = MIDNIGHT + 10 * 3600
+        for i in range(12):
+            ts = base + i * 300
+            data = readings(ts, pv_kw=1, load_kw=1, pv_en=100 + i * 0.1, load_en=50 + i * 0.1, net_en=0.0)
+            if 4 <= i < 7:
+                data["livedata"]["/sys/livedata/time"] = str(ts - 3600)
+            store.record_poll(self.conn, ts, "h", data)
+        buckets = {b["label"]: b for b in api.history(self.conn, "day", DAY, LA, DAY)["buckets"]}
+        self.assertTrue(buckets["10 AM"]["estimated"])
+        self.assertFalse(buckets["10 AM"]["complete"])
+        self.assertFalse(buckets["9 AM"]["estimated"])
+
+    def test_a_source_switch_across_the_hour_marks_both_hours_estimated(self):
+        base = MIDNIGHT + 10 * 3600 + 47 * 60 + 30
+        for i in range(6):
+            ts = base + i * 300
+            data = readings(ts, pv_kw=1, load_kw=1, pv_en=100 + i * 0.1, load_en=50 + i * 0.1, net_en=0.0)
+            if i >= 3:
+                data["livedata"]["/sys/livedata/time"] = str(ts - 3600)
+            store.record_poll(self.conn, ts, "h", data)
+        buckets = {b["label"]: b for b in api.history(self.conn, "day", DAY, LA, DAY)["buckets"]}
+        self.assertTrue(buckets["10 AM"]["estimated"])
+        self.assertTrue(buckets["11 AM"]["estimated"])
+        self.assertFalse(buckets["9 AM"]["estimated"])
+
+    def test_counter_restart_after_a_long_gap_adds_no_fake_grid_energy(self):
+        pv, load, net = 40000.0, 46000.0, 6000.0
+        before = MIDNIGHT - 6 * 86400
+        for i in range(13):
+            self.poll(
+                before + i * 300, pv_kw=1, load_kw=1, pv_en=pv + i * 0.1, load_en=load + i * 0.1, net_en=net
+            )
+        for i in range(13):
+            self.poll(NOON + i * 300, pv_kw=2, load_kw=1, pv_en=i * 0.2, load_en=i * 0.1, net_en=-i * 0.1)
+        totals = api.history(self.conn, "month", DAY, LA, DAY)["totals"]
+        self.assertAlmostEqual(totals["production"], 1.2 + 2.4)
+        self.assertAlmostEqual(totals["net"], -1.2)
+        self.assertAlmostEqual(totals["consumption"], totals["production"] + totals["net"])
+
+    def test_a_bad_net_read_keeps_consumption_equal_to_solar_plus_grid(self):
+        for i in range(13):
+            net_en = 0.0 if i == 6 else 5000.0 - i * 0.05
+            self.poll(
+                NOON + i * 300, pv_kw=1, load_kw=1, pv_en=100 + i * 0.1, load_en=50 + i * 0.05, net_en=net_en
+            )
+        totals = api.history(self.conn, "day", DAY, LA, DAY)["totals"]
+        self.assertAlmostEqual(totals["net"], -0.6)
+        self.assertAlmostEqual(totals["consumption"], totals["production"] + totals["net"])
 
     def test_bad_read_just_before_midnight_does_not_inflate_the_next_day(self):
         for i, value in enumerate([1000.0, 1000.0, 0.0]):
@@ -247,6 +346,27 @@ class ScaleCacheTests(ApiTestCase):
 
 
 class DaylightSavingTests(ApiTestCase):
+    def test_day_totals_on_dst_days_follow_the_clock(self):
+        for offset, (day, hours) in enumerate(
+            ((date(2026, 3, 8), 23), (date(2026, 6, 10), 24), (date(2026, 11, 1), 25))
+        ):
+            with self.subTest(day=day):
+                start = local_ts(day.year, day.month, day.day)
+                base = offset * 100
+                for i in range(hours * 12 + 1):
+                    used = base + i / 12
+                    self.poll(start + i * 300, pv_kw=0, load_kw=1, pv_en=10.0, load_en=used, net_en=used)
+                data = api.history(self.conn, "day", day, LA, day)
+                self.assertEqual(len(data["buckets"]), hours)
+                self.assertAlmostEqual(data["totals"]["consumption"], hours)
+                self.assertTrue(all(b["consumption"] == 1.0 for b in data["buckets"]))
+
+    def test_dst_day_hour_labels(self):
+        spring = [b["label"] for b in api.history(self.conn, "day", date(2026, 3, 8), LA, DAY)["buckets"]]
+        self.assertEqual(spring[:3], ["12 AM", "1 AM", "3 AM"])
+        fall = [b["label"] for b in api.history(self.conn, "day", date(2026, 11, 1), LA, DAY)["buckets"]]
+        self.assertEqual(fall[:4], ["12 AM", "1 AM", "1 AM", "2 AM"])
+
     def test_no_next_day_into_the_future_on_dst_days(self):
         for today in (date(2026, 3, 8), date(2026, 11, 1)):
             with self.subTest(today=today):
@@ -257,15 +377,20 @@ class DaylightSavingTests(ApiTestCase):
                 )
 
 
+def daylight(panels):
+    """A profile with ``panels`` (serial -> kW) from 7 AM to 6 PM and nothing at night."""
+    return lambda ts: panels if 7 <= datetime.fromtimestamp(ts, LA).hour < 18 else {}
+
+
 class PanelStatusTests(ApiTestCase):
-    def fill_day(self, until, panels_fn, start=MIDNIGHT + 6 * 3600):
-        life = {}
-        for ts in range(start, until + 1, 300):
+    def fill_day(self, until, panels_fn, start=MIDNIGHT + 6 * 3600, step=300):
+        life = self.life = getattr(self, "life", {})
+        for ts in range(start, until + 1, step):
             panels = {}
             for sn, kw in panels_fn(ts).items():
                 if kw is None:
                     continue
-                life[sn] = life.get(sn, 1000.0) + kw * 300 / 3600
+                life[sn] = life.get(sn, 1000.0) + kw * step / 3600
                 panels[sn] = (kw, life[sn])
             total = sum(kw for kw, _ in panels.values())
             self.poll(ts, pv_kw=total, load_kw=1.0, pv_en=100 + ts / 1e6, load_en=50, net_en=0, panels=panels)
@@ -328,9 +453,113 @@ class PanelStatusTests(ApiTestCase):
         cards = {p["sn"]: p for p in api.panels(self.conn, LA, NOON)["panels"]}
         self.assertEqual(cards["C"]["power_w"], 0)
 
-    def test_fresh_panel_with_no_energy_today_while_peers_produce_is_flagged(self):
+    def test_panel_reporting_power_with_a_stuck_counter_is_grey(self):
+        for ts in range(MIDNIGHT + 6 * 3600, NOON + 1, 300):
+            peers = 1000.0 + (ts - MIDNIGHT - 6 * 3600) * 0.3 / 3600
+            panels = {"A": (0.3, peers), "B": (0.3, peers), "C": (0.3, 1000.0)}
+            self.poll(ts, pv_kw=0.9, load_kw=1.0, pv_en=100 + ts / 1e6, load_en=50, net_en=0, panels=panels)
+        self.assertEqual(self.statuses(NOON), {"A": "green", "B": "green", "C": "grey"})
+
+    def test_red_after_24_hours_of_producing_time_with_slower_polls(self):
+        fail_at = NOON - 3 * 86400
+        healthy = daylight({"A": 0.3, "B": 0.3, "C": 0.3})
+        failed = daylight({"A": 0.3, "B": 0.3, "C": 0.0})
+        self.fill_day(fail_at - 600, healthy, start=fail_at - 86400, step=600)
+        self.fill_day(NOON, failed, start=fail_at, step=600)
+        self.assertEqual(self.statuses(NOON)["C"], "red")
+
+    def test_sunrise_grace_keeps_a_known_fault(self):
+        sunrise = MIDNIGHT + 7 * 3600
+        healthy = daylight({"A": 0.3, "B": 0.3, "C": 0.3, "D": 0.3})
+        broken = daylight({"A": 0.3, "B": 0.3, "C": 0.0, "D": 0.3})
+        fail_at = sunrise - 3 * 86400
+        silent_from = NOON - 3 * 86400
+        self.fill_day(fail_at - 300, healthy, start=fail_at - 86400)
+        self.fill_day(
+            sunrise + 1800,
+            lambda ts: {sn: kw for sn, kw in broken(ts).items() if sn != "D" or ts < silent_from},
+            start=fail_at,
+        )
+        self.assertEqual(
+            self.statuses(sunrise + 1800), {"A": "green", "B": "green", "C": "red", "D": "orange"}
+        )
+
+    def test_one_missing_solar_reading_does_not_restart_the_sunrise_grace(self):
+        self.fill_day(NOON, lambda ts: {"A": 0.3, "B": 0.3, "C": 0.3 if ts < NOON - 3600 else None})
+        self.conn.execute("UPDATE site SET pv_p = NULL WHERE ts = ?", (NOON - 1800,))
+        self.conn.commit()
+        self.assertEqual(self.statuses(NOON)["C"], "grey")
+
+    def test_a_panel_first_reading_has_no_energy_yet(self):
+        self.fill_day(NOON - 300, lambda ts: {"A": 0.3, "B": 0.3})
+        self.fill_day(NOON, lambda ts: {"A": 0.3, "B": 0.3, "N": 0.0}, start=NOON)
+        cards = {p["sn"]: p for p in api.panels(self.conn, LA, NOON)["panels"]}
+        self.assertIsNone(cards["N"]["today_kwh"])
+        self.assertNotEqual(cards["N"]["status"], "red")
+
+    def test_replaced_microinverter_takes_over_the_panel_number(self):
+        swap = MIDNIGHT + 9 * 3600
+
+        def profile(ts):
+            return {"A": 0.3, "B": 0.3, "C" if ts < swap else "D": 0.3}
+
+        self.fill_day(MIDNIGHT - 7 * 3600, daylight(profile(0)), start=MIDNIGHT - 17 * 3600)
+        self.fill_day(MIDNIGHT + 17 * 3600, lambda ts: daylight(profile(ts))(ts), start=MIDNIGHT + 7 * 3600)
+        later = NOON + 86400
+        self.fill_day(later, daylight(profile(swap)), start=MIDNIGHT + 86400 + 7 * 3600)
+        result = api.panels(self.conn, LA, later)
+        self.assertEqual({p["sn"]: p["number"] for p in result["panels"]}, {"A": 1, "B": 2, "D": 3})
+        self.assertEqual({p["status"] for p in result["panels"]}, {"green"})
+        self.assertEqual(scales.system_floor_kwh(self.conn, "day"), 3 * scales.PANEL_RATED_KW)
+
+    def test_a_replacement_takes_the_number_of_the_panel_it_replaced_not_a_long_dead_one(self):
+        dead_from = NOON - 3 * 86400
+        swap = MIDNIGHT + 9 * 3600
+
+        def profile(ts):
+            panels = {"B": 0.3, "C" if ts < swap else "D": 0.3}
+            return {"A": 0.3, **panels} if ts < dead_from else panels
+
+        self.fill_day(NOON + 86400, lambda ts: daylight(profile(ts))(ts), start=MIDNIGHT - 4 * 86400)
+        result = api.panels(self.conn, LA, NOON + 86400)
+        self.assertEqual({p["sn"]: p["number"] for p in result["panels"]}, {"A": 1, "B": 2, "D": 3})
+
+    def test_a_new_serial_takes_over_only_after_a_day_of_silence(self):
+        silent_from = MIDNIGHT + 9 * 3600
+        appears = silent_from + 3 * 3600
+
+        def profile(ts):
+            panels = {"A": 0.3, "B": 0.3}
+            if ts < silent_from:
+                panels["C"] = 0.3
+            if ts >= appears:
+                panels["D"] = 0.3
+            return panels
+
+        self.fill_day(appears + 1800, profile, start=MIDNIGHT + 7 * 3600)
+        result = api.panels(self.conn, LA, appears + 1800)
+        self.assertEqual({p["sn"]: p["number"] for p in result["panels"]}, {"A": 1, "B": 2, "C": 3, "D": 4})
+        self.assertEqual({p["sn"]: p["status"] for p in result["panels"]}["C"], "grey")
+        later = silent_from + 25 * 3600
+        self.fill_day(later, lambda ts: daylight(profile(ts))(ts), start=appears + 2100)
+        result = api.panels(self.conn, LA, later)
+        self.assertEqual({p["sn"]: p["number"] for p in result["panels"]}, {"A": 1, "B": 2, "D": 3})
+
+    def test_fresh_panel_making_nothing_while_peers_produce_is_flagged(self):
         self.fill_day(NOON, lambda ts: {"A": 0.3, "B": 0.3, "C": 0.0})
-        self.assertIn(self.statuses(NOON)["C"], ("grey", "red"))
+        self.assertIn(self.statuses(NOON)["C"], {"grey", "red"})
+
+    def test_added_panel_gets_the_next_number(self):
+        added = MIDNIGHT + 9 * 3600
+
+        def profile(ts):
+            return {"A": 0.3, "B": 0.3, "C": 0.3, **({"D": 0.3} if ts >= added else {})}
+
+        self.fill_day(MIDNIGHT - 7 * 3600, daylight(profile(0)), start=MIDNIGHT - 17 * 3600)
+        self.fill_day(NOON + 86400, lambda ts: daylight(profile(ts))(ts), start=MIDNIGHT + 7 * 3600)
+        result = api.panels(self.conn, LA, NOON + 86400)
+        self.assertEqual({p["sn"]: p["number"] for p in result["panels"]}, {"A": 1, "B": 2, "C": 3, "D": 4})
+        self.assertEqual(scales.system_floor_kwh(self.conn, "day"), 4 * scales.PANEL_RATED_KW)
 
     def test_dusk_with_most_panels_silent_is_resting_not_grey(self):
         evening = MIDNIGHT + 19 * 3600
@@ -399,6 +628,37 @@ class PanelStatusTests(ApiTestCase):
             api.panel_detail(self.conn, "A", LA, NOON)["seven_day_average_kwh"], 2.0, places=1
         )
 
+    def test_seven_day_average_counts_days_without_data(self):
+        outage = MIDNIGHT - 4 * 86400
+        silent_from = MIDNIGHT - 3 * 86400
+
+        def profile(ts):
+            if not 8 <= datetime.fromtimestamp(ts, LA).hour < 16:
+                return {}
+            return {"A": 0.25, "B": 0.25 if ts < silent_from else None}
+
+        self.fill_day(outage - 300, profile, start=MIDNIGHT - 8 * 86400)
+        self.life["A"] += 2.0
+        self.fill_day(NOON, profile, start=outage + 86400)
+        self.assertAlmostEqual(
+            api.panel_detail(self.conn, "A", LA, NOON)["seven_day_average_kwh"], 2.0, places=2
+        )
+        self.assertAlmostEqual(
+            api.panel_detail(self.conn, "B", LA, NOON)["seven_day_average_kwh"], 3 * 2.0 / 6, places=2
+        )
+
+    def test_seven_day_average_skips_days_the_logger_was_off(self):
+        def profile(ts):
+            return {"A": 0.25} if 8 <= datetime.fromtimestamp(ts, LA).hour < 16 else {}
+
+        logger_off = MIDNIGHT - 6 * 86400
+        self.fill_day(logger_off - 1, profile, start=MIDNIGHT - 8 * 86400)
+        self.life["A"] += 5 * 2.0
+        self.fill_day(NOON, profile, start=MIDNIGHT - 86400)
+        self.assertAlmostEqual(
+            api.panel_detail(self.conn, "A", LA, NOON)["seven_day_average_kwh"], 2.0, places=1
+        )
+
 
 class HistoryMoneyTests(ApiTestCase):
     """History with a household, over the billing ledger day (see ``tests.helpers.write_ledger_day``)."""
@@ -420,10 +680,11 @@ class HistoryMoneyTests(ApiTestCase):
         self.assertEqual(len(day), 1)
         self.assertAlmostEqual(day[0]["net_cost"], totals["net_cost"])
         self.assertAlmostEqual(totals["fixed"], 0.79)
-        self.assertAlmostEqual(totals["total_cost"], round(totals["net_cost"] + 0.79, 2))
-        parts = totals["bought"] - totals["solar_credit"] - totals["baseline_credit"]
-        self.assertAlmostEqual(totals["net_cost"], parts, delta=0.015)
-        self.assertAlmostEqual(totals["savings"], totals["without_solar"] - totals["net_cost"], delta=0.015)
+        expected_total = round(totals["net_cost"] - totals["baseline_credit"] + 0.79, 2)
+        self.assertAlmostEqual(totals["total_cost"], expected_total)
+        self.assertAlmostEqual(totals["net_cost"], totals["bought"] - totals["solar_credit"], delta=0.015)
+        with_solar = totals["net_cost"] - totals["baseline_credit"]
+        self.assertAlmostEqual(totals["savings"], totals["without_solar"] - with_solar, delta=0.015)
         empty = [b for b in data["buckets"] if b["net_cost"] is None]
         self.assertTrue(all(b["savings"] is None and b["without_solar"] is None for b in empty))
 
@@ -435,7 +696,7 @@ class HistoryMoneyTests(ApiTestCase):
         )
         self.assertEqual(
             list(data["totals"]),
-            ["production", "consumption", "net", "energy_mix", "estimated", *billing.HISTORY_TOTAL_KEYS],
+            ["production", "consumption", "net", "energy_mix", *billing.HISTORY_TOTAL_KEYS],
         )
         for bucket in data["buckets"]:
             self.assertEqual(
@@ -443,22 +704,17 @@ class HistoryMoneyTests(ApiTestCase):
                 dict.fromkeys(billing.BUCKET_MONEY_KEYS),
             )
 
-    def test_history_has_a_money_scale(self):
-        self.assertNotIn("max_usd", self.history("day")["scale"])
-        start = local_ts(2026, 11, 10, 12)
-        for step in range(13):
-            self.conn.execute(
-                "INSERT INTO site (ts, source, pv_en, net_en, site_load_en) VALUES (?, 'livedata', ?, ?, ?)",
-                (start + step * 300, 100 + step * 0.5, 50 - step * 0.4, 20 + step * 0.1),
-            )
-        self.conn.commit()
-        api.clear_scale_cache()
+    def test_history_money_scale_fits_the_period(self):
         data = self.history("day")
-        top_rate = 0.52240
-        self.assertAlmostEqual(data["scale"]["max_usd"], round(data["scale"]["max_kwh"] * top_rate, 2))
-        biggest_export = 12 * 0.4
-        self.assertGreater(biggest_export, data["scale"]["max_kwh"] / 2)
-        self.assertAlmostEqual(data["scale"]["min_usd"], round(-biggest_export * top_rate, 2))
+        scale = data["scale"]
+        priced = [b for b in data["buckets"] if b["net_cost"] is not None]
+        tallest = max(max(b["without_solar"], b["net_cost"]) for b in priced)
+        deepest = min(b["net_cost"] for b in priced)
+        self.assertLess(deepest, 0)
+        self.assertTrue(tallest <= scale["max_usd"] <= tallest * 1.2)
+        self.assertTrue(deepest * 1.2 <= scale["min_usd"] <= deepest)
+        empty = api.history(self.conn, "month", date(2026, 9, 15), LA, self.DAY, self.household)
+        self.assertNotIn("max_usd", empty["scale"])
 
     def test_history_hourly_money_adds_up(self):
         data = self.history("day")

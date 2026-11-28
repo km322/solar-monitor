@@ -95,7 +95,7 @@ export function panelsAsOf(data, nowTs) {
 }
 
 const GROUP_ORDER = ["green", "resting", "waking", "grey", "unknown"];
-const GROUP_WORDS = { green: "working normally", resting: "resting", waking: "waking up", grey: "paused", unknown: "no recent data" };
+const GROUP_WORDS = { green: "working normally", resting: "resting", waking: "waking up", grey: "paused", unknown: "with no recent data" };
 
 /** The health card's head when nothing needs a look. */
 function calmLook(groups, n) {

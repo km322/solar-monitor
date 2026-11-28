@@ -1,4 +1,4 @@
-"""Client for the SunPower PVS local "varserver" API (PVS6 build 61840+, PVS5 build 5408+).
+"""Client for the SunPower PVS6 local "varserver" API (build 61840 and later).
 
 The API is documented by SunStrong in pypvs ``doc/LocalAPI.md``. Key rules this
 client follows (see ``docs/research-brief.md`` sections 1.1-1.5):
@@ -15,9 +15,9 @@ from __future__ import annotations
 
 import base64
 import http.client
+import io
 import json
 import math
-import re
 import socket
 import ssl
 import time
@@ -30,18 +30,19 @@ from urllib.parse import urlsplit
 USERNAME = "ssm_owner"
 PASSWORD_LENGTH = 5
 DEFAULT_TIMEOUT = 15.0
+REPLY_DEADLINE_FACTOR = 2
+MAX_REPLY_BYTES = 4 * 1024 * 1024
+READ_CHUNK_BYTES = 64 * 1024
 CONNECT_TIMEOUT = 5.0
 SESSION_REFRESH_SECONDS = 240
 SESSION_TRUST_SECONDS = 30
 RELOGIN_STATUSES = frozenset({401, 403, 500})
-MIN_BUILD = {"PVS6": 61840, "PVS5": 5408}
+MIN_BUILD = {"PVS6": 61840}
 
 PUBLIC_INFO_VARS = (
     "/sys/info/serialnum",
     "/sys/info/model",
     "/sys/info/sw_rev",
-    "/sys/info/hwrev",
-    "/sys/info/lmac",
 )
 SESSION_CHECK_VAR = "/sys/info/uptime"
 GATEWAY_VARS = (
@@ -73,10 +74,6 @@ class PVSAuthError(PVSError):
 class PVSNoData(PVSError):
     """The query was valid but matched no variables (normal for inverters at night)."""
 
-    def __init__(self, message: str, errorcode: str | None = None):
-        super().__init__(message)
-        self.errorcode = errorcode
-
 
 class PVSIdentityError(PVSError):
     """The device at the configured address is not the configured PVS (serial mismatch)."""
@@ -88,7 +85,6 @@ class PVSHTTPError(PVSError):
     def __init__(self, status: int, body: bytes, message: str | None = None):
         super().__init__(message or f"PVS returned HTTP {status}: {body[:200]!r}")
         self.status = status
-        self.body = body
 
 
 @dataclass
@@ -133,18 +129,10 @@ def mask_serial(serial: str) -> str:
 
 
 def parse_build(sw_rev: str | None) -> int | None:
-    """Extract the firmware build number from ``/sys/info/sw_rev`` or a dl_cgi SWVER.
-
-    Handles ``2025.09.04.61845`` (PVS6), ``0.0.25.5412`` (PVS5) and
-    ``2025.11, Build 5412`` (dl_cgi).
-    """
+    """Extract the firmware build number from ``/sys/info/sw_rev`` (61845 from ``2025.09.04.61845``)."""
     if not sw_rev:
         return None
-    text = sw_rev.strip()
-    match = re.search(r"Build\s+(\d+)", text, re.IGNORECASE)
-    if match:
-        return int(match.group(1))
-    last = text.split(".")[-1].strip()
+    last = sw_rev.strip().split(".")[-1].strip()
     return int(last) if last.isdigit() else None
 
 
@@ -177,13 +165,23 @@ def to_float(value) -> float | None:
 
 
 def parse_msmt(value: str | None) -> int | None:
-    """Parse a PVS ``msmtEps`` timestamp (``2026-11-12T09:45:00Z``) to unix seconds."""
+    """Parse a PVS ``msmtEps`` timestamp (``2026-11-12T09:45:00Z``) to unix seconds.
+
+    Other ISO 8601 forms (fractional seconds, a UTC offset) are accepted too, in
+    case a firmware update changes the format; a time without a zone is UTC.
+    """
     if not value:
         return None
+    text = value.strip()
     try:
-        moment = datetime.strptime(value.strip(), MSMT_FORMAT).replace(tzinfo=UTC)
+        moment = datetime.strptime(text, MSMT_FORMAT).replace(tzinfo=UTC)
     except ValueError:
-        return None
+        try:
+            moment = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=UTC)
     return int(moment.timestamp())
 
 
@@ -317,7 +315,7 @@ class PVSClient:
         check_read_only(query)
         response = self._request(f"/vars?{query}")
         if response.status == 400:
-            raise PVSNoData("variable not available", _error_code(response.body))
+            raise PVSNoData("variable not available")
         if response.status != 200:
             raise PVSHTTPError(response.status, response.body)
         try:
@@ -408,8 +406,7 @@ class PVSClient:
     def _empty_result(response: Response) -> dict[str, str]:
         """The answer to a query that matched nothing: PVSNoData for a 400, else no values."""
         if response.status == 400:
-            code = _error_code(response.body)
-            raise PVSNoData(f"no matching variables (errorcode {code})", code)
+            raise PVSNoData(f"no matching variables (errorcode {_error_code(response.body)})")
         return {}
 
     def check_session(self) -> str:
@@ -474,14 +471,26 @@ class PVSClient:
                 self._lenient_tls = True
 
     def _send(self, path: str, headers: dict[str, str]) -> Response:
+        """Send one GET and read the whole reply.
+
+        ``timeout`` limits each network step; the whole reply (status line,
+        headers and body) must also arrive within ``REPLY_DEADLINE_FACTOR`` times
+        it and be at most ``MAX_REPLY_BYTES``, so a device that trickles or floods
+        its reply cannot stall the logger.
+        """
         check_allowed_request(path)
-        connection = http.client.HTTPSConnection(
-            self.host, self.port, timeout=self.timeout, context=self._tls_context()
-        )
+        deadline = time.monotonic() + REPLY_DEADLINE_FACTOR * self.timeout
+        connection = None
         try:
+            connection = http.client.HTTPSConnection(
+                self.host, self.port, timeout=self.timeout, context=self._tls_context()
+            )
+            connection.response_class = lambda sock, **kwargs: http.client.HTTPResponse(
+                _DeadlineSocket(sock, deadline), **kwargs
+            )
             connection.request("GET", path, headers={"Accept-Encoding": "identity", **headers})
             raw = connection.getresponse()
-            body = raw.read()
+            body = self._read_body(raw, deadline)
             cookies = raw.headers.get_all("Set-Cookie") or []
             return Response(raw.status, body, cookies)
         except ssl.SSLError:
@@ -489,16 +498,67 @@ class PVSClient:
         except (OSError, http.client.HTTPException) as exc:
             raise PVSUnreachable(f"could not talk to the PVS at {self.host}: {exc}") from exc
         finally:
-            connection.close()
+            if connection is not None:
+                connection.close()
+
+    def _read_body(self, raw: http.client.HTTPResponse, deadline: float) -> bytes:
+        """Read a reply body, raising PVSUnreachable if it is too large or too slow."""
+        body = bytearray()
+        while chunk := raw.read1(READ_CHUNK_BYTES):
+            body += chunk
+            if len(body) > MAX_REPLY_BYTES:
+                raise PVSUnreachable(f"the reply from {self.host} is larger than {MAX_REPLY_BYTES} bytes")
+            if time.monotonic() > deadline:
+                raise PVSUnreachable(f"the reply from {self.host} took too long")
+        return bytes(body)
 
     def _tls_context(self) -> ssl.SSLContext:
         context = ssl.create_default_context()
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
         if self._lenient_tls:
-            context.minimum_version = ssl.TLSVersion.TLSv1_2
             context.set_ciphers("DEFAULT:@SECLEVEL=0")
         return context
+
+
+class _DeadlineSocket:
+    """A connected socket whose reply reads each wait no later than ``deadline``."""
+
+    def __init__(self, sock: socket.socket, deadline: float):
+        self._sock = sock
+        self._deadline = deadline
+
+    def makefile(self, mode: str) -> io.BufferedReader:
+        return io.BufferedReader(_DeadlineReader(self._sock, self._deadline))
+
+
+class _DeadlineReader(io.RawIOBase):
+    """Raw reads from ``sock`` with the socket timeout cut to the time left before ``deadline``.
+
+    It reads through the socket's own unbuffered file, which keeps the socket
+    open until the reply is read even if the connection is closed first.
+    """
+
+    def __init__(self, sock: socket.socket, deadline: float):
+        super().__init__()
+        self._sock = sock
+        self._raw = sock.makefile("rb", buffering=0)
+        self._deadline = deadline
+        self._step = sock.gettimeout()
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer) -> int | None:
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("the reply took too long")
+        self._sock.settimeout(remaining if self._step is None else min(self._step, remaining))
+        return self._raw.readinto(buffer)
+
+    def close(self) -> None:
+        self._raw.close()
+        super().close()
 
 
 def _as_text(value) -> str:
@@ -538,7 +598,9 @@ def _read_names(names: tuple[str, ...], read: Callable[[str], dict[str, str]]) -
 def _split_host(host: str) -> tuple[str, int]:
     """Parse ``host``, ``host:port``, ``[v6]:port`` or a URL into ``(host, port)``.
 
-    Raises ValueError for an empty host or an invalid port.
+    Raises ValueError for an empty host, a host containing whitespace or control
+    characters (such as a comment left after the address in ``.env``), or an
+    invalid port.
     """
     text = host.strip()
     if "://" in text:
@@ -558,7 +620,7 @@ def _split_host(host: str) -> tuple[str, int]:
         name, port = text.split(":")
     else:
         name = text
-    if not name:
+    if not name or any(char.isspace() or not char.isprintable() for char in name):
         raise ValueError(f"invalid address {host!r}")
     if port is None:
         return name, 443

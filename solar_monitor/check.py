@@ -3,7 +3,7 @@
 Usage::
 
     python3 -m solar_monitor.check                 # uses .env, scans if no PVS_HOST
-    python3 -m solar_monitor.check --host 192.168.1.50 --serial ABCDE
+    python3 -m solar_monitor.check --host 192.168.1.50
     python3 -m solar_monitor.check --mock          # practice run against a fake PVS
 """
 
@@ -12,12 +12,12 @@ from __future__ import annotations
 import argparse
 import copy
 import json
-import sys
 from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 
 from . import discover
+from .api.common import PRODUCING_KW
 from .config import DEFAULT_CONFIG, PROJECT_ROOT, load_settings
 from .pvs import (
     MIN_BUILD,
@@ -38,8 +38,9 @@ from .pvs import (
 
 CAPTURES_DIR = PROJECT_ROOT / "captures"
 BALANCE_TOLERANCE_KW = 0.05
-PRODUCING_KW = 0.05
 STALE_SECONDS = 15 * 60
+PRACTICE_NIGHT_SECONDS = 4 * 3600
+METER_SUFFIX = {"production": "p", "consumption": "c"}
 
 GUEST_NETWORK_HELP = """\
     This computer cannot reach the PVS. The most common cause is that the PVS
@@ -66,8 +67,7 @@ IDENTITY_HTTP_HELP = {
 class Report:
     """Collects step results and prints them in a readable form."""
 
-    def __init__(self, out=None):
-        self.out = out or sys.stdout
+    def __init__(self):
         self.failures = 0
         self.warnings = 0
         self.steps = 0
@@ -75,24 +75,24 @@ class Report:
     def step(self, title: str) -> None:
         """Start the next numbered step."""
         self.steps += 1
-        print(f"\n[{self.steps}] {title}", file=self.out)
+        print(f"\n[{self.steps}] {title}")
 
     def ok(self, text: str) -> None:
-        print(f"    OK    {text}", file=self.out)
+        print(f"    OK    {text}")
 
     def warn(self, text: str) -> None:
         self.warnings += 1
-        print(f"    WARN  {text}", file=self.out)
+        print(f"    WARN  {text}")
 
     def fail(self, text: str) -> None:
         self.failures += 1
-        print(f"    FAIL  {text}", file=self.out)
+        print(f"    FAIL  {text}")
 
     def info(self, text: str = "") -> None:
-        print(f"          {text}" if text else "", file=self.out)
+        print(f"          {text}" if text else "")
 
     def block(self, text: str) -> None:
-        print(text, file=self.out)
+        print(text)
 
 
 def fmt_kw(value: float | None) -> str:
@@ -132,11 +132,6 @@ def grid_phrase(net_kw: float | None) -> str:
         return "0.00 kW (not buying or sending)"
     direction = "buying from the grid" if net_kw > 0 else "sending to the grid"
     return f"{abs(net_kw):.2f} kW {direction}"
-
-
-def _serial_end(serial: str) -> str:
-    """The last characters of a PVS serial, the part people compare against the label."""
-    return serial[-PASSWORD_LENGTH:]
 
 
 def run_checks(host: str, serial: str | None, report: Report) -> dict:
@@ -188,11 +183,11 @@ def _locate(host: str, serial: str | None, report: Report) -> str | None:
     matching = [address for address, _, ok in found if ok]
     if not matching:
         if found:
-            ends = ", ".join(
-                f"{address} (serial ending {_serial_end(info.get('/sys/info/serialnum', ''))})"
+            serials = ", ".join(
+                f"{address} (serial {mask_serial(info.get('/sys/info/serialnum', ''))})"
                 for address, info, _ in found
             )
-            report.fail(f"Found a PVS, but its serial does not match {_serial_end(serial)!r}: {ends}.")
+            report.fail(f"Found a PVS, but its serial does not match the configured serial: {serials}.")
             report.info("Check PVS_SERIAL in .env against the label on the PVS.")
         else:
             report.fail("No PVS found on this network.")
@@ -243,7 +238,8 @@ def _accept_identity(info: dict[str, str], host: str, serial: str | None, report
     if not model.upper().startswith("PVS"):
         report.fail(f"The device at {host} is not a PVS (model {model!r}).")
         return False
-    report.ok(f"{model}, serial ending {_serial_end(reported_serial) or '?'}, software {sw_rev or '?'}")
+    shown_serial = mask_serial(reported_serial) if reported_serial else "?"
+    report.ok(f"{model}, serial {shown_serial}, software {sw_rev or '?'}")
     supported = build_supported(model, build)
     if supported is False:
         report.fail(
@@ -256,11 +252,11 @@ def _accept_identity(info: dict[str, str], host: str, serial: str | None, report
     else:
         report.ok(f"Firmware build {build} supports the local API")
     if not serial:
-        report.warn("No serial configured, so stopping before login. Set PVS_SERIAL in .env.")
+        report.fail("No serial configured, so the login was not tested. Set PVS_SERIAL in .env.")
         return False
     if not serial_matches(reported_serial, serial):
         report.fail(
-            f"This PVS's serial ends in {_serial_end(reported_serial)!r}, not {_serial_end(serial)!r}. "
+            f"This PVS's serial ({mask_serial(reported_serial)}) does not match the configured serial. "
             "Not sending the password to it."
         )
         return False
@@ -347,6 +343,14 @@ def show_panels(inverters: list[dict[str, str]], live: dict[str, str], report: R
         return
     newest = max((i.get("msmtEps", "") for i in inverters), default="")
     report.ok(f"{len(inverters)} panels reporting (latest reading {local_time(newest)})")
+    newest_ts = parse_msmt(newest)
+    if newest_ts is not None:
+        age = datetime.now(UTC).timestamp() - newest_ts
+        if age > STALE_SECONDS:
+            report.warn(
+                f"The panel data is from {fmt_age(age)}, so it is not current. This is normal "
+                "after sunset; run again in daylight."
+            )
     report.info()
     report.info(f"{'#':>3}  {'Panel serial':<18}{'Power now':>10}{'Lifetime':>14}{'Temp':>7}  Last report")
     total_w = 0.0
@@ -371,14 +375,21 @@ def show_panels(inverters: list[dict[str, str]], live: dict[str, str], report: R
 def save_readings(readings: dict) -> Path:
     """Write readings to ``captures/<timestamp>/``.
 
-    The PVS serial is masked (its last five characters are the password), and
-    session ids are never part of the readings.
+    The PVS serial is masked (its last five characters are the password), panel
+    and meter serials are replaced with numbered placeholders such as
+    ``inverter-1`` and ``meter-2c``, and session ids are never part of the readings.
     """
     readings = copy.deepcopy(readings)
     for section in ("identity", "gateway"):
         values = readings.get(section) or {}
         if values.get("/sys/info/serialnum"):
             values["/sys/info/serialnum"] = mask_serial(values["/sys/info/serialnum"])
+    for number, inverter in enumerate(readings.get("inverters") or [], 1):
+        if inverter.get("sn"):
+            inverter["sn"] = f"inverter-{number}"
+    for number, meter in enumerate(readings.get("meters") or [], 1):
+        if meter.get("sn"):
+            meter["sn"] = f"meter-{number}{METER_SUFFIX.get(meter_role(meter), '')}"
     folder = CAPTURES_DIR / datetime.now().strftime("%Y-%m-%dT%H-%M-%S")
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / "readings.json"
@@ -412,7 +423,9 @@ def main(argv: list[str] | None = None) -> int:
             from .dev.mockpvs import MockPVS
 
             mock = stack.enter_context(MockPVS())
-            mock.state.night = args.mock_night
+            if args.mock_night:
+                mock.state.night = True
+                mock.state.inverters_frozen_at = int(datetime.now(UTC).timestamp()) - PRACTICE_NIGHT_SECONDS
             host, serial = mock.address, mock.state.serial
             report.block("(practice mode: talking to a fake PVS built from real sample data)")
         host = (host or settings.host or "").strip()

@@ -6,7 +6,7 @@ import { fmtKwh, fmtLongDay, fmtMoney, fmtWhen, isNum, isoDate, LOCALE, median, 
 import { energyTooltipRows, renderEnergyTable, renderTotals, scaleInfo } from "./energy.js";
 import { hasMoney, moneyInfo, moneyTooltipRows, renderMoneyTable, renderMoneyTotals } from "./money.js";
 import { fetchWithNow, getJSON, loadHistMode, offlineCutoffTs, saveHistMode, serverNow, state } from "./state.js";
-import { closePopover, reportLoadError, scalePill, setBanner, setSiteName } from "./ui.js";
+import { closePopover, infoButton, reportLoadError, scalePill, setBanner, setSiteName } from "./ui.js";
 
 const capitalize = (word) => word[0].toUpperCase() + word.slice(1);
 const chartTitle = (range, mode) => `${mode === "money" ? "Cost" : "Energy"} by ${RANGE_WORDS[range].piece}`;
@@ -18,13 +18,15 @@ const MIN_NORMAL_DAYS = 4;
 /** Below this width the History title uses the short date. */
 const PHONE_PX = 640;
 let historyRequest = 0;
+/** The range and anchor on screen, so the 60 s refresh does not dim the view. */
+let shownPeriod = null;
 
-/** Week and month buckets whose solar is far below the period's normal (partial days are excluded). */
+/** Week and month buckets whose solar is far below the period's normal (partial and incomplete days are excluded). */
 function lowBuckets(data, nowTs, cutoffTs) {
   const flags = new Set();
   if (!data || !["week", "month"].includes(data.range)) return flags;
   const partial = partialBuckets(data.buckets, nowTs, cutoffTs);
-  const complete = data.buckets.filter((b) => b.has_data !== false && isNum(b.production) && !partial.has(b));
+  const complete = data.buckets.filter((b) => b.has_data !== false && b.complete !== false && isNum(b.production) && !partial.has(b));
   if (complete.length < MIN_NORMAL_DAYS) return flags;
   const normal = median(complete.map((b) => b.production));
   for (const b of complete) if (normal > 1 && b.production < normal * LOW_DAY_SHARE) flags.add(b);
@@ -59,15 +61,23 @@ export async function load() {
   const request = ++historyRequest;
   const params = new URLSearchParams({ range: state.range });
   if (state.anchor) params.set("date", state.anchor);
-  const { data, now } = await fetchWithNow(`/api/history?${params}`);
-  if (data.range === "lifetime") await findLifetimeSince(data);
-  if (request !== historyRequest) return;
-  if (now) state.now = now;
-  setSiteName(state.now);
-  state.history = data;
-  const stale = state.now && state.now.state === "offline" && state.now.last_update;
-  setBanner(stale ? `No connection since ${fmtWhen(state.now.last_update, serverNow())}. Numbers are from then.` : "");
-  render();
+  const period = params.toString();
+  const view = $("view-history");
+  if (period !== shownPeriod) view.setAttribute("aria-busy", "true");
+  try {
+    const { data, now } = await fetchWithNow(`/api/history?${params}`);
+    if (data.range === "lifetime") await findLifetimeSince(data);
+    if (request !== historyRequest) return;
+    if (now) state.now = now;
+    setSiteName(state.now);
+    state.history = data;
+    shownPeriod = period;
+    const stale = state.now && state.now.state === "offline" && state.now.last_update;
+    setBanner(stale ? `No connection since ${fmtWhen(state.now.last_update, serverNow())}. Numbers are from then.` : "");
+    render();
+  } finally {
+    if (request === historyRequest) view.removeAttribute("aria-busy");
+  }
 }
 
 function bucketTitle(range, bucket) {
@@ -78,9 +88,14 @@ function bucketTitle(range, bucket) {
   return bucket.label;
 }
 
-/** The history data with a full tooltip title on every bucket ("Friday, Nov 20"). */
-function labeledHistory(raw) {
-  return { ...raw, buckets: raw.buckets.map((b) => ({ ...b, tooltipTitle: bucketTitle(raw.range, b) })) };
+/**
+ * The history data with a full tooltip title on every bucket ("Friday, Nov 20"). Money spreads a
+ * logger outage over the hours it covers, so in money mode a bucket with dollars has data, and it
+ * is estimated when those dollars include outage energy (money_estimated).
+ */
+function labeledHistory(raw, mode) {
+  const money = (b) => (mode === "money" ? { estimated: Boolean(b.money_estimated), has_data: b.has_data !== false || isNum(b.net_cost) } : {});
+  return { ...raw, buckets: raw.buckets.map((b) => ({ ...b, tooltipTitle: bucketTitle(raw.range, b), ...money(b) })) };
 }
 
 function historyTitle(raw) {
@@ -92,7 +107,7 @@ function historyTitle(raw) {
 }
 
 /** Render the loaded period: pager, unit toggle (only with money), tiles, chart and table. */
-export function render() {
+function render() {
   const raw = state.history;
   if (!raw) return;
   $("hist-title").textContent = historyTitle(raw);
@@ -107,9 +122,11 @@ export function render() {
   else renderTotals($("hist-tiles"), raw.totals, raw.has_consumption);
   const title = chartTitle(raw.range, mode);
   $("hist-chart-title").textContent = title;
-  $("hist-scale").replaceChildren(scalePill(title, mode === "money" ? moneyInfo(raw.range) : scaleInfo(raw.range, { hasConsumption: raw.has_consumption })));
+  $("hist-scale").replaceChildren(
+    mode === "money" ? infoButton(title, moneyInfo(raw.range)) : scalePill(title, scaleInfo(raw.range, { hasConsumption: raw.has_consumption }))
+  );
   $("hist-card").hidden = !raw.buckets.length;
-  const data = labeledHistory(raw);
+  const data = labeledHistory(raw, mode);
   if (state.view === "history" && raw.buckets.length) {
     if (mode === "money") drawMoneyHistory(data);
     else drawEnergyHistory(data);

@@ -15,8 +15,25 @@ export const state = {
   lifetimeSince: undefined,
 };
 
+/** The server's X-Dashboard-Version from the first API answer; null until one arrives with it. */
+let dashboardVersion = null;
+/** True once a reload has started, so answers to requests still in flight do not start another. */
+let reloading = false;
+
+/** Reload the page (once) when the server's dashboard files changed since this page loaded them. */
+function checkVersion(response) {
+  const version = response.headers.get("X-Dashboard-Version");
+  if (!version) return;
+  if (dashboardVersion === null) dashboardVersion = version;
+  else if (version !== dashboardVersion && !reloading) {
+    reloading = true;
+    location.reload();
+  }
+}
+
 export async function getJSON(url) {
   const response = await fetch(url, { cache: "no-store" });
+  checkVersion(response);
   if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
   return response.json();
 }

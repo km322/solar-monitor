@@ -3,7 +3,7 @@
 
 [pvs]
 # Seconds between polls, 300 to 600 (other values are clamped). The PVS refreshes panel data
-# every 5 minutes, and the panel alarms and outage detection assume that pace.
+# every 5 minutes, and outage detection assumes that pace.
 poll_seconds = 300
 
 [site]

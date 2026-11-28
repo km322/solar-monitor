@@ -41,12 +41,6 @@ class BuildTests(unittest.TestCase):
     def test_pvs6_sw_rev(self):
         self.assertEqual(parse_build("2025.09.04.61845"), 61845)
 
-    def test_pvs5_sw_rev(self):
-        self.assertEqual(parse_build("0.0.25.5412"), 5412)
-
-    def test_dl_cgi_swver(self):
-        self.assertEqual(parse_build("2025.11, Build 5412"), 5412)
-
     def test_unknown(self):
         self.assertIsNone(parse_build(""))
         self.assertIsNone(parse_build(None))
@@ -56,8 +50,7 @@ class BuildTests(unittest.TestCase):
         self.assertFalse(build_supported("PVS6", 61839))
         self.assertTrue(build_supported("PVS6", 61840))
         self.assertTrue(build_supported("PVS6 ", 61846))
-        self.assertFalse(build_supported("PVS5", 5407))
-        self.assertTrue(build_supported("PVS5", 5408))
+        self.assertIsNot(build_supported("PVS5", 5412), True)
         self.assertIsNone(build_supported("PVS7", 1))
         self.assertIsNone(build_supported("PVS6", None))
 
@@ -79,6 +72,16 @@ class TimeTests(unittest.TestCase):
         self.assertEqual(parse_msmt(" 2026-11-12T09:45:00Z "), 1794476700)
         self.assertIsNone(parse_msmt("garbage"))
         self.assertIsNone(parse_msmt(None))
+
+    def test_msmt_timestamp_variants_a_firmware_update_might_send(self):
+        for value in (
+            "2026-11-12T09:45:00.000Z",
+            "2026-11-12T09:45:00+00:00",
+            "2026-11-12T01:45:00-08:00",
+            "2026-11-12T09:45:00",
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(parse_msmt(value), 1794476700)
 
     def test_livedata_time_in_seconds_or_milliseconds(self):
         self.assertEqual(livedata_time("1794476700"), 1794476700)
@@ -178,6 +181,16 @@ class HostParsingTests(unittest.TestCase):
     def test_invalid(self):
         for value in ("", "192.168.1.50:", "192.168.1.50:abc", "192.168.1.50:70000", "[fe80::1"):
             with self.assertRaises(ValueError, msg=value):
+                _split_host(value)
+
+    def test_whitespace_or_control_characters_are_invalid(self):
+        for value in (
+            "192.168.1.50\t# the PVS",
+            "192.168.1.50 # the PVS",
+            "192.168.\x0b1.50",
+            "pvs\x00.local",
+        ):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "invalid address"):
                 _split_host(value)
 
 

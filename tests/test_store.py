@@ -1,6 +1,9 @@
 """Storage rules: livedata vs meter fallback, raw retention, and the windowed counter read."""
 
+import sqlite3
+import tempfile
 import unittest
+from pathlib import Path
 
 from solar_monitor import store
 from solar_monitor.energy import PRIOR_SAMPLES
@@ -41,6 +44,16 @@ class SiteValueTests(unittest.TestCase):
         self.assertEqual(
             store.site_values(data["livedata"], data["meters"], TS + 21 * 60)["source"], "meters"
         )
+
+
+class ConnectTests(unittest.TestCase):
+    def test_a_file_that_is_not_a_database_is_an_error_and_left_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "solar.db"
+            path.write_bytes(b"not a database " * 100)
+            with self.assertRaises(sqlite3.DatabaseError):
+                store.connect(path)
+            self.assertEqual(path.read_bytes(), b"not a database " * 100)
 
 
 class RawRetentionTests(DatabaseTestCase):
@@ -92,6 +105,16 @@ class WindowSampleTests(DatabaseTestCase):
         )
         self.assertEqual([r[0] for r in rows], self.times[1:7])
         self.assertTrue(all(r[1] == 0.0 for r in rows))
+
+    def test_meter_windows_by_role_use_an_index_not_a_table_scan(self):
+        plan = self.conn.execute(
+            "EXPLAIN QUERY PLAN SELECT msmt, net_kwh FROM meter_readings"
+            " WHERE role = ? AND msmt >= ? AND msmt <= ? ORDER BY msmt",
+            ("consumption", TS, TS + 3600),
+        ).fetchall()
+        details = " ".join(row["detail"] for row in plan)
+        self.assertIn("USING INDEX meter_readings_role_msmt", details)
+        self.assertNotIn("TEMP B-TREE", details)
 
 
 if __name__ == "__main__":

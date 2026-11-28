@@ -4,11 +4,15 @@
 
 Reads the SunPower PVS (the solar monitoring box) directly over the home network, logs every panel 24/7, and serves a simple dashboard for the family. It needs no SunStrong cloud and no Premium subscription.
 
-- **Home:** what the system is doing right now (SOLAR, HOME USAGE, GRID), plus today's totals.
-- **History:** Day, Week, Month, Year and Lifetime charts of Solar Production, Home Consumption and Net Grid Usage.
+- **Home:** a picture of what the system is doing right now (Solar, Home and Grid power), a panel health summary, today's totals (Solar, Home use, Grid and Energy Mix), the Money card and today's chart by hour.
+- **History:** Day, Week, Month, Year and Lifetime charts of Solar Production and Home Consumption, with Net Grid Usage in the totals and the table. With money estimates on, a **$** button shows the same periods in dollars.
 - **Panels:** each panel's energy today and power now, with status colors. Tap a panel to see its last 7 days.
 
-It uses only the Python standard library, so there is nothing to install beyond Python 3.11 or newer.
+It uses only the Python standard library, so the only thing to install is Python 3.11 or newer. macOS's built-in `python3` is too old (3.9), so install Python from [python.org](https://www.python.org/downloads/macos/) (its path stays the same across updates) and use the versioned command it adds, for example `python3.13`, everywhere this README says `python3`. With a Python that is too old, every command stops with a message like:
+
+```text
+Solar Monitor needs Python 3.11 or newer, but /usr/bin/python3 is Python 3.9.6. Install a newer Python (for example from python.org) and run the command again with it, for example python3.13 instead of python3.
+```
 
 ## 1. Put the PVS on the main Wi-Fi
 
@@ -28,8 +32,10 @@ cp .env.example .env && chmod 600 .env
 ```
 
 ```sh
-PVS_SERIAL=        # full PVS serial, or just its last 5 characters (the login password)
-PVS_HOST=          # the reserved address, e.g. 192.168.1.50 (empty = scan for it)
+# Full PVS serial, or just its last 5 characters (the login password).
+PVS_SERIAL=
+# The reserved address, e.g. 192.168.1.50. Empty = scan for it.
+PVS_HOST=
 SOLAR_SITE_NAME=Our Solar
 ```
 
@@ -42,41 +48,63 @@ python3 -m solar_monitor.check            # real PVS
 python3 -m solar_monitor.check --mock     # practice run against a fake PVS
 ```
 
-Before it sends the password, the test checks that the device it found is a PVS with your serial. It then logs in and prints the live numbers and every panel. Run it in daylight to see panel data, because panels don't report at night. Readings are saved to `captures/` with the serial masked.
+Before it sends the password, the test checks that the device it found is a PVS with your serial. It then logs in and prints the live numbers and every panel. Without a serial it stops and asks you to set `PVS_SERIAL`. Run it in daylight: at night the panels stop reporting, and the test says their data is hours old. Readings are saved to `captures/` with serial numbers masked.
 
 ## 4. Run it on the always-on Mac
 
-1. **Copy the project, including your `.env`, and keep it out of Downloads.** macOS blocks background services from reading Downloads, Desktop and Documents. For example:
+1. **Copy the project, including your `.env`, and keep it out of Downloads.** macOS blocks background services from reading Downloads, Desktop, Documents, iCloud Drive and external drives. `.env` is hidden in Finder; press **Cmd+Shift+.** to show it. For example:
    ```sh
    mv ~/Downloads/solar-monitor ~/solar-monitor && cd ~/solar-monitor
    ```
-2. **Keep the Mac awake and logged in.** In System Settings:
+2. **Keep the Mac awake and logged in.** A desktop Mac (for example a Mac mini) is assumed. In System Settings:
+   - Turn off **Privacy & Security > FileVault**. Automatic login only works with FileVault off. If you keep it on, someone has to type the password after every power outage before the service can start.
    - Turn on **Users & Groups > Automatically log in as** (your user), so the service starts after a power outage.
    - Turn on **Energy > Prevent automatic sleeping when the display is off**.
    - Turn on **Energy > Start up automatically after a power failure**.
-3. **Install the service.** It starts now and at every login, and restarts itself if it ever crashes:
+
+   On a laptop, use **Battery > Options > Prevent automatic sleeping on power adapter when the display is off**, keep it plugged in with the lid open, and start it by hand after a power outage (laptops have no automatic start-up).
+3. **Install the service.** It starts now and at every login, and restarts itself if it ever crashes or hangs:
    ```sh
    python3 -m solar_monitor.service install
+   ```
+   Stay at the Mac for a few minutes. When macOS asks to let Python find devices on your local network, click **Allow**, and check that Python is turned on under **System Settings > Privacy & Security > Local Network**. The connection test in step 3 runs from Terminal, which macOS always allows, so only `status` shows whether the service itself can reach the PVS. After about 5 minutes run:
+   ```sh
    python3 -m solar_monitor.service status
    ```
-   Logs are kept in `logs/` and rotated automatically. To remove the service, run `python3 -m solar_monitor.service uninstall`.
-4. **Open the dashboard** on any phone, tablet or computer on the home Wi-Fi: `http://<mac-name>.local:8080`. The exact addresses are printed in `logs/solar.log` at startup. On an iPhone or iPad, tap **Share > Add to Home Screen** to make it an app icon for your parents.
+   It shows whether the service is running and the last poll, for example `Last poll: OK at 2026-11-28 10:05:45 (2 min ago).` If it says `FAILED`, the Local Network permission is the usual cause. If the macOS firewall is on, also allow incoming connections for Python under **System Settings > Network > Firewall > Options**, and check this again after upgrading Python.
 
-To try the dashboard without a PVS, run `python3 -m solar_monitor.run --demo` and open http://localhost:8080. It shows two months of simulated data, including an outage and two failing panels.
+   To remove the service, run `python3 -m solar_monitor.service uninstall`.
+4. **Open the dashboard** on any phone, tablet or computer on the home Wi-Fi: `http://<mac-name>.local:8080`, where `<mac-name>` is the **Local hostname** under **System Settings > General > Sharing**. The exact addresses are printed in `logs/solar.log` at startup. Use one of those (the Mac's `.local` name or its IP address); other names, such as one the router gives the Mac, are refused with a short page that says which address to open. On an iPhone or iPad, tap **Share > Add to Home Screen** to make it an app icon for your parents.
+
+To try the dashboard without a PVS, run `python3 -m solar_monitor.run --demo --port 8081` and open http://localhost:8081 (a different port, so it doesn't clash with the running service). It shows two months of simulated data, including an outage, two failing panels and a made-up bill balance.
+
+## Maintenance
+
+- **Update:** `git pull`, then `python3 -m solar_monitor.service install`. Installing again restarts the service, and dashboards that are already open reload themselves. After changing or upgrading Python, run `service install` again with the new Python; `status` warns when the Python the service uses no longer exists.
+- **Back up** the database while the service runs (the logged history can't be fetched again from the PVS):
+  ```sh
+  sqlite3 data/solar.db ".backup $HOME/solar-backup.db"
+  ```
+- **Move to a new Mac:** make a backup as above, then copy the project folder and `.env` to the new Mac and put the backup at `data/solar.db`. Run `python3 -m solar_monitor.service uninstall` on the old Mac, and do step 4 on the new one.
+- **If the dashboard is down or stale:** run `python3 -m solar_monitor.service status`, then read `logs/solar.log`. It is rotated at 5 MB, with 3 old files kept. Crashes before logging starts go to `logs/launchd.err.log`. The usual causes are the Local Network permission, FileVault (the Mac waiting for its password after a power outage) or the PVS being off the Wi-Fi.
 
 ## Money (PG&E NEM 2.0 estimates)
 
-The dashboard estimates money using PG&E's real billing rules for NEM 2.0 on E-TOU-C, researched and verified in `docs/pge-billing-spec.md`. It shows:
+The dashboard estimates money using PG&E's billing rules for NEM 2.0 on E-TOU-C, documented in `docs/pge-billing-spec.md`. The Home **Money** card shows:
 
-- **Saved today:** what solar took off your bill compared with the same plan and no solar. Each hour's solar is valued at that hour's price; peak is 4-9 PM.
-- **Solar credit:** extra solar sent to PG&E, credited at the hour's price minus a small state charge.
-- **Bought:** energy taken from PG&E when solar wasn't enough.
-- **Price now:** Peak or Off-peak, and when it changes.
-- **Solar year so far:** your running balance toward the annual true-up, as if it were settled today. That includes credit that would expire and the surplus payment.
+- **Saved today:** what solar took off today's bill. Each hour's solar is valued at that hour's price (peak is 4-9 PM), minus a small state charge on power sent to the grid. It also says how much of that was credit for power sent out. It shows `--` until today's first reading.
+- **Cost today:** grid power bought, minus the credit for power sent out, plus the daily fixed charge.
+- **Price now:** Peak or Off-peak, the price per kWh and when it changes, with a strip of today's hours.
+- **True-up balance:** your running balance for the year (credit or owed), as if it were settled today, and the month it settles. Under it: fees that credit can't pay ("Still to pay"), when unused credit expires, and about what PG&E pays for extra power once those fees are taken out. If days since the last bill are missing from the log, it names them, for example "Missing days: Nov 10 to Nov 26".
+- **Notes under the card** when they apply: rates may be out of date (PG&E usually changes them in January), some settings use defaults, PG&E may not supply your power, or the estimates leave out a CARE, FERA or Medical Baseline discount.
 
-Your plan details are private, so they go in `.env` as `BILLING_*` values copied from your PG&E bill (`.env.example` says where each one is printed). To include the months before logging started, also copy the year-to-date NEM numbers from your latest statement into the `BILLING_SEED_*` values. Leave them all empty to turn money off.
+History's **$** view shows each period's cost without solar, your cost (bought minus solar credit), the cost with the fixed charge, and what solar saved. Daily figures use the same hourly prices, so the rows of Day, Week and Month add up to their totals (give or take a few cents of rounding). PG&E's baseline adjustment is worked out per month, so it appears only in totals that cover whole calendar months (Month, Year and Lifetime, where Saved and Without solar include it) and in the true-up balance. Periods that include energy shared out after a logger outage are marked estimated.
 
-These are estimates from your own meters; PG&E's meter and bill decide what you pay. Rates live in `solar_monitor/tariffs/pge/`. They usually change every January 1, and the dashboard says when the rate table may be out of date.
+Your plan details are private, so they go in `.env` as `BILLING_*` values copied from your PG&E bill (`.env.example` says where each one is printed). Values can be pasted as printed: the true-up month as `2027-01` or `01/2027`, amounts with `$` and commas, and codes like `ETOUC`, `NEM 2.0`, `NEM2S` or `PG&E` (as the provider, `PG&E` means PG&E supplies your power). A value that can't be understood is skipped with a warning in `logs/solar.log` that names the setting. An unknown rate schedule, program or utility turns money off. Leave them all empty to turn money off.
+
+The True-up balance appears only after you copy the year-to-date NEM numbers from your latest statement into the `BILLING_SEED_*` values; they cover the months before logging started.
+
+These are estimates from your own meters; PG&E's meter and bill decide what you pay. Rates live in `solar_monitor/tariffs/pge/`. They usually change every January 1. To add new rates, follow section 7.3 of `docs/pge-billing-spec.md`.
 
 ## Safety: it can only read from the PVS
 
@@ -85,17 +113,18 @@ The app never changes anything on the solar equipment. This is enforced in code 
 - Every request to the PVS passes one check first (`check_allowed_request` in `solar_monitor/pvs.py`), and the client only ever sends HTTP `GET`.
 - Only two requests are allowed. `/auth?login` starts a read session (the PVS's own owner login). `/vars?` reads values, and only with the `name=`, `match=` and `fmt=` parameters.
 - Anything else is refused before a connection is even opened. That includes the PVS's `set=` setting writes, the dl_cgi commissioning, grid-profile and firmware endpoints, and any other path.
-- The dashboard has no code that talks to the PVS at all. It answers `GET` requests over a read-only connection to the local database (it creates the database file once at startup). `POST`, `PUT`, `DELETE` and `PATCH` all get `501 Not Implemented`.
-- The logger reads the PVS once every 5 minutes, well within SunStrong's guidance of no more than once every few seconds. `poll_seconds` in `config.toml` can be set from 300 to 600; the panel alarms and outage detection assume that pace, so other values are clamped with a warning.
+- The dashboard has no code that talks to the PVS at all. It answers `GET` and `HEAD` requests over a read-only connection to the local database (it creates the database file once at startup). `POST`, `PUT`, `DELETE` and `PATCH` all get `501 Not Implemented`. Requests addressed to any name other than an IP address, `localhost` or a `.local` name get `421 Misdirected Request` (a short page naming the right address, or JSON under `/api/`), so a web page elsewhere can't read the dashboard through a look-alike domain.
+- The logger reads the PVS once every 5 minutes, well within SunStrong's guidance of no more than once every few seconds. `poll_seconds` in `config.toml` can be set from 300 to 600; outage detection assumes that pace, so other values are clamped with a warning.
 
 ## How it handles real-world problems
 
 | Situation | What happens |
 |---|---|
-| Wi-Fi or internet outage | The panels keep producing. The logger retries after 1, 2 and then 5 minutes. When the connection returns, the energy produced during the gap is recovered from the panels' lifetime counters and shown as **estimated**. |
+| Wi-Fi or internet outage | The panels keep producing. The logger retries after 1, 2 and then 5 minutes. When the connection returns, the energy produced during the gap is recovered from the lifetime counters and shown as **estimated**. After a day without a connection, Home suggests switching the PVS's breaker off and on. |
 | The PVS gets a new address | After 30 minutes without contact, the logger scans the network for a PVS with your serial and switches to it. A DHCP reservation in the router avoids this entirely. |
-| The PVS's nightly reboot (around 07:00 UTC) | Treated as a short, expected outage. The logger doesn't rescan the network during that window. |
+| The PVS's nightly reboot (around 07:00 UTC) | Treated as a short, expected outage. The logger doesn't rescan the network during that window, and gaps up to 25 minutes are not marked estimated. |
 | A login expires (about every 5 minutes) | The logger logs in again automatically. |
+| A microinverter is replaced | The new one takes over the old panel's number once the old one has been silent for a day. |
 | A SunStrong firmware update | The logger records the change in its event log. Raw responses are kept for 30 days, so the data can be re-processed if field meanings change. |
 
 ## Development
@@ -115,11 +144,11 @@ python3 -m solar_monitor.run --mock       # logger + dashboard against the pract
 - `solar_monitor/logger.py` and `store.py`: the 24/7 poll loop and the SQLite database it writes.
 - `solar_monitor/energy.py` and `billing.py`: energy from the lifetime counters, and the PG&E money estimates.
 - `solar_monitor/tariffs/pge/`: the PG&E rate tables the money estimates read.
-- `solar_monitor/api/`: the dashboard's answers, one module per screen (`home_view`, `history_view`, `panels_view`).
+- `solar_monitor/api/`: the dashboard's answers, one module per screen (`home_view`, `history_view`, `panels_view`), plus the shared chart scales (`scales`) and helpers (`common`).
 - `solar_monitor/web.py`: the dashboard's HTTP server (read-only).
 - `solar_monitor/static/`: the dashboard page; `app.js` loads one module per screen from `static/js/`.
-- `solar_monitor/run.py`, `check.py`, `service.py`: the service, the connection test and the launchd installer.
+- `solar_monitor/run.py`, `check.py`, `service.py`: the service, the connection test and the launchd installer (with `status`).
 - `solar_monitor/dev/`: the practice PVS and the demo-data generator, used by tests, `--mock` and `--demo`.
-- `tests/`: the unit tests; `tests/fixtures/` holds real PVS responses the practice PVS serves.
+- `tests/`: the unit tests; `tests/fixtures/` holds scrubbed real PVS responses the practice PVS serves.
 
-`docs/research-brief.md` documents the PVS local API, the app's terminology, and their quirks, with sources.
+`docs/research-brief.md` documents the PVS local API, the app's terminology, and their quirks, with sources. It opens with a summary of what the app actually does and marks designs it doesn't use as "Not used".

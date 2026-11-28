@@ -10,8 +10,11 @@ import { closePopover, hideTooltip, initOverlays, isPopoverOpen, placePopover, r
 const REFRESH_MS = 60_000;
 const RESIZE_SETTLE_MS = 150;
 const views = { home, history: historyView, panels };
+/** A timed refresh was skipped because an overlay was open; it runs as soon as the overlays close. */
+let missedRefresh = false;
 
 async function refresh() {
+  missedRefresh = false;
   try {
     await views[state.view].load();
   } catch (error) {
@@ -37,6 +40,13 @@ function route() {
   showView(views[view] ? view : "home");
 }
 
+/** After an overlay closes (and no other one opened in its place), catch up on a skipped refresh. */
+function refreshIfMissed() {
+  queueMicrotask(() => {
+    if (missedRefresh && !document.hidden && !panelDialog.isOpen() && !isPopoverOpen()) refresh();
+  });
+}
+
 let resizeTimer;
 function onResize() {
   clearTimeout(resizeTimer);
@@ -47,10 +57,10 @@ function onResize() {
   }, RESIZE_SETTLE_MS);
 }
 
-initOverlays();
+initOverlays(refreshIfMissed);
 historyView.init();
 panels.init();
-panelDialog.init();
+panelDialog.init(refreshIfMissed);
 window.addEventListener("hashchange", route);
 window.addEventListener("resize", onResize);
 document.addEventListener("visibilitychange", () => {
@@ -58,5 +68,7 @@ document.addEventListener("visibilitychange", () => {
 });
 route();
 setInterval(() => {
-  if (!document.hidden && !panelDialog.isOpen() && !isPopoverOpen()) refresh();
+  if (document.hidden) return;
+  if (panelDialog.isOpen() || isPopoverOpen()) missedRefresh = true;
+  else refresh();
 }, REFRESH_MS);

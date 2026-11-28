@@ -2,20 +2,28 @@
 
 from __future__ import annotations
 
+import bisect
+import itertools
 import logging
 import sqlite3
 from zoneinfo import ZoneInfo
 
-from ..energy import SITE_MAX_KW, Bucket, counter_deltas, distribute, local_date, midnight, split_by_source
+from ..energy import (
+    GAP_SECONDS,
+    SITE_MAX_KW,
+    Bucket,
+    counter_deltas,
+    distribute,
+    local_date,
+    midnight,
+    split_by_source,
+)
 from ..store import window_samples
 
 PRODUCING_KW = 0.05
 STALE_SITE_SECONDS = 20 * 60
-SITE_SERIES = (
-    ("production", "pv_en", True),
-    ("consumption", "site_load_en", True),
-    ("net", "net_en", False),
-)
+PANEL_REPLACED_SILENT_SECONDS = 24 * 3600
+SITE_SERIES = ("production", "consumption", "net")
 log = logging.getLogger("solar_monitor.api")
 
 
@@ -29,61 +37,157 @@ def first_site_ts(conn: sqlite3.Connection) -> int | None:
     return conn.execute("SELECT MIN(ts) FROM site").fetchone()[0]
 
 
-def first_year(conn: sqlite3.Connection, tz: ZoneInfo) -> int | None:
-    """Local year of the oldest whole-system reading."""
-    first = first_site_ts(conn)
-    return local_date(first, tz).year if first else None
-
-
 def has_consumption(conn: sqlite3.Connection) -> bool:
     """True if the system reports grid flow (needs consumption CTs)."""
     row = conn.execute("SELECT net_en FROM site WHERE net_en IS NOT NULL ORDER BY ts DESC LIMIT 1").fetchone()
     return row is not None
 
 
-def fill_site_buckets(conn: sqlite3.Connection, buckets: list[Bucket]) -> None:
+def fill_site_buckets(conn: sqlite3.Connection, buckets: list[Bucket]) -> list[int]:
     """Fill production/consumption/net energy for each bucket from the site counters.
 
     Counters are differenced only within a run of one data source (livedata or
-    meters), so a constant offset between the two never becomes fake energy.
+    meters), so a constant offset between the two never becomes fake energy. The
+    interval across a switch is lost, so every bucket it overlaps is flagged
+    estimated. Net grid energy is consumption minus production
+    wherever both counters are valid (the PVS defines it that way), so a reset or
+    bad read of the net counter never becomes a fake import or export.
+
+    Returns, per bucket, the seconds covered by regular production readings (no
+    outage gap, switch or rejected reading), so callers can tell a whole bucket
+    from a partly logged one.
     """
+    covered = [0] * len(buckets)
     if not buckets:
-        return
-    for series, column, monotonic in SITE_SERIES:
-        samples = window_samples(conn, "site", "ts", (column, "source"), buckets[0].start, buckets[-1].end)
-        for run in split_by_source(samples):
-            distribute(counter_deltas(run, monotonic, SITE_MAX_KW), buckets, series)
+        return covered
+    rows = window_samples(
+        conn, "site", "ts", ("pv_en", "site_load_en", "net_en", "source"), buckets[0].start, buckets[-1].end
+    )
+    runs = split_by_source([(ts, (pv, load, net), source) for ts, pv, load, net, source in rows])
+    for run in runs:
+        production = counter_deltas([(t, values[0]) for t, values in run], True, SITE_MAX_KW)
+        consumption = counter_deltas([(t, values[1]) for t, values in run], True, SITE_MAX_KW)
+        distribute(production, buckets, "production")
+        distribute(consumption, buckets, "consumption")
+        distribute(_net_deltas(run, production, consumption), buckets, "net")
+        _add_coverage(production, buckets, covered)
+    for previous, run in itertools.pairwise(runs):
+        lost_from, switch = previous[-1][0], run[0][0]
+        for bucket in buckets:
+            if bucket.start < switch and bucket.end > lost_from:
+                bucket.estimated = True
+    return covered
+
+
+def _net_deltas(
+    run: list[tuple[int, tuple]],
+    production: list[tuple[int, int, float]],
+    consumption: list[tuple[int, int, float]],
+) -> list[tuple[int, int, float]]:
+    """Net grid energy per interval of one source run: consumption minus production.
+
+    The net counter's own change is used only where that is not available: an
+    interval inside valid production and consumption intervals (one of them
+    skipped a bad read), or one where those counters have no value at all.
+    """
+    load = {(t0, t1): kwh for t0, t1, kwh in consumption}
+    derived = [(t0, t1, load[t0, t1] - kwh) for t0, t1, kwh in production if (t0, t1) in load]
+    missing = {t for t, (pv, site_load, _) in run if pv is None or site_load is None}
+    raw = counter_deltas([(t, values[2]) for t, values in run], False, SITE_MAX_KW)
+    kept = [
+        (t0, t1, kwh)
+        for t0, t1, kwh in raw
+        if not _overlaps(derived, t0, t1)
+        and (t0 in missing or t1 in missing or (_inside(production, t0, t1) and _inside(consumption, t0, t1)))
+    ]
+    return sorted(derived + kept)
+
+
+def _inside(intervals: list[tuple[int, int, float]], t0: int, t1: int) -> bool:
+    """True if ``[t0, t1]`` lies within one of the sorted, non-overlapping ``intervals``."""
+    index = bisect.bisect_right(intervals, (t0, float("inf"))) - 1
+    return index >= 0 and intervals[index][1] >= t1
+
+
+def _overlaps(intervals: list[tuple[int, int, float]], t0: int, t1: int) -> bool:
+    """True if ``(t0, t1)`` overlaps one of the sorted, non-overlapping ``intervals``."""
+    index = bisect.bisect_left(intervals, (t1,)) - 1
+    return index >= 0 and intervals[index][1] > t0
+
+
+def _add_coverage(deltas: list[tuple[int, int, float]], buckets: list[Bucket], covered: list[int]) -> None:
+    """Add the seconds of each bucket that regular intervals (no outage gap) span."""
+    starts = [b.start for b in buckets]
+    for t0, t1, _ in deltas:
+        if t1 - t0 > GAP_SECONDS:
+            continue
+        for index in range(max(0, bisect.bisect_right(starts, t0) - 1), len(buckets)):
+            bucket = buckets[index]
+            if bucket.start >= t1:
+                break
+            covered[index] += max(0, min(t1, bucket.end) - max(t0, bucket.start))
 
 
 def energy_totals(buckets: list[Bucket]) -> dict:
-    """Total kWh per site series (None if no bucket has it), energy mix and the estimated flag."""
+    """Total kWh per site series (None if no bucket has it) and the energy mix."""
     totals = {}
-    for series, _, _ in SITE_SERIES:
+    for series in SITE_SERIES:
         values = [b.values[series] for b in buckets if series in b.values]
         totals[series] = rounded(sum(values)) if values else None
     totals["energy_mix"] = _energy_mix(totals["production"], totals["consumption"])
-    totals["estimated"] = any(b.estimated for b in buckets)
     return totals
 
 
 def _energy_mix(production: float | None, consumption: float | None) -> int | None:
-    if not production or not consumption or consumption <= 0:
+    if production is None or consumption is None or consumption <= 0:
         return None
     return round(production / consumption * 100)
 
 
 def producing_since(conn: sqlite3.Connection, now_ts: int, tz: ZoneInfo) -> int | None:
-    """Start of the current run of producing samples today, if producing now."""
+    """Start of the current run of producing samples today, if producing now.
+
+    A sample with no solar power reading is skipped, so one bad read does not
+    restart the run.
+    """
     rows = conn.execute(
         "SELECT ts, pv_p FROM site WHERE ts >= ? AND ts <= ? ORDER BY ts DESC",
         (midnight(local_date(now_ts, tz), tz), now_ts),
     ).fetchall()
     since = None
     for ts, pv in rows:
-        if pv is None or pv <= PRODUCING_KW:
+        if pv is None:
+            continue
+        if pv <= PRODUCING_KW:
             break
         since = ts
     return since
+
+
+def panel_numbers(conn: sqlite3.Connection) -> dict[str, int]:
+    """Stable panel numbers from 1 for the serials on the roof now, by when each was first seen, then serial.
+
+    A replaced microinverter reports under a new serial. A serial first seen after
+    a numbered serial's last report, once that one has been silent for
+    ``PANEL_REPLACED_SILENT_SECONDS``, takes over its number, and the replaced
+    serial is left out. Of several such serials the one heard from last is the
+    one replaced, so a panel dead for longer keeps its number and its alert. So
+    the panels counted stay as many as the roof holds, while a panel that is
+    really added (every numbered serial still reports) gets the next number.
+    """
+    rows = conn.execute("SELECT sn, first_seen, last_seen FROM panels ORDER BY first_seen, sn").fetchall()
+    newest = max((row["last_seen"] for row in rows), default=0)
+    holders: dict[int, sqlite3.Row] = {}
+    for row in rows:
+        replaced = [
+            number
+            for number, held in holders.items()
+            if held["last_seen"] < row["first_seen"]
+            and newest - held["last_seen"] > PANEL_REPLACED_SILENT_SECONDS
+        ]
+        number = max(replaced, key=lambda n: holders[n]["last_seen"]) if replaced else len(holders) + 1
+        holders[number] = row
+    return {row["sn"]: number for number, row in holders.items()}
 
 
 def safe_money(compute):

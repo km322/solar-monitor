@@ -5,6 +5,9 @@ import { $, el, icon, setChildren } from "./dom.js";
 const tooltip = $("tooltip");
 const popover = $("popover");
 let popoverAnchor = null;
+/** The chart mark a focus or key event showed the tooltip for; null when the pointer placed it. */
+let tooltipAnchor = null;
+let onPopoverClosed = () => {};
 
 /** Where floating layers must live to be visible: the open modal dialog (top layer), else the page. */
 function topLayerHost(node) {
@@ -27,25 +30,48 @@ export function showTooltip(event, title, rows, notes = []) {
   const host = topLayerHost(event.target);
   if (tooltip.parentNode !== host) host.append(tooltip);
   tooltip.hidden = false;
-  const box = tooltip.getBoundingClientRect();
-  let x;
-  let y;
   if (event.type.startsWith("pointer")) {
-    x = event.clientX + 16;
-    y = event.clientY - box.height - 14;
+    tooltipAnchor = null;
+    const box = tooltip.getBoundingClientRect();
+    moveTooltip(event.clientX + 16, event.clientY - box.height - 14);
   } else {
-    const target = event.target.getBoundingClientRect();
-    x = target.left + target.width / 2 + 10;
-    y = target.top + 10;
+    tooltipAnchor = event.target;
+    placeTooltip();
   }
+}
+
+/** Keep the tooltip on screen, flipping it left of x when it would run off the right edge. */
+function moveTooltip(x, y) {
+  const box = tooltip.getBoundingClientRect();
   if (x + box.width > window.innerWidth - 8) x = Math.max(8, x - box.width - 32);
-  if (y < 8) y = 8;
   tooltip.style.left = `${x}px`;
-  tooltip.style.top = `${y}px`;
+  tooltip.style.top = `${Math.max(8, y)}px`;
+}
+
+/** Above the anchor's plot (below it when there is no room), so a tapped or focused bar stays visible. */
+function placeTooltip() {
+  const box = tooltip.getBoundingClientRect();
+  const target = tooltipAnchor.getBoundingClientRect();
+  let y = target.top - box.height - 8;
+  if (y < 8) y = Math.min(target.bottom + 8, window.innerHeight - box.height - 8);
+  moveTooltip(target.left + target.width / 2 + 10, y);
 }
 
 export function hideTooltip() {
   tooltip.hidden = true;
+  tooltipAnchor = null;
+}
+
+/**
+ * On scroll, a keyboard-focused mark still in view keeps its tooltip next to it.
+ * Any other tooltip would float over unrelated content, so it hides.
+ */
+function followScroll() {
+  if (tooltip.hidden) return;
+  const keyboard = tooltipAnchor && tooltipAnchor.isConnected && tooltipAnchor.matches(":focus-visible");
+  const a = keyboard ? tooltipAnchor.getBoundingClientRect() : null;
+  if (a && a.bottom > 0 && a.top < window.innerHeight) placeTooltip();
+  else hideTooltip();
 }
 
 function openPopover(anchor, title, content) {
@@ -94,6 +120,7 @@ export function closePopover() {
   const anchor = popoverAnchor;
   popoverAnchor = null;
   if (popover.contains(document.activeElement)) anchor.focus({ preventScroll: true });
+  onPopoverClosed();
 }
 
 function wirePopover(button, title, build) {
@@ -120,8 +147,12 @@ export function scalePill(title, build) {
   return wirePopover(button, title, build);
 }
 
-/** Page-wide popover behavior: a click outside or Escape closes it, scrolling keeps it placed. */
-export function initOverlays() {
+/**
+ * Page-wide overlay behavior: a click outside or Escape closes the popover, and scrolling keeps
+ * it and a keyboard-focused chart tooltip placed. onClose runs after the popover closes.
+ */
+export function initOverlays(onClose) {
+  onPopoverClosed = onClose;
   document.addEventListener("click", (event) => {
     if (popoverAnchor && !popover.contains(event.target)) closePopover();
   });
@@ -131,7 +162,14 @@ export function initOverlays() {
       closePopover();
     }
   });
-  document.addEventListener("scroll", placePopover, { passive: true, capture: true });
+  document.addEventListener(
+    "scroll",
+    () => {
+      followScroll();
+      placePopover();
+    },
+    { passive: true, capture: true }
+  );
 }
 
 export function defList(pairs) {

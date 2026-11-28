@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS meter_readings (
     p_kw REAL, pos_kwh REAL, neg_kwh REAL, net_kwh REAL,
     PRIMARY KEY (sn, msmt)
 ) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS meter_readings_role_msmt ON meter_readings (role, msmt);
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY,
     ts INTEGER NOT NULL,
@@ -81,10 +82,14 @@ def connect(path: Path) -> sqlite3.Connection:
     """Open (and create if needed) the database. Safe to use from one thread per connection."""
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, timeout=30)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA synchronous=NORMAL")
-    conn.executescript(SCHEMA)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.executescript(SCHEMA)
+    except BaseException:
+        conn.close()
+        raise
     return conn
 
 

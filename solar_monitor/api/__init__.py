@@ -1,9 +1,9 @@
 """Read-side queries that power the dashboard. Every function returns plain JSON-able data.
 
-Wording follows the SunStrong Connect app where its terms are known (SOLAR,
-HOME USAGE, GRID, Solar Production, Home Consumption, Net Grid Usage
-(Import/Export), Energy Mix, panel status colors); see docs/research-brief.md
-section 2.
+Period wording follows the SunStrong Connect app (Solar Production, Home
+Consumption, Net Grid Usage (Import/Export), Energy Mix, panel status colors);
+see docs/research-brief.md section 2. Right-now power uses plainer words on the
+dashboard (Solar, Home, Grid).
 
 * ``home_view``: ``/api/now``.
 * ``history_view``: ``/api/history``.

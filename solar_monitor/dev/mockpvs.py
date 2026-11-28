@@ -3,7 +3,7 @@
 It serves the real PVS6 capture in ``tests/fixtures`` and reproduces the
 behaviors the client must handle: Basic-auth login with a session cookie,
 session expiry, no-login identity reads, raw (not percent-encoded) queries,
-``400 0x0040`` for empty matches, named caches, and inverters going dark at night.
+``400 0x0040`` for empty matches, and inverters going dark or stale at night.
 
 Run standalone with ``python3 -m solar_monitor.dev.mockpvs`` and point
 ``solar_monitor.check`` at the printed address.
@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -57,12 +58,17 @@ class MockPVSState:
 
     ``requests`` logs the ``(method, path)`` of every HTTP request received and
     ``connections`` counts accepted TLS connections, so tests can prove that
-    nothing reached the PVS.
+    nothing reached the PVS. ``clock`` (unix seconds) stamps the readings, so
+    tests can make them follow a fake clock.
+
+    At ``night`` solar power is zero and the inverters disappear, unless
+    ``inverters_frozen_at`` is set: inverters then keep reporting that time (and
+    at night their last, tiny power), as real PVS6 firmware does after sunset or
+    when it loses contact with them.
     """
 
-    def __init__(self, variables: dict[str, str], session_ttl: float = 300.0):
+    def __init__(self, variables: dict[str, str]):
         self._initial_variables = dict(variables)
-        self._initial_session_ttl = session_ttl
         self.lock = threading.Lock()
         self.reset()
 
@@ -70,15 +76,15 @@ class MockPVSState:
         """Return to the starting state: initial variables, no sessions, normal replies, empty logs."""
         with self.lock:
             self.variables = dict(self._initial_variables)
-            self.session_ttl = self._initial_session_ttl
+            self.session_ttl = 300.0
             self.sessions: dict[str, float] = {}
-            self.caches: dict[str, list[str]] = {}
+            self.clock: Callable[[], float] = time.time
             self.night = False
+            self.inverters_frozen_at: int | None = None
             self.login_attempts = 0
             self.unauth_mode = "401"
             self.vars_status: int | str | None = None
             self.vars_queue: list[int | str] = []
-            self.live_clock = True
             self.requests: deque[tuple[str, str]] = deque(maxlen=1000)
             self.connections = 0
 
@@ -93,21 +99,23 @@ class MockPVSState:
     def visible(self) -> dict[str, str]:
         """Variables currently readable.
 
-        With ``live_clock`` the sample data is stamped with the current time (livedata)
-        and the latest 5-minute boundary (devices), like a live PVS. At night
-        inverters disappear and solar power is zero.
+        The sample data is stamped with the ``clock`` time (livedata) and its latest
+        5-minute boundary (devices), like a live PVS.
         """
         visible = dict(self.variables)
-        if self.live_clock:
-            now = int(time.time())
-            boundary = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - now % 300))
-            for name in visible:
-                if name.endswith("/msmtEps"):
-                    visible[name] = boundary
-            if "/sys/livedata/time" in visible:
-                visible["/sys/livedata/time"] = str(now)
+        now = int(self.clock())
+        for name in visible:
+            if name.endswith("/msmtEps"):
+                frozen = self.inverters_frozen_at is not None and name.startswith("/sys/devices/inverter/")
+                visible[name] = _boundary(self.inverters_frozen_at if frozen else now)
+        if "/sys/livedata/time" in visible:
+            visible["/sys/livedata/time"] = str(now)
         if self.night:
-            visible = {k: v for k, v in visible.items() if not k.startswith("/sys/devices/inverter/")}
+            for name in [n for n in visible if n.startswith("/sys/devices/inverter/")]:
+                if self.inverters_frozen_at is None:
+                    del visible[name]
+                elif name.endswith("/p3phsumKw"):
+                    visible[name] = "0.000600"
             if "/sys/livedata/pv_p" in visible:
                 visible["/sys/livedata/pv_p"] = "0.000000"
                 visible["/sys/livedata/net_p"] = visible.get("/sys/livedata/site_load_p", "0.000000")
@@ -136,15 +144,20 @@ class MockPVSState:
         return session
 
 
-def load_fixture_variables(model: str = "pvs6") -> dict[str, str]:
-    """Load a fixture capture plus PV-only livedata into one variable map."""
-    variables = json.loads((FIXTURES / f"{model}.json").read_text())
+def _boundary(ts: int) -> str:
+    """The ``msmtEps`` of the 5-minute boundary at or before ``ts``."""
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts - ts % 300))
+
+
+def load_fixture_variables() -> dict[str, str]:
+    """Load the PVS6 fixture capture plus PV-only livedata into one variable map."""
+    variables = json.loads((FIXTURES / "pvs6.json").read_text())
     variables.update(json.loads((FIXTURES / "livedata_pv_only.json").read_text()))
     return variables
 
 
 class MockPVSHandler(BaseHTTPRequestHandler):
-    """Request handler implementing ``/auth``, ``/vars`` and ``supervisor/info``."""
+    """Request handler implementing ``/auth?login`` and ``/vars``."""
 
     server_version = "lighttpd"
     state: MockPVSState
@@ -159,25 +172,10 @@ class MockPVSHandler(BaseHTTPRequestHandler):
             self._auth(query)
         elif path == "/vars":
             self._vars(query)
-        elif path == "/cgi-bin/dl_cgi/supervisor/info":
-            self._supervisor_info()
         else:
             self._send(404, _error(404, "Not found"))
 
-    def do_POST(self):
-        self.state.requests.append(("POST", self.path))
-        length = int(self.headers.get("Content-Length") or 0)
-        body = self.rfile.read(length).decode() if length else ""
-        path, _, query = self.path.partition("?")
-        if path == "/vars":
-            self._vars(body or query)
-        else:
-            self._send(405, _error(405, "Method not allowed"))
-
     def _auth(self, query: str):
-        if query == "logout":
-            self._send(204, None)
-            return
         if query != "login":
             self._send(400, _error(400, "Bad request"))
             return
@@ -214,7 +212,7 @@ class MockPVSHandler(BaseHTTPRequestHandler):
         params = {}
         for token in query.split("&"):
             key, _, value = token.partition("=")
-            if key in ("name", "match", "fmt", "cache"):
+            if key in ("name", "match", "fmt"):
                 params[key] = value
         visible = self.state.visible()
         if "name" in params:
@@ -224,10 +222,6 @@ class MockPVSHandler(BaseHTTPRequestHandler):
                 return
         elif "match" in params:
             names = sorted(n for n in visible if params["match"] in n)
-            if "cache" in params:
-                self.state.caches[params["cache"]] = names
-        elif "cache" in params and params["cache"] in self.state.caches:
-            names = [n for n in self.state.caches[params["cache"]] if n in visible]
         else:
             self._send(400, _error(400, "Bad request", "0x0040"))
             return
@@ -248,27 +242,10 @@ class MockPVSHandler(BaseHTTPRequestHandler):
                 200, {"values": [{"name": k, "value": v} for k, v in values.items()], "count": len(values)}
             )
 
-    def _supervisor_info(self):
-        v = self.state.variables
-        build = v["/sys/info/sw_rev"].split(".")[-1]
-        self._send(
-            200,
-            {
-                "result": "succeed",
-                "supervisor": {
-                    "SWVER": f"{v['/sys/info/sw_rev'][:7]}, Build {build}",
-                    "SERIAL": v["/sys/info/serialnum"],
-                    "MODEL": v["/sys/info/model"],
-                    "BUILD": int(build),
-                },
-            },
-        )
-
     def _send(self, status: int, body, cookie: str | None = None):
-        data = b"" if body is None else json.dumps(body).encode()
+        data = json.dumps(body).encode()
         self.send_response(status)
-        if body is not None:
-            self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         if cookie:
             self.send_header("Set-Cookie", cookie)
@@ -291,15 +268,17 @@ class MockPVSServer(ThreadingHTTPServer):
 class MockPVS:
     """A running practice PVS on ``127.0.0.1``. Use as a context manager."""
 
-    def __init__(self, model: str = "pvs6", port: int = 0, session_ttl: float = 300.0):
-        self.state = MockPVSState(load_fixture_variables(model), session_ttl)
+    def __init__(self, port: int = 0):
+        self.state = MockPVSState(load_fixture_variables())
         handler = type("BoundHandler", (MockPVSHandler,), {"state": self.state})
         self._certdir = tempfile.TemporaryDirectory(prefix="mockpvs-")
         self.server = MockPVSServer(("127.0.0.1", port), handler, self.state)
         self.server.socket = _tls_context(Path(self._certdir.name)).wrap_socket(
             self.server.socket, server_side=True
         )
-        self._thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self._thread = threading.Thread(
+            target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+        )
 
     @property
     def address(self) -> str:
@@ -356,10 +335,9 @@ def _tls_context(certdir: Path) -> ssl.SSLContext:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run a practice PVS for testing without the real one.")
     parser.add_argument("--port", type=int, default=8443)
-    parser.add_argument("--model", choices=["pvs6", "pvs5"], default="pvs6")
     parser.add_argument("--night", action="store_true", help="simulate night (no panel data)")
     args = parser.parse_args(argv)
-    mock = MockPVS(args.model, args.port)
+    mock = MockPVS(args.port)
     mock.state.night = args.night
     with mock:
         print(f"Practice PVS running at {mock.address}  (serial {mock.state.serial})")

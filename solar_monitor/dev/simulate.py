@@ -32,6 +32,7 @@ DEAD_PANEL = 5
 SILENT_PANEL = 11
 SHADED_PANELS = (14, 15)
 DEMO_HOST = "192.168.1.50"
+SEED = 7
 
 
 def _iso(ts: int) -> str:
@@ -58,10 +59,10 @@ def _home_load_kw(ts: int, tz: ZoneInfo, rng: random.Random) -> float:
     return 0.35 + morning + evening + rng.uniform(0, 0.25)
 
 
-def generate(db_path: Path, days: int, tz_name: str, end_ts: int | None = None, seed: int = 7) -> int:
+def generate(db_path: Path, days: int, tz_name: str, end_ts: int | None = None) -> int:
     """Write ``days`` of 5-minute readings ending at ``end_ts``. Returns polls written."""
     tz = ZoneInfo(tz_name)
-    rng = random.Random(seed)
+    rng = random.Random(SEED)
     end_ts = int(end_ts or time.time())
     end_ts -= end_ts % STEP
     start_ts = end_ts - days * 86400

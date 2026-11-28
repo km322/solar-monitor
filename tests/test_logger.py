@@ -10,10 +10,10 @@ from unittest import mock
 
 from solar_monitor import store
 from solar_monitor.config import Settings
-from solar_monitor.dev.mockpvs import MockPVS
+from solar_monitor.dev.mockpvs import MockPVS, MockPVSState
+from solar_monitor.energy import Bucket, distribute
 from solar_monitor.logger import Logger, in_reboot_window, next_poll_time
-from solar_monitor.pvs import PVSError, PVSUnreachable
-from tests.helpers import Clock, closed_port
+from tests.helpers import Clock, closed_port, readings
 
 NOON_UTC = int(datetime(2026, 6, 10, 19, 0, tzinfo=UTC).timestamp())
 
@@ -23,12 +23,36 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(next_poll_time(1000 * 300 + 10, 300), 1000 * 300 + 45)
         self.assertEqual(next_poll_time(1000 * 300 + 45, 300), 1001 * 300 + 45)
 
-    def test_no_second_poll_right_after_starting(self):
+    def test_a_poll_just_before_a_slot_does_not_skip_the_slot(self):
         logger = Logger(Settings(host="h", serial="Z9999"), Path("/nonexistent.db"))
         logger.last_poll = 1000 * 300 + 40
-        self.assertEqual(logger.next_delay(1000 * 300 + 41), 300 + 4)
-        logger.last_poll = 1000 * 300 - 100
         self.assertEqual(logger.next_delay(1000 * 300 + 41), 4)
+
+    def first_poll_times(self, start):
+        """Clock times of the first two polls of ``run()`` when started at ``start``."""
+        clock = Clock(start)
+        logger = Logger(Settings(host="h", serial="Z9999"), Path("/nonexistent.db"), clock=clock)
+        polls = []
+
+        def delay(now):
+            clock.now = next_poll_time(now, logger.settings.poll_seconds)
+            return 0
+
+        def poll():
+            polls.append(clock.now)
+            if len(polls) == 2:
+                logger.stop()
+
+        logger.next_delay = delay
+        logger._safe_poll = poll
+        logger.run()
+        return polls
+
+    def test_restart_polls_right_away_when_the_next_slot_is_far(self):
+        self.assertEqual(self.first_poll_times(1000 * 300 - 200), [1000 * 300 - 200, 1000 * 300 + 45])
+
+    def test_restart_just_before_a_slot_waits_for_it_instead_of_skipping_it(self):
+        self.assertEqual(self.first_poll_times(1000 * 300 - 10), [1000 * 300 + 45, 1001 * 300 + 45])
 
     def test_retries_back_off_to_five_minutes_and_stay_there(self):
         logger = Logger(Settings(host="h", serial="Z9999", poll_seconds=900), Path("/nonexistent.db"))
@@ -42,6 +66,25 @@ class SchedulingTests(unittest.TestCase):
         logger = Logger(Settings(host="h", serial="Z9999"), Path("/nonexistent.db"))
         logger.failures = 3
         self.assertEqual(logger.next_delay(1000 * 300 + 50), 295)
+
+    def test_the_nightly_reboot_leaves_no_estimated_hour(self):
+        """The PVS is unreachable 07:00-07:10 UTC; the polls around it still split energy by time."""
+        start = int(datetime(2026, 6, 10, 7, 0, tzinfo=UTC).timestamp())
+        down = (start, start + 600)
+        for poll_seconds in (300, 600):
+            with self.subTest(poll_seconds=poll_seconds):
+                logger = Logger(Settings(host="h", serial="Z9999", poll_seconds=poll_seconds), Path("/x.db"))
+                now, polled = down[0] - 3600, []
+                while now < down[1] + 3600:
+                    now += logger.next_delay(now)
+                    reachable = not down[0] <= now < down[1]
+                    logger.failures = 0 if reachable else logger.failures + 1
+                    if reachable:
+                        polled.append(int(now))
+                hours = [Bucket(t, t + 3600, "") for t in range(down[0] - 3600, down[1] + 3600, 3600)]
+                deltas = [(t0, t1, (t1 - t0) / 3600) for t0, t1 in zip(polled, polled[1:], strict=False)]
+                distribute(deltas, hours, "e")
+                self.assertFalse(any(bucket.estimated for bucket in hours))
 
     def test_reboot_window(self):
         self.assertTrue(in_reboot_window(datetime(2026, 6, 10, 7, 5, tzinfo=UTC).timestamp()))
@@ -63,6 +106,7 @@ class LoggerTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.db = Path(tmp.name) / "solar.db"
         self.clock = Clock(NOON_UTC)
+        self.mock.state.clock = self.clock
         self.found = []
         self.loggers = []
 
@@ -90,11 +134,14 @@ class LoggerTests(unittest.TestCase):
         return [kind for (kind,) in self.rows("SELECT kind FROM events ORDER BY id")]
 
     def test_successful_poll_stores_site_meters_and_panels(self):
-        self.assertTrue(self.make_logger().poll_once())
+        logger = self.make_logger()
+        with self.assertLogs("solar_monitor.logger", level="INFO") as logs:
+            self.assertTrue(logger.poll_once())
         self.assertEqual(self.rows("SELECT ok FROM polls"), [(1,)])
-        self.assertEqual(self.rows("SELECT COUNT(*) FROM site")[0][0], 1)
+        self.assertEqual(self.rows("SELECT source FROM site"), [("livedata",)])
         self.assertEqual(self.rows("SELECT COUNT(*) FROM panel_readings")[0][0], 2)
         self.assertEqual(self.rows("SELECT COUNT(*) FROM meter_readings")[0][0], 2)
+        self.assertIn("poll ok: 2 new panel readings, 2 new meter readings", logs.output[0])
 
     def test_repeat_poll_does_not_duplicate_device_readings(self):
         logger = self.make_logger()
@@ -121,14 +168,88 @@ class LoggerTests(unittest.TestCase):
         self.assertEqual(logger.next_delay(self.clock.now), 120)
         self.assertEqual(self.events(), ["unreachable"])
 
-    def test_reconnect_event_after_outage(self):
+    def test_reconnect_event_after_the_pvs_answered_with_errors(self):
         logger = self.make_logger()
         self.mock.state.vars_status = 500
         logger.poll_once()
         self.mock.state.vars_status = None
         self.clock.now += 600
         self.assertTrue(logger.poll_once())
-        self.assertEqual(self.events(), ["unreachable", "reconnected"])
+        self.assertEqual(self.events(), ["pvs_error", "reconnected"])
+
+    def test_rejected_login_is_recorded_and_never_starts_a_scan(self):
+        calls = []
+        logger = self.make_logger()
+        logger.find_pvs = lambda serial: calls.append(serial) or []
+        with mock.patch.object(
+            MockPVSState, "password", new_callable=mock.PropertyMock, return_value="WRONG"
+        ):
+            self.assertFalse(logger.poll_once())
+            self.clock.now += 31 * 60
+            self.assertFalse(logger.poll_once())
+        self.assertEqual(self.events(), ["login_failed"])
+        self.assertEqual(calls, [])
+
+    def test_reply_without_live_data_or_meters_is_a_failure_that_keeps_what_was_sent(self):
+        logger = self.make_logger()
+        self.assertTrue(logger.poll_once())
+        variables = self.mock.state.variables
+        for name in [n for n in variables if n.startswith(("/sys/livedata/", "/sys/devices/meter/"))]:
+            del variables[name]
+        variables["/sys/info/sw_rev"] = "2026.01.01.61900"
+        self.clock.now += 300
+        self.assertFalse(logger.poll_once())
+        self.assertEqual(
+            self.rows("SELECT ok, raw IS NOT NULL, sw_rev FROM polls ORDER BY id"),
+            [(1, 1, "2025.09.04.61845"), (0, 1, "2026.01.01.61900")],
+        )
+        self.assertEqual(self.events(), ["firmware_changed", "unrecognized_data"])
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM panel_readings")[0][0], 2)
+
+    def test_failed_write_leaves_no_half_stored_poll(self):
+        logger = self.make_logger()
+        with (
+            mock.patch.object(
+                store, "_insert_panels", side_effect=sqlite3.OperationalError("disk I/O error")
+            ),
+            self.assertLogs("solar_monitor.logger", level="ERROR"),
+        ):
+            logger._safe_poll()
+        self.assertEqual(self.rows("SELECT ok FROM polls"), [(0,)])
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM site")[0][0], 0)
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM meter_readings")[0][0], 0)
+        self.assertEqual(self.events(), ["local_error"])
+
+    def test_unreadable_device_times_are_reported_once(self):
+        def bad_times(ts):
+            data = readings(
+                ts, pv_kw=1.0, load_kw=1.0, pv_en=10, load_en=10, net_en=0, panels={"E1": (0.3, 5)}
+            )
+            for device in data["meters"] + data["inverters"]:
+                device["msmtEps"] = "28/11/2026 00:40"
+            return data
+
+        client = mock.Mock()
+        client.public_info.return_value = {"/sys/info/serialnum": self.mock.state.serial}
+        client.read_all.side_effect = lambda: bad_times(int(self.clock.now))
+        logger = self.make_logger(client_factory=lambda host, serial: client)
+        with self.assertLogs("solar_monitor.logger", level="WARNING") as logs:
+            self.assertTrue(logger.poll_once())
+            self.clock.now += 300
+            self.assertTrue(logger.poll_once())
+        self.assertEqual(len([line for line in logs.output if "readable time" in line]), 2)
+        self.assertEqual(self.events(), ["unreadable_device_times"])
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM site")[0][0], 2)
+
+    def test_stale_inverters_at_night_add_no_panel_readings(self):
+        self.mock.state.night = True
+        self.mock.state.inverters_frozen_at = NOON_UTC - 5 * 3600
+        logger = self.make_logger()
+        self.assertTrue(logger.poll_once())
+        self.clock.now += 300
+        self.assertTrue(logger.poll_once())
+        self.assertEqual(self.rows("SELECT DISTINCT msmt FROM panel_readings"), [(NOON_UTC - 5 * 3600,)])
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM meter_readings")[0][0], 4)
 
     def test_rediscovers_new_address_after_30_minutes(self):
         logger = self.make_logger(host="127.0.0.1:1")
@@ -201,8 +322,10 @@ class LoggerTests(unittest.TestCase):
         self.assertEqual(list(self.mock.state.requests), [])
         self.assertEqual(self.mock.state.connections, 0)
 
-    def test_unreachable_is_a_pvs_error(self):
-        self.assertTrue(issubclass(PVSUnreachable, PVSError))
+    def test_invalid_configured_address_is_refused_at_start(self):
+        with self.assertRaisesRegex(ValueError, "invalid address"):
+            self.make_logger(host="192.168.1.50\t# the PVS")
+        self.assertEqual(self.mock.state.connections, 0)
 
     def test_identity_is_checked_before_every_poll(self):
         logger = self.make_logger()
@@ -257,7 +380,7 @@ class LoggerTests(unittest.TestCase):
         with self.assertLogs("solar_monitor.logger", level="ERROR"):
             logger._safe_poll()
         self.assertEqual(self.rows("SELECT ok FROM polls"), [(0,)])
-        self.assertEqual(self.events(), ["unreachable"])
+        self.assertEqual(self.events(), ["local_error"])
 
     def test_run_survives_a_failing_prune_and_stops_on_request(self):
         logger = self.make_logger()

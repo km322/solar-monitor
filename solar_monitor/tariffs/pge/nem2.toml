@@ -8,6 +8,7 @@ AL5257 = "https://www.pge.com/tariffs/assets/pdf/adviceletter/ELEC_5257-E.pdf"
 AL7351 = "https://www.pge.com/tariffs/assets/pdf/adviceletter/ELEC_7351-E.pdf"
 NSC = "https://www.pge.com/assets/pge/docs/clean-energy/solar/AB920-RateTable.pdf"
 
+# Reference only: billing.py hard-codes these rules (NSC goes to bundled customers only).
 [program]
 id = "NEM2"
 nbc_interval_minutes = 60        # AL 5257-E: NBCs on "positive net hourly consumption"

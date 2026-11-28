@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from .. import billing
@@ -19,6 +18,11 @@ from .common import (
 )
 
 FLOW_KW = 0.05
+POWER_CYCLE_HINT_SECONDS = 24 * 3600
+POWER_CYCLE_HINT = (
+    "Still no connection after a day. Restarting the solar monitoring box often fixes this: "
+    "switch its breaker off for 10 seconds, then back on."
+)
 
 
 def status_sentence(pv: float | None, net: float | None) -> str:
@@ -61,7 +65,11 @@ def now(
     site_name: str = "",
     household: billing.Household | None = None,
 ) -> dict:
-    """Everything the Home screen needs: right-now power, status, today's totals and money."""
+    """Everything the Home screen needs: right-now power, status, today's totals and money.
+
+    ``message`` is the status sentence while live, a power-cycle hint after a day
+    offline, and otherwise None.
+    """
     latest = conn.execute("SELECT * FROM site ORDER BY ts DESC LIMIT 1").fetchone()
     result = {
         "site_name": site_name,
@@ -69,7 +77,7 @@ def now(
         "has_consumption": has_consumption(conn),
         "last_update": latest["ts"] if latest else None,
         "state": "waiting",
-        "message": "Waiting for the first reading from the solar system.",
+        "message": None,
         "solar_kw": None,
         "home_kw": None,
         "grid_kw": None,
@@ -81,18 +89,14 @@ def now(
         last_poll = conn.execute("SELECT ok FROM polls ORDER BY ts DESC LIMIT 1").fetchone()
         if last_poll is not None and not last_poll["ok"]:
             result["state"] = "offline"
-            result["message"] = "Can't reach the solar system yet. Check that it is on the home Wi-Fi."
         return result
 
     pv, net = latest["pv_p"], latest["net_p"]
     result["lifetime_production"] = rounded(latest["pv_en"], 1)
     if now_ts - latest["ts"] > STALE_SITE_SECONDS:
-        when = datetime.fromtimestamp(latest["ts"], tz).strftime("%-I:%M %p on %b %-d")
         result["state"] = "offline"
-        result["message"] = (
-            f"Can't reach the solar system since {when}. The panels keep working; "
-            "the numbers will catch up when the connection is back."
-        )
+        if now_ts - latest["ts"] > POWER_CYCLE_HINT_SECONDS:
+            result["message"] = POWER_CYCLE_HINT
     else:
         result.update(
             {

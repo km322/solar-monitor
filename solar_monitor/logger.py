@@ -9,8 +9,10 @@ Behavior (see docs/research-brief.md section 5):
 * On failure it retries after 1, 2, then 5 minutes. After 30 minutes of failures
   outside the PVS's nightly reboot window it rescans the network for the PVS
   (by serial), in case its address changed.
-* Events (outage start/end, reboot, firmware change, address change, login
-  failure) are recorded for troubleshooting.
+* Events are recorded for troubleshooting: the start of a run of failed polls
+  (unreachable, wrong device, login failure, PVS error, unrecognized data or a
+  local error), reconnection, reboot, firmware change, address change and
+  unreadable device times.
 """
 
 from __future__ import annotations
@@ -30,7 +32,11 @@ from .pvs import (
     PVSAuthError,
     PVSClient,
     PVSError,
+    PVSHTTPError,
     PVSIdentityError,
+    PVSNoData,
+    _split_host,
+    parse_msmt,
     serial_matches,
     to_float,
 )
@@ -46,10 +52,10 @@ MIN_POLL_GAP_SECONDS = 60
 PRUNE_EVERY_SECONDS = 86400
 
 
-def next_poll_time(now: float, interval: int, offset: int = POLL_OFFSET_SECONDS) -> float:
+def next_poll_time(now: float, interval: int) -> float:
     """Next aligned poll time strictly after ``now``."""
-    base = now - offset
-    return (int(base // interval) + 1) * interval + offset
+    base = now - POLL_OFFSET_SECONDS
+    return (int(base // interval) + 1) * interval + POLL_OFFSET_SECONDS
 
 
 def in_reboot_window(ts: float) -> bool:
@@ -61,12 +67,23 @@ def in_reboot_window(ts: float) -> bool:
 
 
 def _failure_kind(exc: Exception) -> str:
-    """The event recorded when a run of failed polls starts."""
+    """The event recorded when a run of failed polls starts.
+
+    ``unrecognized_data`` means the PVS answered without live data or meter
+    readings, ``pvs_error`` that it answered with an error (such as a stuck data
+    service), and ``local_error`` a problem on this computer (such as a full disk).
+    """
     if isinstance(exc, PVSIdentityError):
         return "wrong_device"
     if isinstance(exc, PVSAuthError):
         return "login_failed"
-    return "unreachable"
+    if isinstance(exc, PVSNoData):
+        return "unrecognized_data"
+    if isinstance(exc, PVSHTTPError):
+        return "pvs_error"
+    if isinstance(exc, PVSError):
+        return "unreachable"
+    return "local_error"
 
 
 class Logger:
@@ -74,7 +91,8 @@ class Logger:
 
     The database connection is opened lazily on the thread that polls, because
     SQLite connections cannot be shared across threads. A configured serial
-    shorter than the 5-character password is refused with ``ValueError``.
+    shorter than the 5-character password, or an invalid configured address, is
+    refused with ``ValueError``.
     """
 
     def __init__(
@@ -88,6 +106,8 @@ class Logger:
     ):
         if settings.serial and len(settings.serial.strip()) < PASSWORD_LENGTH:
             raise ValueError("PVS_SERIAL must be the full PVS serial or at least its last 5 characters")
+        if settings.host:
+            _split_host(settings.host)
         self.settings = settings
         self.db_path = db_path
         self._conn: sqlite3.Connection | None = None
@@ -100,6 +120,7 @@ class Logger:
         self.last_poll: float | None = None
         self.failures = 0
         self.failing_since: float | None = None
+        self.device_times_unreadable = False
         self.last_rediscover = 0.0
         self.last_prune = 0.0
         self.stop_event = threading.Event()
@@ -134,18 +155,20 @@ class Logger:
         self.last_poll = ts
         try:
             readings = self._connected_client(ts).read_all()
-            if not (readings["livedata"] or readings["meters"]):
-                raise PVSError("the PVS returned no live data or meter readings")
         except PVSError as exc:
             self._on_failure(ts, exc)
+            return False
+        if not (readings["livedata"] or readings["meters"]):
+            self._on_failure(ts, PVSNoData("the PVS returned no live data or meter readings"), readings)
             return False
         counts = store.record_poll(self.conn, ts, self.host, readings)
         self._record_gateway_changes(ts, readings["gateway"])
         self._remember_host()
+        self._check_device_times(ts, readings)
         self.conn.commit()
         self._on_success(ts)
         log.info(
-            "poll ok: %s panel readings, %s meter readings (%s)",
+            "poll ok: %s new panel readings, %s new meter readings (%s)",
             counts["panels"],
             counts["meters"],
             self.host,
@@ -186,14 +209,23 @@ class Logger:
         self.failures = 0
         self.failing_since = None
 
-    def _on_failure(self, ts: int, exc: Exception) -> None:
+    def _on_failure(self, ts: int, exc: Exception, readings: dict | None = None) -> None:
+        """Record a failed poll, discarding anything it half wrote.
+
+        ``readings`` the PVS did send are kept with it (raw replies, firmware and
+        uptime), so the data can be re-processed and firmware changes are noticed.
+        """
+        if self._conn is not None:
+            self._conn.rollback()
         self.failures += 1
         self.client = None
-        store.record_poll(self.conn, ts, self.host, None, error=f"{type(exc).__name__}: {exc}")
+        store.record_poll(self.conn, ts, self.host, readings, error=f"{type(exc).__name__}: {exc}")
+        if readings:
+            self._record_gateway_changes(ts, readings["gateway"])
         if self.failing_since is None:
             self.failing_since = ts
             store.add_event(self.conn, ts, _failure_kind(exc), str(exc))
-            self.conn.commit()
+        self.conn.commit()
         log.warning("poll failed (%s in a row): %s", self.failures, exc)
         self._maybe_rediscover(ts, exc)
 
@@ -241,32 +273,47 @@ class Logger:
                 store.add_event(self.conn, ts, "pvs_rebooted", f"uptime {uptime:.0f}s")
             store.set_meta(self.conn, "uptime", str(uptime))
 
+    def _check_device_times(self, ts: int, readings: dict) -> None:
+        """Warn when devices were returned but none had a readable ``msmtEps``.
+
+        Their readings cannot be stored, which most likely means a firmware update
+        changed the time format. An event is recorded once per run of such polls.
+        """
+        devices = readings["meters"] + readings["inverters"]
+        unreadable = bool(devices) and all(parse_msmt(d.get("msmtEps")) is None for d in devices)
+        if unreadable:
+            example = devices[0].get("msmtEps")
+            log.warning("no panel or meter reading has a readable time (for example %r)", example)
+            if not self.device_times_unreadable:
+                store.add_event(self.conn, ts, "unreadable_device_times", f"for example {example!r}")
+        self.device_times_unreadable = unreadable
+
     def _remember_host(self) -> None:
         """Store the address that worked, so a restart starts from it."""
         if self.host and store.get_meta(self.conn, "host") != self.host:
             store.set_meta(self.conn, "host", self.host)
 
     def next_delay(self, now: float) -> float:
-        """Seconds until the next poll: aligned normally, sooner while retrying.
-
-        An aligned slot less than ``MIN_POLL_GAP_SECONDS`` after the last poll is
-        skipped, so starting just before a slot does not poll twice in a row.
-        """
-        target = next_poll_time(now, self.settings.poll_seconds)
-        if self.last_poll is not None and target - self.last_poll < MIN_POLL_GAP_SECONDS:
-            target += self.settings.poll_seconds
-        aligned = target - now
+        """Seconds until the next poll: aligned normally, sooner while retrying."""
+        aligned = next_poll_time(now, self.settings.poll_seconds) - now
         if self.failures:
             retry = RETRY_DELAYS[min(self.failures, len(RETRY_DELAYS)) - 1]
             return min(retry, aligned) if retry < self.settings.poll_seconds else aligned
         return aligned
 
     def run(self) -> None:
-        """Poll forever (until ``stop()``), pruning old raw data once a day."""
+        """Poll forever (until ``stop()``), pruning old raw data once a day.
+
+        It polls right away at start, unless the next aligned slot is less than
+        ``MIN_POLL_GAP_SECONDS`` away: then it waits for that slot, so a restart
+        neither polls twice in a row nor skips the slot.
+        """
         log.info(
             "logger started (PVS %s, every %ss)", self.host or "to be discovered", self.settings.poll_seconds
         )
-        self._safe_poll()
+        now = self.clock()
+        if next_poll_time(now, self.settings.poll_seconds) - now >= MIN_POLL_GAP_SECONDS:
+            self._safe_poll()
         try:
             while not self.stop_event.wait(self.next_delay(self.clock())):
                 self._safe_poll()

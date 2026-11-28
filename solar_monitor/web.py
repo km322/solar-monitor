@@ -9,14 +9,23 @@ Routes:
 * ``/api/panels/<serial>``: one panel's 7-day history and today's power curve.
 
 Each request opens its own SQLite connection, so the server can run beside the logger.
+API answers are computed one at a time; static files are served alongside them.
+Only requests addressed to an IP address, ``localhost`` or a ``.local`` name are answered,
+so a web page that rebinds its own name to this computer cannot read the dashboard.
+Every response carries ``X-Dashboard-Version``, a hash of the static files, so an open page
+can reload itself after an upgrade.
 """
 
 from __future__ import annotations
 
+import hashlib
+import html
+import ipaddress
 import json
 import logging
 import mimetypes
 import sqlite3
+import threading
 import time
 from collections.abc import Callable
 from datetime import date, datetime
@@ -31,6 +40,67 @@ log = logging.getLogger("solar_monitor.web")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 EARLIEST_DATE = date(2000, 1, 1)
 CONTENT_TYPES = {".js": "text/javascript"}
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+    "Content-Security-Policy": (
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'; "
+        "form-action 'none'; object-src 'none'; frame-ancestors 'none'"
+    ),
+}
+API_LOCK = threading.Lock()
+
+
+def static_version(directory: Path = STATIC_DIR) -> str:
+    """A short hash of every file under ``directory``, which changes whenever the dashboard is upgraded."""
+    digest = hashlib.sha256()
+    for path in sorted(directory.rglob("*")):
+        if path.is_file() and not path.name.startswith("."):
+            digest.update(path.relative_to(directory).as_posix().encode() + b"\0")
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()[:12]
+
+
+def allowed_host(host: str | None) -> bool:
+    """Whether a request's ``Host`` header names this computer on the home network.
+
+    Allowed: an IP address, ``localhost`` or a ``.local`` name, with or without a port. A missing
+    header is allowed too, because browsers always send one.
+    """
+    if host is None:
+        return True
+    try:
+        name = (urlsplit(f"//{host}").hostname or "").rstrip(".")
+    except ValueError:
+        return False
+    if name == "localhost" or name.endswith(".local"):
+        return True
+    try:
+        ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return True
+
+
+def misdirected_page(home_url: str) -> bytes:
+    """The page shown when the dashboard is opened by a name it does not answer to.
+
+    It links to ``home_url`` (the address by the Mac's ``.local`` name) when that is known.
+    """
+    link = html.escape(home_url)
+    where = f'<a href="{link}/">{link}</a> instead, or the IP address' if link else "the address"
+    return (
+        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        "<title>Use the dashboard's address</title></head>"
+        '<body style="font: 1.25rem/1.5 system-ui, sans-serif; max-width: 34em; margin: 2em auto; '
+        'padding: 0 1em">'
+        "<h1>Use the dashboard's address</h1>"
+        f"<p>The solar dashboard does not open with this address. Open {where} "
+        "shown in logs/solar.log on the Mac that runs it.</p>"
+        "</body></html>"
+    ).encode()
 
 
 def parse_history_query(query: dict[str, list[str]], today: date) -> tuple[str, date]:
@@ -51,7 +121,7 @@ def parse_history_query(query: dict[str, list[str]], today: date) -> tuple[str, 
 
 
 class DashboardServer(ThreadingHTTPServer):
-    """HTTP server holding the database path, time zone and clock for handlers."""
+    """HTTP server holding the database path, time zone, clock and static-file version for handlers."""
 
     daemon_threads = True
 
@@ -63,6 +133,7 @@ class DashboardServer(ThreadingHTTPServer):
         site_name: str = "",
         clock: Callable[[], float] = time.time,
         household: billing.Household | None = None,
+        home_url: str = "",
     ):
         super().__init__(address, DashboardHandler)
         self.db_path = db_path
@@ -70,20 +141,42 @@ class DashboardServer(ThreadingHTTPServer):
         self.site_name = site_name
         self.clock = clock
         self.household = household
+        self.home_url = home_url
+        self.static_version = static_version()
+
+    def handle_error(self, request, client_address):
+        """Log what a handler let through (in practice only dropped connections) at debug level.
+
+        The default prints a traceback to stderr, which goes to a log file nothing rotates.
+        """
+        log.debug("connection from %s failed", client_address[0], exc_info=True)
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
     server: DashboardServer
     server_version = "SolarMonitor"
+    timeout = 30
+
+    def version_string(self):
+        """The Server header: the app name only, without the Python version."""
+        return self.server_version
 
     def log_message(self, format, *args):
         log.debug("%s - %s", self.address_string(), format % args)
+
+    def end_headers(self):
+        for name, value in SECURITY_HEADERS.items():
+            self.send_header(name, value)
+        self.send_header("X-Dashboard-Version", self.server.static_version)
+        super().end_headers()
 
     def do_GET(self):
         url = urlsplit(self.path)
         path = unquote(url.path)
         try:
-            if path == "/" or path == "/index.html":
+            if not allowed_host(self.headers.get("Host")):
+                self._misdirected(path)
+            elif path == "/" or path == "/index.html":
                 self._static("index.html")
             elif path.startswith("/static/"):
                 self._static(path[len("/static/") :])
@@ -91,32 +184,40 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._api(path, parse_qs(url.query))
             else:
                 self._json(404, {"error": "not found"})
+        except (ConnectionError, TimeoutError):
+            log.debug("client left during %s", self.path)
         except Exception:
             log.exception("error handling %s", self.path)
             self._json(500, {"error": "internal error"})
 
+    do_HEAD = do_GET
+
     def _api(self, path: str, query: dict[str, list[str]]):
+        with API_LOCK:
+            status, payload = self._api_answer(path, query)
+        self._json(status, payload)
+
+    def _api_answer(self, path: str, query: dict[str, list[str]]) -> tuple[int, object]:
+        """The status and JSON payload for an ``/api/`` request."""
         now_ts = int(self.server.clock())
         tz = self.server.tz
         conn = self._open_readonly()
         try:
             if path == "/api/now":
-                self._json(200, api.now(conn, tz, now_ts, self.server.site_name, self.server.household))
-            elif path == "/api/history":
+                return 200, api.now(conn, tz, now_ts, self.server.site_name, self.server.household)
+            if path == "/api/history":
                 today = datetime.fromtimestamp(now_ts, tz).date()
                 try:
                     range_kind, anchor = parse_history_query(query, today)
                 except ValueError as error:
-                    self._json(400, {"error": str(error)})
-                    return
-                self._json(200, api.history(conn, range_kind, anchor, tz, today, self.server.household))
-            elif path == "/api/panels":
-                self._json(200, api.panels(conn, tz, now_ts))
-            elif path.startswith("/api/panels/"):
+                    return 400, {"error": str(error)}
+                return 200, api.history(conn, range_kind, anchor, tz, today, self.server.household)
+            if path == "/api/panels":
+                return 200, api.panels(conn, tz, now_ts)
+            if path.startswith("/api/panels/"):
                 detail = api.panel_detail(conn, path[len("/api/panels/") :], tz, now_ts)
-                self._json(200 if detail else 404, detail or {"error": "unknown panel"})
-            else:
-                self._json(404, {"error": "not found"})
+                return (200, detail) if detail else (404, {"error": "unknown panel"})
+            return 404, {"error": "not found"}
         finally:
             conn.close()
 
@@ -145,21 +246,27 @@ class DashboardHandler(BaseHTTPRequestHandler):
         )
         if content_type.startswith("text/") or content_type.endswith("javascript"):
             content_type += "; charset=utf-8"
-        self.send_response(200)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-cache")
-        self.end_headers()
-        self.wfile.write(body)
+        self._send(200, content_type, "no-cache", body)
+
+    def _misdirected(self, path: str):
+        """Refuse a request sent to another name: JSON for the API, else a page saying where to go."""
+        if path.startswith("/api/"):
+            self._json(421, {"error": "misdirected request"})
+        else:
+            self._send(421, "text/html; charset=utf-8", "no-store", misdirected_page(self.server.home_url))
 
     def _json(self, status: int, payload):
-        body = json.dumps(payload).encode()
+        self._send(status, "application/json", "no-store", json.dumps(payload).encode())
+
+    def _send(self, status: int, content_type: str, cache_control: str, body: bytes):
+        """Send a complete response; a ``HEAD`` request gets the same headers without the body."""
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache_control)
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
 
 def make_server(
@@ -170,7 +277,11 @@ def make_server(
     site_name: str = "",
     clock: Callable[[], float] = time.time,
     household: billing.Household | None = None,
+    home_url: str = "",
 ) -> DashboardServer:
-    """Create the dashboard server (call ``serve_forever()`` to run it)."""
+    """Create the dashboard server (call ``serve_forever()`` to run it).
+
+    ``home_url`` is the address a request sent to another name is pointed to.
+    """
     store.connect(db_path).close()
-    return DashboardServer((host, port), db_path, tz, site_name, clock, household)
+    return DashboardServer((host, port), db_path, tz, site_name, clock, household, home_url)

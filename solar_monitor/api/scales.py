@@ -13,7 +13,7 @@ from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
 from ..energy import GAP_SECONDS, PANEL_MAX_KW, counter_deltas, local_date, span_buckets
-from .common import fill_site_buckets, first_site_ts, rounded
+from .common import fill_site_buckets, first_site_ts, panel_numbers, rounded
 
 SCALE_CACHE_SECONDS = 15 * 60
 SCALE_HISTORY_DAYS = 730
@@ -54,10 +54,8 @@ def _cached(conn: sqlite3.Connection, key: tuple, compute):
     return value
 
 
-def history_extent(
-    conn: sqlite3.Connection, range_kind: str, tz: ZoneInfo, today: date
-) -> tuple[float | None, float | None]:
-    """Fixed y-axis maximum (kWh) and the lowest bucket net (kWh) for this range kind.
+def history_extent(conn: sqlite3.Connection, range_kind: str, tz: ZoneInfo, today: date) -> float | None:
+    """Fixed y-axis maximum (kWh) for this range kind.
 
     The maximum is the largest hourly (day view), daily (week and month views) or monthly
     (year view) production or consumption ever logged (up to two years back),
@@ -66,14 +64,13 @@ def history_extent(
 
     The maximum never drops below what the panels can make in a sunny hour, day,
     month or year (``system_floor_kwh``), so the scale is already full size while
-    only a few days are logged instead of growing for weeks. The lowest net
-    (most negative = biggest net export) sizes the money chart's credit side.
+    only a few days are logged instead of growing for weeks.
     """
 
     def compute():
         first = first_site_ts(conn)
         if first is None:
-            return None, None
+            return None
         start = max(local_date(first, tz), today - timedelta(days=SCALE_HISTORY_DAYS))
         granularity = SCALE_GRANULARITY[range_kind]
         buckets = span_buckets(granularity, start, today, tz)
@@ -86,22 +83,20 @@ def history_extent(
             if b.values.get(series) is not None
         ]
         if not values:
-            return None, None
-        nets = [b.values["net"] for b in counted if b.values.get("net") is not None]
-        max_kwh = rounded(max(max(values), system_floor_kwh(conn, granularity)))
-        return max_kwh, rounded(min(nets)) if nets else None
+            return None
+        return rounded(max(max(values), system_floor_kwh(conn, granularity)))
 
     return _cached(conn, ("history", range_kind, str(tz), today.isoformat()), compute)
 
 
 def system_floor_kwh(conn: sqlite3.Connection, granularity: str) -> float:
-    """Energy all known panels make at full output over one bucket of ``granularity``.
+    """Energy all panels on the roof make at full output over one bucket of ``granularity``.
 
     Uses ``PANEL_RATED_KW`` per panel (SunPower AC modules are rated about 320 W)
-    and typical full-sun hours per bucket. Zero when no panels are known.
+    and typical full-sun hours per bucket. A replaced microinverter's old serial
+    is not counted (see ``common.panel_numbers``). Zero when no panels are known.
     """
-    count = conn.execute("SELECT COUNT(*) FROM panels").fetchone()[0]
-    return count * PANEL_RATED_KW * FULL_SUN_HOURS[granularity]
+    return len(panel_numbers(conn)) * PANEL_RATED_KW * FULL_SUN_HOURS[granularity]
 
 
 def panel_scale(conn: sqlite3.Connection, tz: ZoneInfo, now_ts: int) -> dict:

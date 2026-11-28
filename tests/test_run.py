@@ -3,9 +3,11 @@
 import json
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -14,8 +16,9 @@ from pathlib import Path
 from unittest import mock
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from solar_monitor import config, run
-from tests.helpers import clean_environment, closed_port
+from solar_monitor import billing, config, run, store
+from solar_monitor.dev import simulate
+from tests.helpers import Clock, clean_environment, closed_port
 
 START_TIMEOUT = 20
 SMOKE_CONFIG = '[site]\ntimezone = "America/Los_Angeles"\n[dashboard]\nhost = "127.0.0.1"\n'
@@ -94,6 +97,20 @@ class StartupErrorTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("settings are not valid", output)
 
+    def test_a_section_written_as_a_plain_value(self):
+        code, output = self.start('site = "America/Los_Angeles"\n')
+        self.assertEqual(code, 1)
+        self.assertIn("settings are not valid", output)
+
+    def test_a_database_that_cannot_be_opened(self):
+        db = self.dir / "data" / "solar.db"
+        db.parent.mkdir()
+        db.write_bytes(b"not a database " * 100)
+        code, output = self.start('[site]\ntimezone = "America/Los_Angeles"\n')
+        self.assertEqual(code, 1)
+        self.assertIn("cannot open the database", output)
+        self.assertIn("file is not a database", output)
+
     def test_too_short_serial(self):
         os.environ["PVS_SERIAL"] = "0001"
         code, output = self.start('[site]\ntimezone = "America/Los_Angeles"\n')
@@ -102,33 +119,273 @@ class StartupErrorTests(unittest.TestCase):
         self.assertNotIn("0001", output)
 
 
+class DemoHouseholdTests(unittest.TestCase):
+    def test_the_demo_shows_a_true_up_balance_without_bill_details(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "demo.db"
+            simulate.generate(db, days=2, tz_name="America/Los_Angeles")
+            household = run._household(config.Settings(), demo=True)
+            conn = store.connect(db)
+            try:
+                money = billing.money(conn, household, ZoneInfo("America/Los_Angeles"), int(time.time()))
+            finally:
+                conn.close()
+        self.assertIsNotNone(money["true_up"])
+        self.assertLess(money["true_up"]["balance"], 0)
+
+    def test_real_bill_details_are_never_replaced_by_the_demo_plan(self):
+        settings = config.Settings(billing={"true_up_month": "2027-03"})
+        household = run._household(settings, demo=True)
+        self.assertEqual(household.true_up_month, "2027-03")
+        self.assertEqual(household.seed, {})
+
+
+class LocalHostnameTests(unittest.TestCase):
+    """The Mac's Bonjour name, which is what other devices on the Wi-Fi can open."""
+
+    def hostname(self, scutil, gethostname: str) -> str:
+        with (
+            mock.patch.object(run.subprocess, "run", side_effect=scutil) as scutil_run,
+            mock.patch.object(run.socket, "gethostname", return_value=gethostname),
+        ):
+            name = run.local_hostname()
+        self.assertEqual(scutil_run.call_args.args[0], ["scutil", "--get", "LocalHostName"])
+        return name
+
+    def test_the_local_host_name_wins_over_a_router_given_name(self):
+        def scutil(*args, **kwargs):
+            return run.subprocess.CompletedProcess(args, 0, "Family-Mac\n", "")
+
+        self.assertEqual(self.hostname(scutil, "Mac-mini.lan"), "Family-Mac.local")
+
+    def test_falls_back_to_the_first_label_of_the_host_name(self):
+        def unset(*args, **kwargs):
+            return run.subprocess.CompletedProcess(args, 1, "", "LocalHostName: not set")
+
+        for scutil in (unset, FileNotFoundError("scutil")):
+            for gethostname in ("Mac-mini.lan", "Mac-mini.local", "Mac-mini"):
+                with self.subTest(scutil=scutil, gethostname=gethostname):
+                    self.assertEqual(self.hostname(scutil, gethostname), "Mac-mini.local")
+
+    def test_dashboard_urls_use_the_local_host_name_and_the_ip_address(self):
+        with (
+            mock.patch.object(run, "local_hostname", return_value="Family-Mac.local"),
+            mock.patch.object(run.discover, "local_ipv4", return_value="192.168.4.20"),
+        ):
+            urls = run.dashboard_urls(8080)
+        self.assertEqual(urls, ["http://Family-Mac.local:8080", "http://192.168.4.20:8080"])
+
+
+class StubServer:
+    """Stands in for the dashboard server: serves until shut down, giving up after a few seconds."""
+
+    def __init__(self):
+        self.serving = threading.Event()
+        self.stopped = threading.Event()
+        self.closed = False
+
+    def serve_forever(self):
+        self.serving.set()
+        self.stopped.wait(5)
+
+    def shutdown(self):
+        self.stopped.set()
+
+    def server_close(self):
+        self.closed = True
+
+
+class StubLogger:
+    """Stands in for the logger: polls never advance, and ``run`` waits until told to finish."""
+
+    def __init__(self, clock=None, last_poll=None, finish=None):
+        self.settings = config.Settings()
+        self.clock = clock or Clock()
+        self.last_poll = last_poll
+        self.finish = finish
+        self.stop_event = threading.Event()
+
+    def run(self):
+        while not self.stop_event.is_set():
+            if self.finish and self.finish():
+                return
+            self.stop_event.wait(0.01)
+
+    def stop(self):
+        self.stop_event.set()
+
+
+class SupervisorTests(unittest.TestCase):
+    """The safety nets that let launchd restart the service when it stops working."""
+
+    def setUp(self):
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            self.addCleanup(signal.signal, signum, signal.getsignal(signum))
+        self.enterContext(mock.patch.object(run, "PORT_RETRY_SECONDS", 0))
+        self.enterContext(mock.patch.object(run, "WATCHDOG_SECONDS", 0.01))
+        self.enterContext(mock.patch.object(run, "dashboard_urls", return_value=[]))
+        self.server = StubServer()
+
+    def supervise(self, logger, open_server=None, clock=None) -> int:
+        supervisor = run._Supervisor(logger, clock=clock) if clock else run._Supervisor(logger)
+        with self.assertLogs("solar_monitor", level="INFO") as self.logs:
+            return supervisor.run(open_server or (lambda: self.server), 8080)
+
+    def later(self, seconds: float, function, *args) -> None:
+        """Call ``function(*args)`` after ``seconds``, unless the test has already ended."""
+        timer = threading.Timer(seconds, function, args)
+        self.addCleanup(timer.cancel)
+        timer.start()
+
+    def sigterm_later(self, seconds: float) -> None:
+        self.later(seconds, os.kill, os.getpid(), signal.SIGTERM)
+
+    def test_a_logger_that_stops_stops_the_dashboard_with_exit_code_1(self):
+        code = self.supervise(StubLogger(finish=self.server.serving.is_set))
+        self.assertEqual(code, 1)
+        self.assertTrue(self.server.stopped.is_set())
+        self.assertTrue(self.server.closed)
+
+    def test_a_logger_that_crashes_stops_the_dashboard_with_exit_code_1(self):
+        def crash():
+            if self.server.serving.is_set():
+                raise RuntimeError("boom")
+
+        code = self.supervise(StubLogger(finish=crash))
+        self.assertEqual(code, 1)
+        self.assertTrue(self.server.stopped.is_set())
+        self.assertIn("the logger crashed", "\n".join(self.logs.output))
+
+    def test_a_hung_poll_stops_everything_with_exit_code_1(self):
+        clock = Clock(10_000)
+        logger = StubLogger(last_poll=1_700_000_000)
+        self.later(0.2, setattr, clock, "now", 10_000 + 3 * 300 + 121)
+        code = self.supervise(logger, clock=clock)
+        self.assertEqual(code, 1)
+        self.assertTrue(self.server.stopped.is_set())
+        self.assertTrue(logger.stop_event.is_set())
+        self.assertIn("no poll for more than 1020 s", "\n".join(self.logs.output))
+
+    def test_polls_within_the_limit_keep_running(self):
+        clock = Clock(10_000)
+        logger = StubLogger(last_poll=1_700_000_000)
+        self.later(0.2, setattr, clock, "now", 10_000 + 3 * 300 + 120)
+        self.sigterm_later(0.5)
+        self.assertEqual(self.supervise(logger, clock=clock), 0)
+        self.assertNotIn("no poll", "\n".join(self.logs.output))
+
+    def test_each_new_poll_restarts_the_limit(self):
+        clock = Clock(10_000)
+        logger = StubLogger(last_poll=1_700_000_000)
+
+        def poll_then_wait(now):
+            logger.last_poll += 300
+            self.later(0.1, setattr, clock, "now", now)
+
+        self.later(0.1, setattr, clock, "now", 11_000)
+        self.later(0.2, poll_then_wait, 12_000)
+        self.sigterm_later(0.5)
+        self.assertEqual(self.supervise(logger, clock=clock), 0)
+        self.assertNotIn("no poll", "\n".join(self.logs.output))
+
+    def test_a_wall_clock_jump_is_not_a_hung_poll(self):
+        """After the Mac wakes from sleep or its clock is corrected, the logger's own clock jumps ahead."""
+        wall = Clock(1_700_000_000)
+        logger = StubLogger(clock=wall, last_poll=1_700_000_000)
+        self.later(0.1, setattr, wall, "now", 1_700_000_000 + 3600)
+        self.sigterm_later(0.4)
+        self.assertEqual(self.supervise(logger), 0)
+        self.assertNotIn("no poll", "\n".join(self.logs.output))
+
+    def test_a_busy_port_or_an_unreadable_database_is_retried(self):
+        for error in (OSError("address already in use"), sqlite3.OperationalError("database is locked")):
+            with self.subTest(error=error):
+                self.server = StubServer()
+                attempts = []
+
+                def open_server(error=error, attempts=attempts):
+                    attempts.append(1)
+                    if len(attempts) == 1:
+                        raise error
+                    self.sigterm_later(0.1)
+                    return self.server
+
+                self.assertEqual(self.supervise(None, open_server), 0)
+                self.assertEqual(len(attempts), 2)
+                self.assertTrue(self.server.serving.is_set())
+                self.assertIn("retrying in 0 s", self.logs.output[0])
+
+    def test_sigterm_while_the_dashboard_is_starting_is_honoured(self):
+        supervisor = run._Supervisor(None)
+
+        def open_server():
+            os.kill(os.getpid(), signal.SIGTERM)
+            return self.server
+
+        self.assertEqual(supervisor.run(open_server, 8080), 0)
+        self.assertFalse(self.server.serving.is_set())
+        self.assertTrue(self.server.closed)
+
+
 class ServiceSmokeTests(unittest.TestCase):
     def test_starts_serves_and_exits_cleanly_on_sigterm(self):
         with tempfile.TemporaryDirectory() as tmp, clean_environment():
-            port = closed_port()
-            config_path = Path(tmp) / "config.toml"
-            config_path.write_text(SMOKE_CONFIG)
-            env = {**os.environ, "SOLAR_DATA_DIR": tmp, "PYTHONUNBUFFERED": "1"}
-            command = [sys.executable, "-m", "solar_monitor.run", "--no-logger", "--port", str(port)]
-            process = subprocess.Popen(
-                [*command, "--config", str(config_path)],
-                cwd=config.PROJECT_ROOT,
-                env=env,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            try:
-                reply = self.wait_for_dashboard(port, process)
-                process.send_signal(signal.SIGTERM)
-                _, stderr = process.communicate(timeout=START_TIMEOUT)
-            finally:
-                if process.poll() is None:
-                    process.kill()
-                    process.communicate()
+            reply, returncode, stderr = self.start_and_stop(Path(tmp), "--no-logger")
         self.assertEqual(reply["state"], "waiting")
-        self.assertEqual(process.returncode, 0, stderr)
+        self.assertEqual(returncode, 0, stderr)
         self.assertNotIn("Traceback", stderr)
+
+    def test_first_start_on_a_fresh_data_folder_creates_the_database(self):
+        """When the first poll happens is covered with a fake clock in test_logger."""
+        with tempfile.TemporaryDirectory() as tmp, clean_environment():
+            data = Path(tmp) / "new"
+            _, returncode, stderr = self.start_and_stop(data, "--mock")
+            expected = store.connect(Path(tmp) / "expected.db")
+            try:
+                expected_schema = self.schema(expected)
+            finally:
+                expected.close()
+            created = sqlite3.connect(f"{(data / 'mock.db').as_uri()}?mode=ro", uri=True)
+            try:
+                schema = self.schema(created)
+                polls = created.execute("SELECT ok, error FROM polls").fetchall()
+            finally:
+                created.close()
+        self.assertEqual(returncode, 0, stderr)
+        self.assertNotIn("Traceback", stderr)
+        self.assertEqual(schema, expected_schema)
+        self.assertTrue(all(poll == (1, None) for poll in polls), polls)
+
+    def schema(self, conn: sqlite3.Connection) -> list:
+        return [
+            tuple(row)
+            for row in conn.execute("SELECT type, name, sql FROM sqlite_master ORDER BY type, name")
+        ]
+
+    def start_and_stop(self, data: Path, mode: str) -> tuple[dict, int, str]:
+        """Start the service in ``mode``, wait for the dashboard, then send SIGTERM."""
+        port = closed_port()
+        config_path = data.parent / "config.toml"
+        config_path.write_text(SMOKE_CONFIG)
+        env = {**os.environ, "SOLAR_DATA_DIR": str(data), "PYTHONUNBUFFERED": "1"}
+        command = [sys.executable, "-m", "solar_monitor.run", mode, "--port", str(port)]
+        process = subprocess.Popen(
+            [*command, "--config", str(config_path)],
+            cwd=config.PROJECT_ROOT,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            reply = self.wait_for_dashboard(port, process)
+            process.send_signal(signal.SIGTERM)
+            _, stderr = process.communicate(timeout=START_TIMEOUT)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate()
+        return reply, process.returncode, stderr
 
     def wait_for_dashboard(self, port: int, process: subprocess.Popen) -> dict:
         deadline = time.monotonic() + START_TIMEOUT

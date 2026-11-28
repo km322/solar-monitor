@@ -13,26 +13,49 @@ import logging
 import logging.handlers
 import signal
 import socket
+import sqlite3
+import subprocess
 import threading
+import time
 from collections.abc import Callable
 from contextlib import ExitStack
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from . import billing, discover, web
+from . import billing, discover, store, web
 from .config import DEFAULT_CONFIG, Settings, load_settings, resolve_timezone
+from .energy import add_months
 from .logger import Logger
 
 log = logging.getLogger("solar_monitor")
 
-SETTINGS_ERRORS = (OSError, TypeError, ValueError, ZoneInfoNotFoundError)
+SETTINGS_ERRORS = (AttributeError, OSError, TypeError, ValueError, ZoneInfoNotFoundError)
 PORT_RETRY_SECONDS = 60
+WATCHDOG_SECONDS = 60
+WATCHDOG_GRACE_SECONDS = 120
+DEMO_DAYS = 60
+
+
+def local_hostname() -> str:
+    """This Mac's Bonjour name (``<LocalHostName>.local``), which other devices on the Wi-Fi can open.
+
+    ``socket.gethostname()`` can be a name from the router (``Mac-mini.lan``), so it is only the
+    fallback, with everything after its first dot replaced by ``.local``.
+    """
+    try:
+        result = subprocess.run(
+            ["scutil", "--get", "LocalHostName"], capture_output=True, text=True, timeout=5
+        )
+    except (OSError, subprocess.SubprocessError):
+        result = None
+    name = result.stdout.strip() if result and result.returncode == 0 else ""
+    return f"{name or socket.gethostname().split('.')[0]}.local"
 
 
 def dashboard_urls(port: int) -> list[str]:
     """Addresses where the dashboard can be opened on the home network."""
-    urls = [f"http://{socket.gethostname().removesuffix('.local')}.local:{port}"]
+    urls = [f"http://{local_hostname()}:{port}"]
     ip = discover.local_ipv4()
     if ip:
         urls.append(f"http://{ip}:{port}")
@@ -70,7 +93,7 @@ def _select_mode(
 
         db_path = settings.data_dir / "demo.db"
         log.info("creating demo data in %s", db_path)
-        simulate.generate(db_path, days=60, tz_name=str(tz))
+        simulate.generate(db_path, days=DEMO_DAYS, tz_name=str(tz))
         return settings, db_path, False
     db_path = settings.data_dir / ("mock.db" if args.mock else "solar.db")
     if args.mock:
@@ -82,11 +105,18 @@ def _select_mode(
 
 
 def _household(settings: Settings, demo: bool) -> billing.Household | None:
-    """The bill details for money estimates; the demo gets a made-up plan."""
+    """The bill details for money estimates; the demo gets a made-up plan and bill balance."""
     if settings.billing:
         return billing.Household.from_config(settings.billing)
     if demo:
-        return billing.Household(true_up_month=f"{date.today().year + 1}-01")
+        today = date.today()
+        seed = {
+            "period_end": today - timedelta(days=DEMO_DAYS + 1),
+            "ytd_nem_before_taxes": -150.0,
+            "ytd_nbc": 20.0,
+            "ytd_net_kwh": -800.0,
+        }
+        return billing.Household(true_up_month=f"{add_months(today, 6):%Y-%m}", seed=seed)
     return None
 
 
@@ -94,12 +124,16 @@ class _Supervisor:
     """Runs the dashboard on the main thread and the logger on a background thread.
 
     SIGTERM or SIGINT stops both and the exit code is 0. If the logger stops on
-    its own, the dashboard is stopped too and the exit code is 1, so the service
-    manager restarts everything.
+    its own, or has not started a poll for three poll intervals plus
+    ``WATCHDOG_GRACE_SECONDS`` (a hung poll), the dashboard is stopped too and the
+    exit code is 1, so the service manager restarts everything. The watchdog
+    measures on ``clock``, a monotonic clock that stands still while the Mac
+    sleeps and ignores changes to the wall clock.
     """
 
-    def __init__(self, logger: Logger | None):
+    def __init__(self, logger: Logger | None, clock: Callable[[], float] = time.monotonic):
         self.logger = logger
+        self.clock = clock
         self.stop = threading.Event()
         self.server: web.DashboardServer | None = None
         self.exit_code = 0
@@ -113,23 +147,50 @@ class _Supervisor:
             threading.Thread(target=self.server.shutdown, daemon=True).start()
 
     def run(self, open_server: Callable[[], web.DashboardServer], port: int) -> int:
-        """Serve until stopped, retrying while the port is busy. Returns the exit code."""
+        """Serve until stopped, retrying while the port or the database is unusable. Returns the exit code."""
         signal.signal(signal.SIGTERM, self.shutdown)
         signal.signal(signal.SIGINT, self.shutdown)
         if self.logger:
             threading.Thread(target=self._run_logger, name="logger", daemon=True).start()
+            threading.Thread(target=self._watch_logger, name="watchdog", daemon=True).start()
         while not self.stop.is_set():
             try:
                 self.server = open_server()
             except OSError as exc:
-                log.error("dashboard cannot use port %s (%s); retrying in 60 s", port, exc)
+                log.error(
+                    "dashboard cannot use port %s (%s); retrying in %s s", port, exc, PORT_RETRY_SECONDS
+                )
                 self.stop.wait(PORT_RETRY_SECONDS)
                 continue
+            except sqlite3.Error as exc:
+                log.error(
+                    "dashboard cannot open the database (%s); retrying in %s s", exc, PORT_RETRY_SECONDS
+                )
+                self.stop.wait(PORT_RETRY_SECONDS)
+                continue
+            if self.stop.is_set():
+                self.server.server_close()
+                break
             log.info("dashboard: %s", "  or  ".join(dashboard_urls(port)))
             self.server.serve_forever()
             self.server.server_close()
             break
         return self.exit_code
+
+    def _watch_logger(self) -> None:
+        """Stop everything when the logger's ``last_poll`` has not changed for too long."""
+        limit = 3 * self.logger.settings.poll_seconds + WATCHDOG_GRACE_SECONDS
+        seen = self.logger.last_poll
+        progress = self.clock()
+        while not self.stop.wait(WATCHDOG_SECONDS):
+            if self.logger.last_poll != seen:
+                seen = self.logger.last_poll
+                progress = self.clock()
+            elif self.clock() - progress > limit:
+                log.error("no poll for more than %s s; exiting so the service restarts the logger", limit)
+                self.exit_code = 1
+                self.shutdown()
+                return
 
     def _run_logger(self) -> None:
         try:
@@ -164,15 +225,27 @@ def main(argv: list[str] | None = None) -> int:
     with ExitStack() as stack:
         settings, db_path, run_logger = _select_mode(args, settings, tz, stack)
         try:
+            store.connect(db_path).close()
+        except (OSError, sqlite3.Error) as exc:
+            log.error("cannot open the database %s (%s)", db_path, exc)
+            return 1
+        try:
             logger = Logger(settings, db_path) if run_logger else None
         except ValueError as exc:
             log.error("cannot start the logger: %s; fix .env", exc)
             return 1
         household = _household(settings, args.demo)
+        home_url = f"http://{local_hostname()}:{port}"
 
         def open_server() -> web.DashboardServer:
             return web.make_server(
-                db_path, tz, settings.web_host, port, settings.site_name, household=household
+                db_path,
+                tz,
+                settings.web_host,
+                port,
+                settings.site_name,
+                household=household,
+                home_url=home_url,
             )
 
         return _Supervisor(logger).run(open_server, port)

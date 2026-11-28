@@ -15,6 +15,9 @@ export function energyTooltipRows(bucket) {
   return rows;
 }
 
+/** "Export" or "Import" for a net grid amount; null when it is zero or unknown. */
+const netWord = (net) => (!isNum(net) || net === 0 ? null : net < 0 ? "Export" : "Import");
+
 export function renderEnergyTable(container, data, firstHeader) {
   const keys = energySeries(data);
   const withSavings = data.buckets.some((b) => isNum(b.savings));
@@ -28,7 +31,7 @@ export function renderEnergyTable(container, data, firstHeader) {
     rows: data.buckets.map((b) => [
       rowTitle(b),
       ...keys.map((k) => fmtKwh(b[k])),
-      data.has_consumption ? (isNum(b.net) ? `${fmtKwh(Math.abs(b.net))} ${b.net < 0 ? "Export" : "Import"}` : "--") : null,
+      data.has_consumption ? (isNum(b.net) ? [fmtKwh(Math.abs(b.net)), netWord(b.net)].filter(Boolean).join(" ") : "--") : null,
       withSavings ? fmtMoney(b.savings) : null,
     ]),
   });
@@ -93,7 +96,7 @@ export function renderTotals(container, totals, hasConsumption) {
   const tiles = [tile({ kind: "solar", iconNode: icon("panel"), label: "Solar", value: fmtKwh(totals.production), unit: "kWh" })];
   if (hasConsumption) {
     const net = totals.net;
-    const word = isNum(net) ? (net < 0 ? "Export" : "Import") : null;
+    const word = netWord(net);
     tiles.push(tile({ kind: "home", iconNode: icon("home"), label: "Home use", value: fmtKwh(totals.consumption), unit: "kWh" }));
     tiles.push(
       tile({

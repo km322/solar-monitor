@@ -12,18 +12,25 @@ import { drawScene, scenePhase } from "./scene.js";
 import { getJSON, offlineCutoffTs, serverNow, state } from "./state.js";
 import { infoButton, scalePill, setBanner, setSiteName } from "./ui.js";
 
+/** Fetch and render Home. Only the first load shows as busy; later refreshes keep the last numbers on screen. */
 export async function load() {
-  const [now, day, panels] = await Promise.all([
-    getJSON("/api/now"),
-    getJSON("/api/history?range=day"),
-    getJSON("/api/panels").catch((error) => {
-      console.warn(error);
-      return null;
-    }),
-  ]);
-  Object.assign(state, { now, todayChart: day, panels: panels || state.panels });
-  setBanner("");
-  render();
+  const view = $("view-home");
+  if (!state.todayChart) view.setAttribute("aria-busy", "true");
+  try {
+    const [now, day, panels] = await Promise.all([
+      getJSON("/api/now"),
+      getJSON("/api/history?range=day"),
+      getJSON("/api/panels").catch((error) => {
+        console.warn(error);
+        return null;
+      }),
+    ]);
+    Object.assign(state, { now, todayChart: day, panels: panels || state.panels });
+    setBanner("");
+    render();
+  } finally {
+    view.removeAttribute("aria-busy");
+  }
 }
 
 function render() {
@@ -86,6 +93,7 @@ function renderStatus(now) {
       el("p", { className: "status-main", text: "No connection" }),
       el("p", { className: "status-sub", text: `${now.last_update ? `Since ${fmtSince(now.last_update, serverNow())}. ` : ""}The panels keep working.` })
     );
+    if (now.message) text.append(el("p", { className: "status-sub", text: now.message }));
   } else {
     text.append(el("p", { className: "status-main", text: statusHeadline(now, phase) }));
   }

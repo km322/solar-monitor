@@ -120,8 +120,8 @@ export function partialBuckets(buckets, nowTs, cutoffTs) {
   return new Set(buckets.filter((b) => isCurrent(b, nowTs) || (isNum(cutoffTs) && isCurrent(b, cutoffTs))));
 }
 
-/** Weekday ticks for narrow charts: "Th", then "T" when even two letters do not fit. */
-export const WEEKDAY_SHORT = [(b) => String(b.label).slice(0, 2), (b) => String(b.label).slice(0, 1)];
+/** Weekday ticks for narrow charts: "Th" (never one letter, where Tue/Thu and Sat/Sun look alike). */
+export const WEEKDAY_SHORT = [(b) => String(b.label).slice(0, 2)];
 
 /** Which x-axis labels fit: every Nth label, plus the bold "now" label with room around it. */
 function tickLabels(buckets, plotW, nowIndex, nowLabel, labelOf) {

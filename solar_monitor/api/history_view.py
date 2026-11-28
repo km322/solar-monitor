@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 from .. import billing
 from ..energy import RANGES, Bucket, end_of_day, local_date, make_buckets, shift_anchor
-from .common import energy_totals, fill_site_buckets, first_year, has_consumption, rounded, safe_money
+from .common import energy_totals, fill_site_buckets, first_site_ts, has_consumption, rounded, safe_money
 from .scales import history_extent
 
 
@@ -23,14 +23,17 @@ def history(
     """Chart data for one range (day/week/month/year/lifetime) containing ``anchor``.
 
     With a ``household`` (PG&E plan details), buckets and totals also carry
-    estimated savings in dollars.
+    estimated savings in dollars. A bucket is ``complete`` when readings cover all
+    of it: not before or during the first reading, an outage or a data source
+    switch, and not still in progress.
     """
     if range_kind not in RANGES:
         raise ValueError(f"unknown range {range_kind!r}")
-    buckets = make_buckets(range_kind, anchor, tz, first_year(conn, tz))
-    fill_site_buckets(conn, buckets)
-    max_kwh, min_net = history_extent(conn, range_kind, tz, today)
-    previous, following = _neighbours(range_kind, anchor, tz, today)
+    first = first_site_ts(conn)
+    buckets = make_buckets(range_kind, anchor, tz, local_date(first, tz).year if first else None)
+    covered = fill_site_buckets(conn, buckets)
+    max_kwh = history_extent(conn, range_kind, tz, today)
+    previous, following = _neighbours(range_kind, anchor, tz, today, first)
     result = {
         "range": range_kind,
         "anchor": anchor.isoformat(),
@@ -39,15 +42,15 @@ def history(
         "next": following,
         "has_consumption": has_consumption(conn),
         "scale": {"max_kwh": max_kwh},
-        "buckets": [_bucket_json(b) for b in buckets],
+        "buckets": [_bucket_json(b, seconds) for b, seconds in zip(buckets, covered, strict=True)],
         "totals": energy_totals(buckets),
     }
     if household is not None:
-        _add_money(result, conn, household, tz, buckets, max_kwh, min_net, today)
+        _add_money(result, conn, household, tz, buckets)
     return result
 
 
-def _bucket_json(bucket: Bucket) -> dict:
+def _bucket_json(bucket: Bucket, covered_seconds: int) -> dict:
     return {
         "label": bucket.label,
         "start": bucket.start,
@@ -57,17 +60,26 @@ def _bucket_json(bucket: Bucket) -> dict:
         "net": rounded(bucket.values.get("net")),
         "estimated": bucket.estimated,
         "has_data": bucket.has_data,
+        "complete": covered_seconds >= bucket.end - bucket.start,
     }
 
 
-def _neighbours(range_kind: str, anchor: date, tz: ZoneInfo, today: date) -> tuple[str | None, str | None]:
-    """Anchors of the previous and next ranges (None for lifetime, and for a next range after today)."""
+def _neighbours(
+    range_kind: str, anchor: date, tz: ZoneInfo, today: date, first_ts: int | None
+) -> tuple[str | None, str | None]:
+    """Anchors of the previous and next ranges.
+
+    None for lifetime, for a previous range that ends before the first reading
+    (or with no readings at all), and for a next range that starts after today.
+    """
     if range_kind == "lifetime":
         return None, None
+    previous = shift_anchor(range_kind, anchor, -1)
     following = shift_anchor(range_kind, anchor, 1)
+    ends_before_data = first_ts is None or make_buckets(range_kind, previous, tz)[-1].end <= first_ts
     starts_in_future = make_buckets(range_kind, following, tz)[0].start > end_of_day(today, tz)
     return (
-        shift_anchor(range_kind, anchor, -1).isoformat(),
+        None if ends_before_data else previous.isoformat(),
         None if starts_in_future else following.isoformat(),
     )
 
@@ -78,9 +90,6 @@ def _add_money(
     household: billing.Household,
     tz: ZoneInfo,
     buckets: list[Bucket],
-    max_kwh: float | None,
-    min_net: float | None,
-    today: date,
 ) -> None:
     """Add dollars to each bucket, the totals and the scale, unless money cannot be estimated."""
     money = safe_money(lambda: billing.bucket_money(conn, household, tz, buckets))
@@ -91,7 +100,7 @@ def _add_money(
         for key in billing.BUCKET_MONEY_KEYS:
             bucket[key] = dollars[key] if dollars else None
     result["totals"].update(totals)
-    usd = safe_money(lambda: billing.money_scale(household, max_kwh, min_net, today))
+    usd = safe_money(lambda: billing.money_scale(per_bucket))
     if usd:
         result["scale"].update(usd)
 

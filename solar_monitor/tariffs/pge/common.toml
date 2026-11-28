@@ -2,7 +2,7 @@
 # Every value cites a PG&E or CPUC source; "status" says how it was checked.
 retrieved = 2026-11-27
 review_by = 2026-12-31          # PG&E's Annual Electric True-Up changes rates on 2027-01-01
-expected_change = 2027-01-01
+expected_change = 2027-01-01   # reference only; not read by billing.py
 
 [sources]
 ETOUC = "https://www.pge.com/tariffs/assets/pdf/tariffbook/ELEC_SCHEDS_E-TOU-C.pdf"
@@ -33,6 +33,7 @@ rate_per_kwh = 0.00030
 status = "verified"
 src = ["CDTFA"]
 
+# Reference only: billing.py does not read the California Climate Credit.
 [[climate_credit]]
 bill_month = "2026-08"
 amount = 36.18

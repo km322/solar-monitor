@@ -125,11 +125,12 @@ function panelTile(data, panel, metric, fullScale, asOf) {
   );
 }
 
-export function render() {
+function render() {
   const data = state.panels;
   if (!data) return;
   const grid = $("panel-grid");
   renderHealth($("panels-health"), data, { linkToPanels: false, onOpenPanel: openPanel, nowTs: serverNow() });
+  $("panel-controls").hidden = !data.panels.length;
   if (!data.panels.length) {
     $("panel-summary").replaceChildren();
     $("ramp-legend").replaceChildren();

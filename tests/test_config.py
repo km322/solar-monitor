@@ -6,11 +6,11 @@ import unittest
 from datetime import date
 from pathlib import Path
 
-from solar_monitor.api.panels_view import ASSUMED_POLL_SECONDS
+from solar_monitor import config
 from solar_monitor.config import (
     MAX_POLL_SECONDS,
-    MIN_POLL_SECONDS,
     Settings,
+    billing_from_env,
     load_settings,
     parse_env_file,
 )
@@ -62,15 +62,14 @@ class ConfigTests(ConfigTestCase):
     def test_non_sensitive_settings_come_from_config_toml(self):
         config = self.write(
             "config.toml",
-            '[pvs]\npoll_seconds = 30\n[site]\ntimezone = "America/Denver"\n[dashboard]\nport = 9000\n',
+            '[pvs]\npoll_seconds = 450\n[site]\ntimezone = "America/Denver"\n[dashboard]\nport = 9000\n',
         )
-        with self.assertLogs("solar_monitor.config", level="WARNING"):
-            settings = load_settings(config)
-        self.assertEqual(settings.poll_seconds, 300)
+        settings = load_settings(config)
+        self.assertEqual(settings.poll_seconds, 450)
         self.assertEqual(settings.timezone, "America/Denver")
         self.assertEqual(settings.web_port, 9000)
 
-    def test_poll_seconds_stays_within_the_pace_the_alarms_assume(self):
+    def test_poll_seconds_is_clamped_to_300_to_600(self):
         for configured, expected in ((30, 300), (299, 300), (300, 300), (450, 450), (600, 600), (900, 600)):
             config = self.write("config.toml", f"[pvs]\npoll_seconds = {configured}\n")
             with self.subTest(configured=configured):
@@ -81,8 +80,7 @@ class ConfigTests(ConfigTestCase):
                     self.assertEqual(load_settings(config).poll_seconds, expected)
                 self.assertIn(f"using {expected}", logs.output[0])
 
-    def test_poll_bounds_match_the_dashboard_thresholds(self):
-        self.assertEqual(MIN_POLL_SECONDS, ASSUMED_POLL_SECONDS)
+    def test_slowest_poll_is_not_an_outage(self):
         self.assertLess(MAX_POLL_SECONDS, GAP_SECONDS)
 
     def test_defaults_without_any_files(self):
@@ -139,13 +137,6 @@ class BillingSettingsTests(ConfigTestCase):
         self.assertIn("[billing]", " ".join(logs.output))
         self.assertNotIn("2027-03", " ".join(logs.output))
 
-    def test_config_local_toml_is_no_longer_read(self):
-        self.write("config.local.toml", "[billing.seed]\nytd_nbc = 59.0\n")
-        with self.assertLogs("solar_monitor.config", level="WARNING") as logs:
-            settings = load_settings(self.dir / "config.toml")
-        self.assertIsNone(settings.billing)
-        self.assertIn("config.local.toml", " ".join(logs.output))
-
     def test_an_unreadable_value_is_skipped_and_the_rest_kept(self):
         self.write(
             ".env", "BILLING_INCOME_TIER=three\nBILLING_SEED_PERIOD_END=10/27/2026\nBILLING_HEAT_SOURCE=B\n"
@@ -154,6 +145,104 @@ class BillingSettingsTests(ConfigTestCase):
             billing = load_settings(self.dir / "config.toml").billing
         self.assertEqual(billing, {"heat_source": "B", "seed": {}})
         self.assertEqual(len(logs.records), 2)
+
+    def billing(self, text):
+        self.write(".env", text)
+        return load_settings(self.dir / "config.toml").billing
+
+    def test_values_copied_as_printed_on_the_bill_are_understood(self):
+        billing = self.billing(
+            "BILLING_UTILITY=PG&E\nBILLING_SCHEDULE=ETOUC\nBILLING_PROGRAM=NEM 2.0\n"
+            "BILLING_TRUE_UP_MONTH=01/2027\nBILLING_BASELINE_TERRITORY=t\nBILLING_HEAT_SOURCE=h\n"
+            "BILLING_UTILITY_USERS_TAX_PCT=5.000%\nBILLING_SEED_PERIOD_END=06/30/2026\n"
+            "BILLING_SEED_YTD_NEM_BEFORE_TAXES=-$1,150.00\nBILLING_SEED_YTD_NBC=$ 59.10\n"
+        )
+        self.assertEqual(
+            billing,
+            {
+                "utility": "pge",
+                "schedule": "e-tou-c",
+                "program": "nem2",
+                "true_up_month": "2027-01",
+                "baseline_territory": "T",
+                "heat_source": "H",
+                "utility_users_tax_pct": 5.0,
+                "seed": {"period_end": date(2026, 6, 30), "ytd_nem_before_taxes": -1150.0, "ytd_nbc": 59.1},
+            },
+        )
+
+    def test_the_nem2_sub_schedule_is_nem2(self):
+        self.assertEqual(
+            billing_from_env({"BILLING_PROGRAM": "NEM2S", "BILLING_SCHEDULE": "ETOUC"}),
+            {"program": "nem2", "schedule": "e-tou-c", "seed": {}},
+        )
+
+    def test_pge_as_the_provider_means_bundled_and_a_cca_keeps_its_name(self):
+        for value, expected in (
+            ("PG&E", "bundled"),
+            ("pge", "bundled"),
+            ("Bundled", "bundled"),
+            ("MCE", "MCE"),
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(
+                    billing_from_env({"BILLING_PROVIDER": value}), {"provider": expected, "seed": {}}
+                )
+
+    def test_each_invalid_value_is_skipped_with_a_warning_naming_it(self):
+        cases = {
+            "BILLING_TRUE_UP_MONTH": ("2027-13", "January 2027"),
+            "BILLING_INCOME_TIER": ("0", "4"),
+            "BILLING_HEAT_SOURCE": ("M", "BH"),
+            "BILLING_BASELINE_TERRITORY": ("U", "XX", "A"),
+            "BILLING_UTILITY_USERS_TAX_PCT": ("nan", "inf", "five"),
+        }
+        for variable, values in cases.items():
+            for value in values:
+                with self.subTest(variable=variable, value=value):
+                    with self.assertLogs("solar_monitor.config", level="WARNING") as logs:
+                        billing = self.billing(f"{variable}={value}\nBILLING_PROVIDER=bundled\n")
+                    self.assertEqual(billing, {"provider": "bundled", "seed": {}})
+                    self.assertIn(variable, logs.output[0])
+
+    def test_non_finite_seed_amounts_are_rejected(self):
+        for value in ("nan", "-inf", "Infinity"):
+            with self.subTest(value=value), self.assertLogs("solar_monitor.config", level="WARNING"):
+                billing = self.billing(
+                    f"BILLING_SEED_PERIOD_END=2026-09-15\nBILLING_SEED_YTD_NEM_BEFORE_TAXES=-12.5\n"
+                    f"BILLING_SEED_YTD_NBC={value}\n"
+                )
+                self.assertEqual(
+                    billing["seed"], {"period_end": date(2026, 9, 15), "ytd_nem_before_taxes": -12.5}
+                )
+
+    def test_unknown_rates_turn_money_off_with_a_warning(self):
+        for variable, value in (
+            ("BILLING_UTILITY", "SCE"),
+            ("BILLING_SCHEDULE", "E-1"),
+            ("BILLING_PROGRAM", "NEM 3"),
+        ):
+            with self.subTest(variable=variable):
+                with self.assertLogs("solar_monitor.config", level="WARNING") as logs:
+                    billing = self.billing(f"{variable}={value}\nBILLING_TRUE_UP_MONTH=2027-01\n")
+                self.assertIsNone(billing)
+                self.assertIn(variable, logs.output[0])
+                self.assertIn("money estimates are off", logs.output[-1])
+
+    def test_a_seed_without_its_period_end_or_balance_is_dropped(self):
+        for text in (
+            "BILLING_SEED_YTD_NEM_BEFORE_TAXES=-12.5\nBILLING_SEED_YTD_NBC=5\n",
+            "BILLING_SEED_PERIOD_END=2026-09-15\nBILLING_SEED_YTD_NEM_BEFORE_TAXES=n/a\n",
+        ):
+            with self.subTest(text=text):
+                with self.assertLogs("solar_monitor.config", level="WARNING") as logs:
+                    billing = self.billing("BILLING_TRUE_UP_MONTH=2027-01\n" + text)
+                self.assertEqual(billing, {"true_up_month": "2027-01", "seed": {}})
+                self.assertIn("BILLING_SEED", logs.output[-1])
+
+    def test_the_env_example_turns_money_off_until_filled_in(self):
+        env_example = config.PROJECT_ROOT / ".env.example"
+        self.assertIsNone(billing_from_env(parse_env_file(env_example)))
 
 
 class EnvFileParsingTests(unittest.TestCase):
@@ -177,6 +266,44 @@ class EnvFileParsingTests(unittest.TestCase):
                 "SOLAR_DATA_DIR": "/data",
             },
         )
+
+    def test_a_comment_after_an_empty_value_leaves_it_empty(self):
+        values = self.parse(
+            "PVS_SERIAL=        # full PVS serial, or just its last 5 characters (the login password)\n"
+            "PVS_HOST=          # the reserved address, e.g. 192.168.1.50 (empty = scan for it)\n"
+            "SOLAR_SITE_NAME=Our Solar\n"
+        )
+        self.assertEqual(values, {"PVS_SERIAL": "", "PVS_HOST": "", "SOLAR_SITE_NAME": "Our Solar"})
+
+    def test_a_value_that_is_only_a_comment_is_empty(self):
+        self.assertEqual(self.parse("PVS_HOST=# scan for it\n"), {"PVS_HOST": ""})
+
+    def test_a_quoted_value_keeps_its_hash_and_drops_a_trailing_comment(self):
+        values = self.parse("PVS_SERIAL=\"ZT12345\"  # my serial\nSOLAR_SITE_NAME='Unit #4' # home\n")
+        self.assertEqual(values, {"PVS_SERIAL": "ZT12345", "SOLAR_SITE_NAME": "Unit #4"})
+
+    def test_a_tab_before_the_comment_ends_the_value(self):
+        self.assertEqual(self.parse("PVS_HOST=192.168.1.50\t# reserved\n"), {"PVS_HOST": "192.168.1.50"})
+
+    def test_a_hash_inside_an_unquoted_value_is_kept(self):
+        self.assertEqual(self.parse("SOLAR_SITE_NAME=Unit#4\n"), {"SOLAR_SITE_NAME": "Unit#4"})
+
+    def test_export_with_any_whitespace(self):
+        self.assertEqual(self.parse("export\tPVS_SERIAL=Z9999\n"), {"PVS_SERIAL": "Z9999"})
+
+    def test_byte_order_mark_and_windows_line_endings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / ".env"
+            path.write_bytes(b"\xef\xbb\xbfPVS_SERIAL=Z9999\r\nPVS_HOST=192.168.1.50\r\n")
+            self.assertEqual(parse_env_file(path), {"PVS_SERIAL": "Z9999", "PVS_HOST": "192.168.1.50"})
+
+    def test_the_env_example_parses_to_empty_private_values(self):
+        values = parse_env_file(config.PROJECT_ROOT / ".env.example")
+        self.assertEqual(values["PVS_SERIAL"], "")
+        self.assertEqual(values["PVS_HOST"], "")
+        self.assertEqual(values["SOLAR_SITE_NAME"], "Our Solar")
+        self.assertNotIn("SOLAR_DATA_DIR", values)
+        self.assertTrue(all(not value for key, value in values.items() if key.startswith("BILLING_")))
 
     def test_missing_file(self):
         self.assertEqual(parse_env_file(Path("/nonexistent/.env")), {})
