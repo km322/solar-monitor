@@ -7,8 +7,10 @@ Behavior (see docs/research-brief.md section 5):
 * Before sending the password to an address, the PVS's no-login identity must
   report the configured serial.
 * On failure it retries after 1, 2, then 5 minutes. After 30 minutes of failures
-  outside the PVS's nightly reboot window it rescans the network for the PVS
-  (by serial), in case its address changed.
+  outside the PVS's nightly reboot window it looks for the PVS again, in case
+  its address changed: first at any address the ARP cache lists for
+  ``PVS_MAC``, then by scanning the network. Either way the device must report
+  the configured serial before it is used.
 * Events are recorded for troubleshooting: the start of a run of failed polls
   (unreachable, wrong device, login failure, PVS error, unrecognized data or a
   local error), reconnection, reboot, firmware change, address change and
@@ -91,8 +93,8 @@ class Logger:
 
     The database connection is opened lazily on the thread that polls, because
     SQLite connections cannot be shared across threads. A configured serial
-    shorter than the 5-character password, or an invalid configured address, is
-    refused with ``ValueError``.
+    shorter than the 5-character password, an invalid configured address or an
+    invalid ``PVS_MAC`` is refused with ``ValueError``.
     """
 
     def __init__(
@@ -103,9 +105,15 @@ class Logger:
         clock: Callable[[], float] = time.time,
         find_pvs: Callable = discover.find_pvs,
         client_factory: Callable[..., PVSClient] = PVSClient,
+        arp_table: Callable[..., dict[str, str]] = discover.arp_table,
+        probe: Callable = discover.probe,
     ):
         if settings.serial and len(settings.serial.strip()) < PASSWORD_LENGTH:
             raise ValueError("PVS_SERIAL must be the full PVS serial or at least its last 5 characters")
+        try:
+            self.mac = discover.normalize_mac(settings.mac) if settings.mac else None
+        except ValueError as exc:
+            raise ValueError(f"PVS_MAC: {exc}") from None
         if settings.host:
             _split_host(settings.host)
         self.settings = settings
@@ -114,6 +122,8 @@ class Logger:
         self.clock = clock
         self.find_pvs = find_pvs
         self.client_factory = client_factory
+        self.arp_table = arp_table
+        self.probe = probe
         self.host: str | None = settings.host
         self.client: PVSClient | None = None
         self._client_address: str | None = None
@@ -230,9 +240,9 @@ class Logger:
         self._maybe_rediscover(ts, exc)
 
     def _maybe_rediscover(self, ts: int, exc: Exception) -> None:
-        """Scan for the PVS if it may have moved: another device answers, or 30 minutes of silence.
+        """Look for the PVS if it may have moved: another device answers, or 30 minutes of silence.
 
-        Login failures never trigger a scan (the address is right), and scans are
+        Login failures never trigger a search (the address is right), and searches are
         rate-limited and skipped during the nightly reboot window.
         """
         if isinstance(exc, PVSAuthError) or not self.host or not self._may_rediscover(ts):
@@ -243,20 +253,79 @@ class Logger:
             self._rediscover(ts, reason="PVS unreachable for 30 minutes")
 
     def _rediscover(self, ts: int, reason: str) -> None:
+        """Look for the PVS: at the address its MAC (``PVS_MAC``) now has, else by scanning."""
         self.last_rediscover = ts
-        log.info("scanning the network for the PVS (%s)", reason)
+        log.info("looking for the PVS (%s)", reason)
+        found = self._find_by_mac() or self._scan()
+        if found and found != self.host:
+            store.add_event(self.conn, ts, "address_changed", f"{self.host} -> {found}")
+            store.set_meta(self.conn, "host", found)
+            self.conn.commit()
+            log.info("PVS found at new address %s", found)
+            self.host = found
+            self.client = None
+
+    def _find_by_mac(self) -> str | None:
+        """A new address that ``PVS_MAC`` has in the (refreshed) ARP cache and that has the serial.
+
+        The MAC only says where to look: the device must still pass the same no-login
+        serial check as every poll, so a device copying the MAC learns nothing.
+        """
+        if not self.mac:
+            return None
+        current = _split_host(self.host)[0] if self.host else None
+        addresses = sorted(a for a, mac in self.arp_table(refresh=True).items() if mac == self.mac)
+        for address in addresses:
+            if address != current:
+                result = self.probe(address, self.settings.serial)
+                if result and result[1]:
+                    return address
+                log.warning("PVS_MAC is at %s, but it did not answer as the configured PVS", address)
+        if not addresses:
+            log.warning("PVS_MAC is not on the network: the PVS has lost its Wi-Fi or network link")
+        elif addresses == [current]:
+            log.warning(
+                "the PVS is on the network at %s but not answering; if this lasts, power-cycle it",
+                current,
+            )
+        return None
+
+    def _scan(self) -> str | None:
+        """Scan the subnet for a PVS with the configured serial and return its address."""
+        log.info("scanning the network for the PVS")
         try:
-            found = [address for address, _, ok in self.find_pvs(self.settings.serial) if ok]
+            results = self.find_pvs(self.settings.serial)
         except OSError as exc:
             log.warning("network scan failed: %s", exc)
+            return None
+        matches = [address for address, _, ok in results if ok]
+        if matches:
+            self._check_mac(matches[0])
+            return matches[0]
+        if results:
+            log.warning(
+                "network scan found a PVS at %s, but its serial does not match PVS_SERIAL; not using it",
+                ", ".join(address for address, _, _ in results),
+            )
+        else:
+            log.warning("network scan found no PVS: it is off the network or not answering")
+        return None
+
+    def _check_mac(self, address: str) -> None:
+        """After a scan finds the PVS, say if ``PVS_MAC`` is missing or out of date."""
+        mac = self.arp_table().get(_split_host(address)[0])
+        if not mac or mac == self.mac:
             return
-        if found and found[0] != self.host:
-            store.add_event(self.conn, ts, "address_changed", f"{self.host} -> {found[0]}")
-            store.set_meta(self.conn, "host", found[0])
-            self.conn.commit()
-            log.info("PVS found at new address %s", found[0])
-            self.host = found[0]
-            self.client = None
+        if self.mac:
+            log.warning(
+                "the PVS at %s has MAC address %s, not PVS_MAC %s (did it switch between Wi-Fi and "
+                "Ethernet?); update PVS_MAC in .env",
+                address,
+                mac,
+                self.mac,
+            )
+        else:
+            log.info("the PVS's MAC address is %s; set PVS_MAC in .env to find it faster", mac)
 
     def _record_gateway_changes(self, ts: int, gateway: dict[str, str]) -> None:
         """Record firmware changes and reboots (uptime going backwards) as events."""

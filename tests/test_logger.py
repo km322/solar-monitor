@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
 
-from solar_monitor import store
+from solar_monitor import discover, store
 from solar_monitor.config import Settings
 from solar_monitor.dev.mockpvs import MockPVS, MockPVSState
 from solar_monitor.energy import Bucket, distribute
@@ -16,6 +16,10 @@ from solar_monitor.logger import Logger, in_reboot_window, next_poll_time
 from tests.helpers import Clock, closed_port, readings
 
 NOON_UTC = int(datetime(2026, 6, 10, 19, 0, tzinfo=UTC).timestamp())
+# Documentation values (RFC 7042 MACs, RFC 5737 TEST-NET-1 address).
+MAC = "00:00:5e:00:53:01"
+OTHER_MAC = "00:00:5e:00:53:02"
+NEW_ADDRESS = "192.0.2.10"
 
 
 class SchedulingTests(unittest.TestCase):
@@ -108,20 +112,37 @@ class LoggerTests(unittest.TestCase):
         self.clock = Clock(NOON_UTC)
         self.mock.state.clock = self.clock
         self.found = []
+        self.arp = {}
+        self.arp_refreshes = 0
+        self.probed = []
         self.loggers = []
 
     def tearDown(self):
         for logger in self.loggers:
             logger.close()
 
-    def make_logger(self, host=None, serial=None, client_factory=None):
-        settings = Settings(host=host or self.mock.address, serial=serial or self.mock.state.serial)
-        kwargs = {"clock": self.clock, "find_pvs": lambda serial: self.found}
+    def make_logger(self, host=None, serial=None, client_factory=None, mac=None):
+        settings = Settings(host=host or self.mock.address, serial=serial or self.mock.state.serial, mac=mac)
+        kwargs = {
+            "clock": self.clock,
+            "find_pvs": lambda serial: self.found,
+            "arp_table": self.fake_arp_table,
+            "probe": self.fake_probe,
+        }
         if client_factory:
             kwargs["client_factory"] = client_factory
         logger = Logger(settings, self.db, **kwargs)
         self.loggers.append(logger)
         return logger
+
+    def fake_arp_table(self, refresh=False):
+        self.arp_refreshes += refresh
+        return dict(self.arp)
+
+    def fake_probe(self, address, serial):
+        """Probe the mock PVS as if it lived at NEW_ADDRESS (the ARP cache only has bare IPs)."""
+        self.probed.append(address)
+        return discover.probe(self.mock.address, serial) if address == NEW_ADDRESS else None
 
     def rows(self, sql):
         conn = sqlite3.connect(self.db)
@@ -272,13 +293,95 @@ class LoggerTests(unittest.TestCase):
         logger.poll_once()
         self.assertEqual(logger.host, "127.0.0.1:1")
 
+    def test_mac_address_finds_moved_pvs_without_a_scan(self):
+        logger = self.make_logger(host="127.0.0.1:1", mac="00-00-5E-00-53-01")
+        logger.find_pvs = lambda serial: self.fail("scanned although PVS_MAC found the PVS")
+        logger.poll_once()
+        self.arp = {"192.0.2.9": OTHER_MAC, NEW_ADDRESS: MAC}
+        self.clock.now += 31 * 60
+        logger.poll_once()
+        self.assertEqual(logger.host, NEW_ADDRESS)
+        self.assertEqual((self.arp_refreshes, self.probed), (1, [NEW_ADDRESS]))
+        self.assertEqual(self.mock.state.login_attempts, 0)
+        self.assertIn("address_changed", self.events())
+
+    def test_mac_lookup_skips_the_address_that_is_already_failing(self):
+        logger = self.make_logger(host="127.0.0.1:1", mac=MAC)
+        logger.poll_once()
+        self.arp = {"127.0.0.1": MAC}
+        self.found = [(self.mock.address, {}, True)]
+        self.clock.now += 31 * 60
+        logger.poll_once()
+        self.assertEqual(self.probed, [])
+        self.assertEqual(logger.host, self.mock.address)
+
+    def mac_lookup_log(self, arp):
+        """Rediscover with PVS_MAC set, the given ARP cache and no scan results; return the log."""
+        logger = self.make_logger(host="127.0.0.1:1", mac=MAC)
+        logger.poll_once()
+        self.arp = arp
+        self.clock.now += 31 * 60
+        with self.assertLogs("solar_monitor.logger", level="WARNING") as logs:
+            logger.poll_once()
+        self.assertEqual(logger.host, "127.0.0.1:1")
+        return "\n".join(logs.output)
+
+    def test_mac_missing_from_the_network_is_reported(self):
+        self.assertIn("is not on the network", self.mac_lookup_log({"192.0.2.9": OTHER_MAC}))
+
+    def test_mac_only_at_the_failing_address_is_reported(self):
+        log = self.mac_lookup_log({"127.0.0.1": MAC})
+        self.assertIn("on the network at 127.0.0.1 but not answering", log)
+
+    def test_device_copying_the_mac_address_is_not_trusted(self):
+        logger = self.make_logger(host="127.0.0.1:1", mac=MAC, serial="Z9999")
+        logger.poll_once()
+        self.arp = {NEW_ADDRESS: MAC}
+        self.clock.now += 31 * 60
+        logger.poll_once()
+        self.assertEqual(self.probed, [NEW_ADDRESS])
+        self.assertEqual(logger.host, "127.0.0.1:1")
+        self.assertEqual(self.mock.state.login_attempts, 0)
+
+    def scan_log(self, mac):
+        """Rediscover by scanning, with the found PVS at OTHER_MAC in the ARP cache; return the log."""
+        logger = self.make_logger(host="127.0.0.1:1", mac=mac)
+        logger.poll_once()
+        self.found = [(self.mock.address, {}, True)]
+        self.arp = {"127.0.0.1": OTHER_MAC}
+        self.clock.now += 31 * 60
+        with self.assertLogs("solar_monitor.logger", level="INFO") as logs:
+            logger.poll_once()
+        self.assertEqual(logger.host, self.mock.address)
+        return "\n".join(logs.output)
+
+    def test_scan_warns_when_pvs_mac_is_out_of_date(self):
+        self.assertIn(f"has MAC address {OTHER_MAC}, not PVS_MAC {MAC}", self.scan_log(MAC))
+
+    def test_scan_suggests_setting_pvs_mac(self):
+        self.assertIn(f"MAC address is {OTHER_MAC}; set PVS_MAC", self.scan_log(None))
+
+    def test_empty_scan_is_logged(self):
+        logger = self.make_logger(host="127.0.0.1:1")
+        logger.poll_once()
+        self.clock.now += 31 * 60
+        with self.assertLogs("solar_monitor.logger", level="WARNING") as logs:
+            logger.poll_once()
+        self.assertIn("network scan found no PVS", "\n".join(logs.output))
+
+    def test_invalid_mac_address_is_refused_at_start(self):
+        with self.assertRaisesRegex(ValueError, "PVS_MAC"):
+            self.make_logger(mac="not-a-mac")
+
     def test_mismatched_rediscovery_results_are_ignored(self):
         logger = self.make_logger(host="127.0.0.1:1")
         logger.poll_once()
         self.found = [(self.mock.address, {}, False)]
         self.clock.now += 31 * 60
-        logger.poll_once()
+        with self.assertLogs("solar_monitor.logger", level="WARNING") as logs:
+            logger.poll_once()
         self.assertEqual(logger.host, "127.0.0.1:1")
+        self.assertIn("serial does not match PVS_SERIAL", "\n".join(logs.output))
 
     def test_reboot_and_firmware_change_events(self):
         logger = self.make_logger()

@@ -100,7 +100,7 @@ def _select_mode(
         from .dev.mockpvs import MockPVS
 
         pvs = stack.enter_context(MockPVS())
-        settings = dataclasses.replace(settings, host=pvs.address, serial=pvs.state.serial)
+        settings = dataclasses.replace(settings, host=pvs.address, serial=pvs.state.serial, mac=None)
     return settings, db_path, not args.no_logger
 
 

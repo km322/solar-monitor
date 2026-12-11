@@ -1,4 +1,8 @@
-"""Find the PVS on the local network by scanning for HTTPS hosts that identify as a PVS."""
+"""Find the PVS on the local network, by its MAC address or by scanning.
+
+Either way, a device only counts as the PVS if its no-login identity reports a
+``PVS...`` model (and, for callers that ask, the configured serial).
+"""
 
 from __future__ import annotations
 
@@ -7,11 +11,93 @@ import itertools
 import re
 import socket
 import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from .pvs import PVSClient, PVSError, serial_matches, tcp_open
 
 MAX_SCAN_HOSTS = 4096
+# Spacing between sweep packets: sent all at once, some ARP requests go unanswered.
+ARP_SWEEP_GAP_SECONDS = 0.001
+ARP_REPLY_WAIT_SECONDS = 2.0
+MAC_PATTERN = re.compile(r"[0-9a-f]{1,2}(?:[:-][0-9a-f]{1,2}){5}", re.IGNORECASE)
+ARP_LINE = re.compile(r"\((\d{1,3}(?:\.\d{1,3}){3})\) at ([0-9a-f:-]+)", re.IGNORECASE)
+
+
+def _command_output(args: list[str]) -> str:
+    """The standard output of a short system command, or "" if it cannot run."""
+    try:
+        return subprocess.run(args, capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def normalize_mac(text: str) -> str:
+    """A MAC address as lowercase, colon-separated, two digits a part (``00:00:5e:00:53:01``).
+
+    Accepts ``-`` separators and the single-digit parts that macOS's ``arp`` prints.
+    Raises ``ValueError`` for anything else.
+    """
+    text = text.strip()
+    if not MAC_PATTERN.fullmatch(text):
+        raise ValueError(f"expected a MAC address like 00:00:5e:00:53:01, got {text!r}")
+    return ":".join(part.zfill(2) for part in re.split(r"[:-]", text.lower()))
+
+
+def parse_arp(output: str) -> dict[str, str]:
+    """``{IPv4 address: MAC}`` from ``arp -an`` output; incomplete entries are skipped."""
+    table = {}
+    for address, mac in ARP_LINE.findall(output):
+        try:
+            table[address] = normalize_mac(mac)
+        except ValueError:
+            continue
+    return table
+
+
+def sweep_arp(network: ipaddress.IPv4Network | None = None) -> None:
+    """Get every device on the subnet into this computer's ARP cache (about 3 seconds for a /22).
+
+    The cache only lists devices this computer exchanged packets with in the last
+    20 minutes, so a PVS that moved to a new address is not in it. Sending one empty
+    UDP packet to each address makes the system ask "who has this address?", and
+    every device on the network answers with its MAC, whatever it does with the packet.
+    """
+    network = network or local_network()
+    if network is None:
+        return
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.setblocking(False)
+        for host in itertools.islice(network.hosts(), MAX_SCAN_HOSTS):
+            try:
+                sock.sendto(b"", (str(host), 9))
+            except OSError:
+                pass
+            time.sleep(ARP_SWEEP_GAP_SECONDS)
+    time.sleep(ARP_REPLY_WAIT_SECONDS)
+
+
+def arp_table(refresh: bool = False) -> dict[str, str]:
+    """This computer's ARP cache as ``{IPv4 address: MAC}``; ``refresh`` runs ``sweep_arp`` first."""
+    if refresh:
+        sweep_arp()
+    return parse_arp(_command_output(["arp", "-an"]))
+
+
+def probe(
+    address: str, expected_serial: str | None, timeout: float = 5.0
+) -> tuple[dict[str, str], bool] | None:
+    """``(public_info, serial_matches)`` if ``address`` identifies as a PVS, else None.
+
+    Reads only the no-login identity; no credentials are sent.
+    """
+    try:
+        info = PVSClient(address, timeout=timeout).public_info()
+    except (PVSError, OSError, ValueError):
+        return None
+    if not info.get("/sys/info/model", "").upper().startswith("PVS"):
+        return None
+    return info, serial_matches(info.get("/sys/info/serialnum"), expected_serial)
 
 
 def local_ipv4() -> str | None:
@@ -29,10 +115,7 @@ def local_network(ip: str | None = None) -> ipaddress.IPv4Network | None:
     ip = ip or local_ipv4()
     if not ip:
         return None
-    try:
-        output = subprocess.run(["ifconfig"], capture_output=True, text=True, timeout=5).stdout
-    except (OSError, subprocess.SubprocessError):
-        output = ""
+    output = _command_output(["ifconfig"])
     pattern = rf"inet {re.escape(ip)} netmask (0x[0-9a-fA-F]+|[\d.]+)"
     match = re.search(pattern, output)
     if match:
@@ -66,10 +149,6 @@ def find_pvs(
     found = []
     for host in open_hosts:
         address = host if port == 443 else f"{host}:{port}"
-        try:
-            info = PVSClient(address, timeout=5).public_info()
-        except (PVSError, OSError, ValueError):
-            continue
-        if info.get("/sys/info/model", "").upper().startswith("PVS"):
-            found.append((address, info, serial_matches(info.get("/sys/info/serialnum"), expected_serial)))
+        if result := probe(address, expected_serial):
+            found.append((address, *result))
     return found

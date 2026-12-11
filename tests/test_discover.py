@@ -42,5 +42,52 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(scanned[0], "10.0.0.1")
 
 
+class MacAddressTests(unittest.TestCase):
+    """MAC addresses and the ARP cache. Addresses are documentation values (RFC 7042, RFC 5737)."""
+
+    def test_normalizes_mac_addresses(self):
+        for text in ("00:00:5e:00:53:01", "00-00-5E-00-53-01", " 00:00:5e:00:53:01 ", "0:0:5e:0:53:1"):
+            self.assertEqual(discover.normalize_mac(text), "00:00:5e:00:53:01")
+
+    def test_rejects_anything_else(self):
+        for text in ("", "00:00:5e:00:53", "00:00:5e:00:53:01:02", "zz:00:5e:00:53:01", "00005e005301"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                discover.normalize_mac(text)
+
+    def test_parses_arp_output(self):
+        output = (
+            "? (192.0.2.1) at 00:00:5e:00:53:02 on en1 ifscope [ethernet]\n"
+            "? (192.0.2.10) at 0:0:5e:0:53:1 on en1 ifscope [ethernet]\n"
+            "? (192.0.2.20) at (incomplete) on en1 ifscope [ethernet]\n"
+            "? (192.0.2.30) at 00:00:5e:00:53:03:04 on en1 ifscope [ethernet]\n"
+        )
+        self.assertEqual(
+            discover.parse_arp(output),
+            {"192.0.2.1": "00:00:5e:00:53:02", "192.0.2.10": "00:00:5e:00:53:01"},
+        )
+
+    def test_sweep_sends_one_packet_to_every_address(self):
+        sent = []
+        sock = mock.MagicMock()
+        sock.__enter__.return_value.sendto.side_effect = lambda data, target: sent.append(target)
+        with (
+            mock.patch.object(discover.socket, "socket", return_value=sock),
+            mock.patch.object(discover.time, "sleep"),
+        ):
+            discover.sweep_arp(ipaddress.IPv4Network("192.0.2.0/30"))
+        self.assertEqual(sent, [("192.0.2.1", 9), ("192.0.2.2", 9)])
+
+    def test_arp_table_sweeps_only_when_asked(self):
+        output = "? (192.0.2.10) at 00:00:5e:00:53:01 on en1 ifscope [ethernet]\n"
+        with (
+            mock.patch.object(discover, "sweep_arp") as sweep,
+            mock.patch.object(discover, "_command_output", return_value=output),
+        ):
+            self.assertEqual(discover.arp_table(), {"192.0.2.10": "00:00:5e:00:53:01"})
+            sweep.assert_not_called()
+            discover.arp_table(refresh=True)
+            sweep.assert_called_once_with()
+
+
 if __name__ == "__main__":
     unittest.main()

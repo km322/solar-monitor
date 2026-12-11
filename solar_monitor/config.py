@@ -1,8 +1,8 @@
 """Settings: private values from ``.env``, everything else from ``config.toml``.
 
-Anything that could identify the household (the PVS serial and address, the
-site name, and every detail copied from the electric bill) comes only from, in
-priority order:
+Anything that could identify the household (the PVS serial, address and MAC
+address, the site name, and every detail copied from the electric bill) comes
+only from, in priority order:
 
 1. real environment variables,
 2. the project's ``.env`` file (git-ignored; see ``.env.example``).
@@ -12,6 +12,7 @@ Variable                           Meaning
 =================================  ==============================================
 ``PVS_SERIAL``                     Full PVS serial or its last 5 characters.
 ``PVS_HOST``                       PVS address on the home network (empty = scan).
+``PVS_MAC``                        PVS MAC address, to find it fast if its address changes.
 ``SOLAR_SITE_NAME``                Name shown on the dashboard.
 ``SOLAR_DATA_DIR``                 Where the database lives (default ``data/``).
 ``BILLING_*``                      Plan details from the bill (``BILLING_FIELDS``).
@@ -41,7 +42,7 @@ from zoneinfo import ZoneInfo
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG = PROJECT_ROOT / "config.toml"
-PRIVATE_TOML_KEYS = {"pvs": ("host", "serial"), "site": ("name", "data_dir")}
+PRIVATE_TOML_KEYS = {"pvs": ("host", "serial", "mac"), "site": ("name", "data_dir")}
 TARIFF_DIR = Path(__file__).resolve().parent / "tariffs"
 LOCALTIME = Path("/etc/localtime")
 MIN_POLL_SECONDS = 300
@@ -185,6 +186,7 @@ class Settings:
 
     host: str | None = None
     serial: str | None = None
+    mac: str | None = None
     timezone: str | None = None
     data_dir: Path = PROJECT_ROOT / "data"
     web_host: str = "0.0.0.0"
@@ -251,6 +253,7 @@ def load_settings(path: Path = DEFAULT_CONFIG, env_path: Path | None = None) -> 
     return Settings(
         host=env.get("PVS_HOST") or None,
         serial=env.get("PVS_SERIAL") or None,
+        mac=env.get("PVS_MAC") or None,
         timezone=site.get("timezone") or None,
         data_dir=Path(data_dir).expanduser() if data_dir else defaults.data_dir,
         web_host=web.get("host") or defaults.web_host,

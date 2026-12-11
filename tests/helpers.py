@@ -15,7 +15,7 @@ from solar_monitor.energy import midnight
 
 LA = ZoneInfo("America/Los_Angeles")
 LEDGER_DAY = date(2026, 11, 10)
-ENVIRONMENT_SETTINGS = ("PVS_SERIAL", "PVS_HOST", "SOLAR_SITE_NAME", "SOLAR_DATA_DIR")
+ENVIRONMENT_SETTINGS = ("PVS_SERIAL", "PVS_HOST", "PVS_MAC", "SOLAR_SITE_NAME", "SOLAR_DATA_DIR")
 
 
 def iso(ts: int) -> str:

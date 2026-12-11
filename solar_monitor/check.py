@@ -26,6 +26,7 @@ from .pvs import (
     PVSClient,
     PVSError,
     PVSHTTPError,
+    _split_host,
     build_supported,
     livedata_time,
     mask_serial,
@@ -134,16 +135,22 @@ def grid_phrase(net_kw: float | None) -> str:
     return f"{abs(net_kw):.2f} kW {direction}"
 
 
-def run_checks(host: str, serial: str | None, report: Report) -> dict:
+def run_checks(host: str, serial: str | None, report: Report, mac: str | None = None) -> dict:
     """Run every check, printing results. Returns the raw readings collected.
 
     ``host`` may be empty (scan the network). ``serial`` is already stripped and
-    upper-cased, or None.
+    upper-cased, or None. ``mac`` is ``PVS_MAC``, or None.
     """
     readings: dict = {}
     if serial and len(serial) < PASSWORD_LENGTH:
         report.fail("The serial must be the full PVS serial or at least its last 5 characters.")
         return readings
+    if mac:
+        try:
+            mac = discover.normalize_mac(mac)
+        except ValueError as exc:
+            report.fail(f"PVS_MAC in .env: {exc}")
+            return readings
     host = _locate(host, serial, report)
     if not host:
         return readings
@@ -154,7 +161,10 @@ def run_checks(host: str, serial: str | None, report: Report) -> dict:
     if info is None:
         return readings
     readings["identity"] = info
-    if not _accept_identity(info, host, serial, report) or not _log_in(client, report):
+    if not _accept_identity(info, host, serial, report):
+        return readings
+    _show_mac(host, mac, report)
+    if not _log_in(client, report):
         return readings
     try:
         readings.update(client.read_all())
@@ -261,6 +271,17 @@ def _accept_identity(info: dict[str, str], host: str, serial: str | None, report
         )
         return False
     return True
+
+
+def _show_mac(host: str, mac: str | None, report: Report) -> None:
+    """Step 3, last part: show the PVS's MAC address (for ``PVS_MAC``), if this computer knows it."""
+    found = discover.arp_table().get(_split_host(host)[0])
+    if not found:
+        return
+    if mac and found != mac:
+        report.warn(f"This PVS's MAC address is {found}, not PVS_MAC {mac}. Update PVS_MAC in .env.")
+    else:
+        report.ok(f"MAC address {found}" + ("" if mac else " (put it in PVS_MAC in .env)"))
 
 
 def _log_in(client: PVSClient, report: Report) -> bool:
@@ -430,8 +451,9 @@ def main(argv: list[str] | None = None) -> int:
             report.block("(practice mode: talking to a fake PVS built from real sample data)")
         host = (host or settings.host or "").strip()
         serial = (serial or settings.serial or "").strip().upper() or None
+        mac = None if practice else settings.mac
         try:
-            readings = run_checks(host, serial, report)
+            readings = run_checks(host, serial, report, mac)
         except KeyboardInterrupt:
             report.block("\nStopped.")
             return 130

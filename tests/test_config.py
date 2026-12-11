@@ -35,11 +35,15 @@ class ConfigTestCase(unittest.TestCase):
 
 class ConfigTests(ConfigTestCase):
     def test_private_values_come_from_dotenv(self):
-        self.write(".env", "PVS_SERIAL=ZT01234Z9999\nPVS_HOST=192.168.1.50\nSOLAR_SITE_NAME=Smith Home\n")
+        self.write(
+            ".env",
+            "PVS_SERIAL=ZT01234Z9999\nPVS_HOST=192.168.1.50\nPVS_MAC=00:00:5e:00:53:01\n"
+            "SOLAR_SITE_NAME=Smith Home\n",
+        )
         settings = load_settings(self.dir / "config.toml")
         self.assertEqual(
-            (settings.serial, settings.host, settings.site_name),
-            ("ZT01234Z9999", "192.168.1.50", "Smith Home"),
+            (settings.serial, settings.host, settings.mac, settings.site_name),
+            ("ZT01234Z9999", "192.168.1.50", "00:00:5e:00:53:01", "Smith Home"),
         )
 
     def test_environment_overrides_dotenv(self):
@@ -49,14 +53,17 @@ class ConfigTests(ConfigTestCase):
 
     def test_private_values_in_config_toml_are_ignored_with_a_warning(self):
         config = self.write(
-            "config.toml", '[pvs]\nserial = "Z9999"\nhost = "192.168.1.50"\n[site]\nname = "Smith"\n'
+            "config.toml",
+            '[pvs]\nserial = "Z9999"\nhost = "192.168.1.50"\nmac = "00:00:5e:00:53:01"\n'
+            '[site]\nname = "Smith"\n',
         )
         with self.assertLogs("solar_monitor.config", level="WARNING") as logs:
             settings = load_settings(config)
         self.assertIsNone(settings.serial)
         self.assertIsNone(settings.host)
+        self.assertIsNone(settings.mac)
         self.assertEqual(settings.site_name, "Our Solar")
-        self.assertEqual(len(logs.records), 3)
+        self.assertEqual(len(logs.records), 4)
         self.assertNotIn("Z9999", " ".join(logs.output))
 
     def test_non_sensitive_settings_come_from_config_toml(self):

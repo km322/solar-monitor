@@ -16,8 +16,8 @@ This brief is research plus the original design. Where the two differ, the code 
 
 - **GET only, over HTTPS.** Every request passes `check_allowed_request` in `solar_monitor/pvs.py`, which allows only `/auth?login` and `/vars?` with the `name=`, `match=` and `fmt=` parameters. There are no `set=` writes, no `cache=`/`clearcache=`, no dl_cgi calls, no WebSocket and no `POST`.
 - **Each poll** reads `match=/sys/livedata/&fmt=obj`, `match=/sys/devices/meter/&fmt=obj`, `match=/sys/devices/inverter/&fmt=obj` and the gateway variables by `name=`. Polls run every `poll_seconds` (300 s by default) at 45 s past the mark (`solar_monitor/logger.py`).
-- **Finding the PVS:** a subnet scan, not mDNS. `solar_monitor/discover.py` probes the local subnet (up to 4096 addresses) on port 443 and keeps hosts whose no-login identity reports a `PVS` model and the configured serial.
-- **Failures:** retries after 1, 2 and then 5 minutes. After 30 minutes of failures outside the nightly reboot window, the logger rescans the subnet.
+- **Finding the PVS:** by its MAC address, then a subnet scan, not mDNS. With `PVS_MAC` set, `solar_monitor/discover.py` sends one empty UDP packet to every subnet address so the ARP cache lists every device present, then checks the addresses that have that MAC. Otherwise, or if none answers, it probes the local subnet (up to 4096 addresses) on port 443. Either way it keeps only hosts whose no-login identity reports a `PVS` model and the configured serial.
+- **Failures:** retries after 1, 2 and then 5 minutes. After 30 minutes of failures outside the nightly reboot window, the logger looks for the PVS again (by `PVS_MAC`, then a subnet scan).
 
 ## Source key
 
@@ -543,7 +543,7 @@ Notes:
 - **Not after an ordinary outage.** The PVS rejoins by itself.
 - **The address can change, though.** It comes from the router's DHCP [ESP-TS], and leases may change without a reservation. Fix this with a DHCP reservation (4.4).
 - **When to re-run the app's Wi-Fi setup:** only if the SSID, the password or the router changes [PW].
-- The logger handles address changes by scanning the local subnet for a PVS with the configured serial (Section 5.7).
+- The logger handles address changes by looking up `PVS_MAC` or scanning the local subnet for a PVS with the configured serial (Section 5.7).
 
 ### 4.3 Guest-network isolation, and how to fix it
 
@@ -667,6 +667,7 @@ Notes:
 1. **Primary:** the router's DHCP reservation. Store the serial and the last known IP.
 2. **On failure:** retry the same IP after 1, 2 and then 5 min. Expect outages of 8-10 min during reboots.
 3. **After 30 min of failure outside the reboot window:** scan the local subnet for hosts answering on port 443 and read each one's no-login identity (`solar_monitor/discover.py`). Like mDNS, this only works on the same subnet.
+   - If `PVS_MAC` is set, first refresh the ARP cache (one empty UDP packet to each subnet address) and try the addresses it lists for that MAC; each must still pass step 4. The Wi-Fi and LAN MACs differ (4.4), so `PVS_MAC` must be the one in use.
    - mDNS (`_pvs6._tcp.local.`, instance "pvs vars", port 443 [PH#19]) is not used. Its TXT `serialnum` can carry another PVS's serial [PH#19, PH-CF].
 4. **Before reusing a candidate address:** read `/sys/info/serialnum` without logging in and confirm it matches. Only then send credentials. This mirrors pvs-hass, which refuses to start on a serial mismatch [PH-CF].
 5. Log an IP-change event, and show "PVS not reachable since <time>" in the UI.

@@ -36,10 +36,14 @@ cp .env.example .env && chmod 600 .env
 PVS_SERIAL=
 # The reserved address, e.g. 192.168.1.50. Empty = scan for it.
 PVS_HOST=
+# Optional: the PVS's MAC address, to find it quickly if its address changes.
+PVS_MAC=
 SOLAR_SITE_NAME=Our Solar
 ```
 
-`config.toml` holds only settings that say nothing about your household: the time zone, the dashboard port and how often to poll. Everything private (the PVS serial and address, the site name and all bill details) lives only in `.env`. Real environment variables override `.env`.
+With `PVS_MAC` set, `PVS_HOST` can stay empty: the service finds the PVS's current address from its MAC address. The connection test (step 3) prints the MAC address to copy into `PVS_MAC`. If you later move the PVS from Wi-Fi to an Ethernet cable, its MAC address changes; the log says so, and you update `PVS_MAC`.
+
+`config.toml` holds only settings that say nothing about your household: the time zone, the dashboard port and how often to poll. Everything private (the PVS serial, address and MAC address, the site name and all bill details) lives only in `.env`. Real environment variables override `.env`.
 
 ## 3. Test the connection
 
@@ -121,7 +125,7 @@ The app never changes anything on the solar equipment. This is enforced in code 
 | Situation | What happens |
 |---|---|
 | Wi-Fi or internet outage | The panels keep producing. The logger retries after 1, 2 and then 5 minutes. When the connection returns, the energy produced during the gap is recovered from the lifetime counters and shown as **estimated**. After a day without a connection, Home suggests switching the PVS's breaker off and on. |
-| The PVS gets a new address | After 30 minutes without contact, the logger scans the network for a PVS with your serial and switches to it. A DHCP reservation in the router avoids this entirely. |
+| The PVS gets a new address | After 30 minutes without contact, the logger looks for a PVS with your serial and switches to it: first at the new address of its MAC address (if `PVS_MAC` is set), then by scanning the network. A DHCP reservation in the router avoids this entirely. |
 | The PVS's nightly reboot (around 07:00 UTC) | Treated as a short, expected outage. The logger doesn't rescan the network during that window, and gaps up to 25 minutes are not marked estimated. |
 | A login expires (about every 5 minutes) | The logger logs in again automatically. |
 | A microinverter is replaced | The new one takes over the old panel's number once the old one has been silent for a day. |
