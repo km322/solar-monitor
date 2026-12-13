@@ -8,11 +8,28 @@ Reads the SunPower PVS (the solar monitoring box) directly over the home network
 - **History:** Day, Week, Month, Year and Lifetime charts of Solar Production and Home Consumption, with Net Grid Usage in the totals and the table. With money estimates on, a **$** button shows the same periods in dollars.
 - **Panels:** each panel's energy today and power now, with status colors. Tap a panel to see its last 7 days.
 
+## What you need
+
+- **A SunPower PVS6** (the monitoring box) on firmware build 61840 or newer. The connection test (step 3) checks the build and says so if it is too old; update it from the SunStrong Connect app.
+- **A Mac that stays on**, such as a Mac mini, on the same home network as the PVS. The background service and these instructions are for macOS.
+- **Python 3.11 or newer** (see below).
+- **Optional, for money estimates:** PG&E electricity on NEM 2.0 with the E-TOU-C rate. With any other utility or plan, leave the `BILLING_*` settings empty; everything else still works.
+
 It uses only the Python standard library, so the only thing to install is Python 3.11 or newer. macOS's built-in `python3` is too old (3.9), so install Python from [python.org](https://www.python.org/downloads/macos/) (its path stays the same across updates) and use the versioned command it adds, for example `python3.13`, everywhere this README says `python3`. With a Python that is too old, every command stops with a message like:
 
 ```text
 Solar Monitor needs Python 3.11 or newer, but /usr/bin/python3 is Python 3.9.6. Install a newer Python (for example from python.org) and run the command again with it, for example python3.13 instead of python3.
 ```
+
+## Get the code
+
+Clone it into your home folder, not Downloads, Desktop or Documents (step 4 explains why):
+
+```sh
+git clone https://github.com/km322/solar-monitor.git ~/solar-monitor && cd ~/solar-monitor
+```
+
+The first time you run `git`, macOS offers to install its command line developer tools. Click **Install**, then run the command again. Run every command in this README from the `~/solar-monitor` folder.
 
 ## 1. Put the PVS on the main Wi-Fi
 
@@ -56,7 +73,7 @@ Before it sends the password, the test checks that the device it found is a PVS 
 
 ## 4. Run it on the always-on Mac
 
-1. **Copy the project, including your `.env`, and keep it out of Downloads.** macOS blocks background services from reading Downloads, Desktop, Documents, iCloud Drive and external drives. `.env` is hidden in Finder; press **Cmd+Shift+.** to show it. For example:
+1. **Keep the project out of Downloads.** macOS blocks background services from reading Downloads, Desktop, Documents, iCloud Drive and external drives. If you cloned it into `~/solar-monitor`, you're set. Otherwise move the whole folder, including your `.env` (hidden in Finder; press **Cmd+Shift+.** to show it). For example:
    ```sh
    mv ~/Downloads/solar-monitor ~/solar-monitor && cd ~/solar-monitor
    ```
@@ -78,7 +95,7 @@ Before it sends the password, the test checks that the device it found is a PVS 
    It shows whether the service is running and the last poll, for example `Last poll: OK at 2026-11-28 10:05:45 (2 min ago).` If it says `FAILED`, the Local Network permission is the usual cause. If the macOS firewall is on, also allow incoming connections for Python under **System Settings > Network > Firewall > Options**, and check this again after upgrading Python.
 
    To remove the service, run `python3 -m solar_monitor.service uninstall`.
-4. **Open the dashboard** on any phone, tablet or computer on the home Wi-Fi: `http://<mac-name>.local:8080`, where `<mac-name>` is the **Local hostname** under **System Settings > General > Sharing**. The exact addresses are printed in `logs/solar.log` at startup. Use one of those (the Mac's `.local` name or its IP address); other names, such as one the router gives the Mac, are refused with a short page that says which address to open. On an iPhone or iPad, tap **Share > Add to Home Screen** to make it an app icon for your parents.
+4. **Open the dashboard** on any phone, tablet or computer on the home Wi-Fi: `http://<mac-name>.local:8080`, where `<mac-name>` is the **Local hostname** under **System Settings > General > Sharing**. The exact addresses are printed in `logs/solar.log` at startup. Use one of those (the Mac's `.local` name or its IP address); other names, such as one the router gives the Mac, are refused with a short page that says which address to open. On an iPhone or iPad, tap **Share > Add to Home Screen** to make it an app icon for your family.
 
 To try the dashboard without a PVS, run `python3 -m solar_monitor.run --demo --port 8081` and open http://localhost:8081 (a different port, so it doesn't clash with the running service). It shows two months of simulated data, including an outage, two failing panels and a made-up bill balance.
 
