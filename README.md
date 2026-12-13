@@ -156,3 +156,7 @@ python3 -m solar_monitor.run --mock       # logger + dashboard against the pract
 - `tests/`: the unit tests; `tests/fixtures/` holds scrubbed real PVS responses the practice PVS serves.
 
 `docs/research-brief.md` documents the PVS local API, the app's terminology, and their quirks, with sources. It opens with a summary of what the app actually does and marks designs it doesn't use as "Not used".
+
+## License
+
+MIT. See `LICENSE`. The test fixtures from pypvs keep their own MIT notice in `tests/fixtures/README.md`.
