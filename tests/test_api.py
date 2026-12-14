@@ -46,16 +46,6 @@ class NowTests(ApiTestCase):
         self.assertEqual(result["state"], "resting")
         self.assertEqual(result["grid_direction"], "importing")
 
-    def test_grid_is_shown_when_livedata_lacks_it_but_a_consumption_meter_has_it(self):
-        data = readings(NOON, pv_kw=0.5, load_kw=2.0, pv_en=100, load_en=150, net_en=50)
-        for name in ("net_p", "net_en", "site_load_p", "site_load_en"):
-            data["livedata"][f"/sys/livedata/{name}"] = "nan"
-        store.record_poll(self.conn, NOON, "h", data)
-        result = api.now(self.conn, LA, NOON + 60)
-        self.assertTrue(result["has_consumption"])
-        self.assertEqual(result["grid_direction"], "importing")
-        self.assertEqual((result["home_kw"], result["grid_kw"]), (2.0, 1.5))
-
     def test_stale_reading_is_offline_and_not_shown_as_right_now(self):
         self.poll(NOON, pv_kw=3.0, load_kw=1.0, pv_en=100, load_en=50, net_en=-50)
         result = api.now(self.conn, LA, NOON + 21 * 60)

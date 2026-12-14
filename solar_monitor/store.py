@@ -109,20 +109,16 @@ def add_event(conn: sqlite3.Connection, ts: int, kind: str, detail: str = "") ->
 def site_values(livedata: dict[str, str], meters: list[dict[str, str]], poll_ts: int) -> dict | None:
     """Build the whole-system row, preferring PVS livedata and falling back to the meters.
 
-    Livedata is used when its timestamp is recent, unless it lacks the grid counter
-    that the consumption meter has (some PVS firmware reports only solar there).
-    Otherwise production comes from the production meter and grid flow from the
-    consumption meter, with home usage computed as production + net grid flow.
+    Livedata is used when its timestamp is recent; otherwise production comes from
+    the production meter and grid flow from the consumption meter, with home usage
+    computed as production + net grid flow.
     """
 
     def live(name):
         return to_float(livedata.get(f"/sys/livedata/{name}"))
 
-    from_meters = _meter_site_values(meters)
     pvs_time = livedata_time(livedata.get("/sys/livedata/time"))
-    fresh = pvs_time and abs(poll_ts - pvs_time) <= LIVEDATA_MAX_AGE and live("pv_en") is not None
-    grid_only_on_meter = live("net_en") is None and from_meters and from_meters["net_en"] is not None
-    if fresh and not grid_only_on_meter:
+    if pvs_time and abs(poll_ts - pvs_time) <= LIVEDATA_MAX_AGE and live("pv_en") is not None:
         return {
             "source": "livedata",
             "pvs_time": int(pvs_time),
@@ -136,11 +132,6 @@ def site_values(livedata: dict[str, str], meters: list[dict[str, str]], poll_ts:
             "site_load_en": live("site_load_en"),
             "ess_en": live("ess_en"),
         }
-    return from_meters
-
-
-def _meter_site_values(meters: list[dict[str, str]]) -> dict | None:
-    """The whole-system row from the production and consumption meters, or None without production."""
     roles = {meter_role(m): m for m in meters}
     production = roles.get("production")
     if not production:
