@@ -7,6 +7,7 @@ Reads the SunPower PVS (the solar monitoring box) directly over the home network
 - **Home:** a picture of what the system is doing right now (Solar, Home and Grid power), a panel health summary, today's totals (Solar, Home use, Grid and Energy Mix), the Money card and today's chart by hour.
 - **History:** Day, Week, Month, Year and Lifetime charts of Solar Production and Home Consumption, with Net Grid Usage in the totals and the table. With money estimates on, a **$** button shows the same periods in dollars.
 - **Panels:** each panel's energy today and power now, with status colors. Tap a panel to see its last 7 days.
+- **Troubleshoot** (at the bottom of every screen): runs the connection test on the Mac and shows what the logger last recorded, with what to try for each problem.
 
 ## What you need
 
@@ -56,9 +57,14 @@ PVS_HOST=
 # Optional: the PVS's MAC address, to find it quickly if its address changes.
 PVS_MAC=
 SOLAR_SITE_NAME=Our Solar
+# Optional: fill in both to ask for a username and password before showing the dashboard.
+DASHBOARD_USERNAME=
+DASHBOARD_PASSWORD=
 ```
 
 With `PVS_MAC` set, `PVS_HOST` can stay empty: the service finds the PVS's current address from its MAC address. The connection test (step 3) prints the MAC address to copy into `PVS_MAC`. If you later move the PVS from Wi-Fi to an Ethernet cable, its MAC address changes; the log says so, and you update `PVS_MAC`.
+
+With `DASHBOARD_USERNAME` and `DASHBOARD_PASSWORD` both set, the dashboard shows a sign-in page first, and nothing else (pages or data) until the right username and password are given. The username ignores capital letters; the password does not. Tick **Stay signed in for a week** to stay signed in on that phone or computer for 7 days, even after closing the browser; without it, closing the browser signs you out (and a session lasts at most 12 hours). **Sign out** is at the top right. After 5 wrong tries in a row, that device must wait 15 minutes. Changing either value signs everyone out. Put the password in single quotes if it contains ` #` or starts or ends with a space, for example `DASHBOARD_PASSWORD='our #1 sun'`; otherwise it is cut short at the ` #`. With only one of them set, the dashboard stays open and `logs/solar.log` says which one is missing. The dashboard uses plain HTTP, so the password crosses your home Wi-Fi unencrypted, like everything else the dashboard shows; don't reuse an important password.
 
 `config.toml` holds only settings that say nothing about your household: the time zone, the dashboard port and how often to poll. Everything private (the PVS serial, address and MAC address, the site name and all bill details) lives only in `.env`. Real environment variables override `.env`.
 
@@ -71,6 +77,8 @@ python3 -m solar_monitor.check --mock     # practice run against a fake PVS
 
 Before it sends the password, the test checks that the device it found is a PVS with your serial. It then logs in and prints the live numbers and every panel. Without a serial it stops and asks you to set `PVS_SERIAL`. Run it in daylight: at night the panels stop reporting, and the test says their data is hours old. Readings are saved to `captures/` with serial numbers masked.
 
+Once the service runs (step 4), the dashboard's **Troubleshoot** link runs the same test without a terminal. It runs inside the service, so it also shows whether the service itself can reach the PVS, and it adds the logger's last reading. Each press runs a new test (presses while one is running share it); it saves nothing to `captures/`.
+
 ## 4. Run it on the always-on Mac
 
 1. **Keep the project out of Downloads.** macOS blocks background services from reading Downloads, Desktop, Documents, iCloud Drive and external drives. If you cloned it into `~/solar-monitor`, you're set. Otherwise move the whole folder, including your `.env` (hidden in Finder; press **Cmd+Shift+.** to show it). For example:
@@ -78,17 +86,18 @@ Before it sends the password, the test checks that the device it found is a PVS 
    mv ~/Downloads/solar-monitor ~/solar-monitor && cd ~/solar-monitor
    ```
 2. **Keep the Mac awake and logged in.** A desktop Mac (for example a Mac mini) is assumed. In System Settings:
-   - Turn off **Privacy & Security > FileVault**. Automatic login only works with FileVault off. If you keep it on, someone has to type the password after every power outage before the service can start.
-   - Turn on **Users & Groups > Automatically log in as** (your user), so the service starts after a power outage.
    - Turn on **Energy > Prevent automatic sleeping when the display is off**.
    - Turn on **Energy > Start up automatically after a power failure**.
+   - Optional, for restarting on its own after a power outage: turn off **Privacy & Security > FileVault**, then turn on **Users & Groups > Automatically log in as** (your user). Automatic login only works with FileVault off.
+
+   **About FileVault:** FileVault encrypts the Mac's disk, so a stolen Mac's files (including `.env` and the solar history) can't be read. Turning it off trades that protection for hands-off restarts. If you'd rather keep it on, everything still works; the only difference is that after a power outage someone has to type the Mac's password at the login screen before the service starts again, and readings are missed until then (the energy itself is recovered afterwards, marked as estimated).
 
    On a laptop, use **Battery > Options > Prevent automatic sleeping on power adapter when the display is off**, keep it plugged in with the lid open, and start it by hand after a power outage (laptops have no automatic start-up).
 3. **Install the service.** It starts now and at every login, and restarts itself if it ever crashes or hangs:
    ```sh
    python3 -m solar_monitor.service install
    ```
-   Stay at the Mac for a few minutes. When macOS asks to let Python find devices on your local network, click **Allow**, and check that Python is turned on under **System Settings > Privacy & Security > Local Network**. The connection test in step 3 runs from Terminal, which macOS always allows, so only `status` shows whether the service itself can reach the PVS. After about 5 minutes run:
+   Stay at the Mac for a few minutes. When macOS asks to let Python find devices on your local network, click **Allow**, and check that Python is turned on under **System Settings > Privacy & Security > Local Network**. The connection test in step 3 runs from Terminal, which macOS always allows, so only `status` (or the dashboard's **Troubleshoot** link, once the dashboard opens) shows whether the service itself can reach the PVS. After about 5 minutes run:
    ```sh
    python3 -m solar_monitor.service status
    ```
@@ -107,7 +116,7 @@ To try the dashboard without a PVS, run `python3 -m solar_monitor.run --demo --p
   sqlite3 data/solar.db ".backup $HOME/solar-backup.db"
   ```
 - **Move to a new Mac:** make a backup as above, then copy the project folder and `.env` to the new Mac and put the backup at `data/solar.db`. Run `python3 -m solar_monitor.service uninstall` on the old Mac, and do step 4 on the new one.
-- **If the dashboard is down or stale:** run `python3 -m solar_monitor.service status`, then read `logs/solar.log`. It is rotated at 5 MB, with 3 old files kept. Crashes before logging starts go to `logs/launchd.err.log`. The usual causes are the Local Network permission, FileVault (the Mac waiting for its password after a power outage) or the PVS being off the Wi-Fi.
+- **If the dashboard is down or stale:** if it opens, press **Troubleshoot** at the bottom. Otherwise run `python3 -m solar_monitor.service status`, then read `logs/solar.log`. It is rotated at 5 MB, with 3 old files kept. Crashes before logging starts go to `logs/launchd.err.log`. The usual causes are the Local Network permission, FileVault (the Mac waiting for its password after a power outage) or the PVS being off the Wi-Fi.
 
 ## Money (PG&E NEM 2.0 estimates)
 
@@ -134,7 +143,8 @@ The app never changes anything on the solar equipment. This is enforced in code 
 - Every request to the PVS passes one check first (`check_allowed_request` in `solar_monitor/pvs.py`), and the client only ever sends HTTP `GET`.
 - Only two requests are allowed. `/auth?login` starts a read session (the PVS's own owner login). `/vars?` reads values, and only with the `name=`, `match=` and `fmt=` parameters.
 - Anything else is refused before a connection is even opened. That includes the PVS's `set=` setting writes, the dl_cgi commissioning, grid-profile and firmware endpoints, and any other path.
-- The dashboard has no code that talks to the PVS at all. It answers `GET` and `HEAD` requests over a read-only connection to the local database (it creates the database file once at startup). `POST`, `PUT`, `DELETE` and `PATCH` all get `501 Not Implemented`. Requests addressed to any name other than an IP address, `localhost` or a `.local` name get `421 Misdirected Request` (a short page naming the right address, or JSON under `/api/`), so a web page elsewhere can't read the dashboard through a look-alike domain.
+- The dashboard's own code never talks to the PVS (a test checks every module it loads). It reads the local database over a read-only connection (it creates the database file once at startup). The one thing it can start is the connection test behind **Troubleshoot**: the service hands the dashboard that single function at startup, nothing in the request can change what it does or where it connects, and it goes through the same read-only request check as everything else.
+- It answers `GET` and `HEAD`. `POST` is accepted only for signing in, signing out and running the connection test, and one a browser sends from another website is refused; any other `POST`, and every `PUT`, `DELETE` and `PATCH`, gets `501 Not Implemented`. Requests addressed to any name other than an IP address, `localhost` or a `.local` name get `421 Misdirected Request` (a short page naming the right address, or JSON under `/api/`), so a web page elsewhere can't read the dashboard through a look-alike domain.
 - The logger reads the PVS once every 5 minutes, well within SunStrong's guidance of no more than once every few seconds. `poll_seconds` in `config.toml` can be set from 300 to 600; outage detection assumes that pace, so other values are clamped with a warning.
 
 ## How it handles real-world problems
@@ -152,13 +162,12 @@ The app never changes anything on the solar equipment. This is enforced in code 
 
 Ideas being considered, in no particular order:
 
-- **Username and password** to sign in to the dashboard.
-- **Connection buttons** on the dashboard, to check the link to the PVS and run the connection test without a terminal.
 - **An iPhone app.**
 - **Open to everyone, reachable from anywhere:** easy setup for any PVS owner, and a safe way to see the dashboard away from home.
 - **Notifications for problems**, such as the PVS going offline, a panel that stops reporting or missing data.
 - **An MCP server**, so AI agents can read the solar data and answer questions about it.
 - **Better hosting and data collection**, so it doesn't depend on one always-on Mac.
+- **Runs on Windows, Linux and Raspberry Pi**, not just macOS: the background service, finding the PVS on the network and the setup steps are Mac-only today.
 - **Bill import:** upload a PG&E bill and fill in the plan details (rate schedule, NEM version, true-up month, and so on) automatically.
 - And more.
 
@@ -180,9 +189,9 @@ python3 -m solar_monitor.run --mock       # logger + dashboard against the pract
 - `solar_monitor/energy.py` and `billing.py`: energy from the lifetime counters, and the PG&E money estimates.
 - `solar_monitor/tariffs/pge/`: the PG&E rate tables the money estimates read.
 - `solar_monitor/api/`: the dashboard's answers, one module per screen (`home_view`, `history_view`, `panels_view`), plus the shared chart scales (`scales`) and helpers (`common`).
-- `solar_monitor/web.py`: the dashboard's HTTP server (read-only).
+- `solar_monitor/web.py`: the dashboard's HTTP server (read-only), and `auth.py`: its sign-in (session cookies and the brake on guessing).
 - `solar_monitor/static/`: the dashboard page; `app.js` loads one module per screen from `static/js/`.
-- `solar_monitor/run.py`, `check.py`, `service.py`: the service, the connection test and the launchd installer (with `status`).
+- `solar_monitor/run.py`, `check.py`, `service.py`: the service, the connection test (also run by **Troubleshoot**, through `check.diagnose`) and the launchd installer (with `status`).
 - `solar_monitor/dev/`: the practice PVS and the demo-data generator, used by tests, `--mock` and `--demo`.
 - `tests/`: the unit tests; `tests/fixtures/` holds scrubbed real PVS responses the practice PVS serves.
 

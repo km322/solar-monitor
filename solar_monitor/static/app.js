@@ -1,10 +1,12 @@
 /** Entry point: picks the view from the URL hash, refreshes it every minute, and re-fits it on resize. */
 
+import * as checkDialog from "./js/check-dialog.js";
+import { $ } from "./js/dom.js";
 import * as historyView from "./js/history.js";
 import * as home from "./js/home.js";
 import * as panelDialog from "./js/panel-dialog.js";
 import * as panels from "./js/panels.js";
-import { state } from "./js/state.js";
+import { getJSON, state } from "./js/state.js";
 import { closePopover, hideTooltip, initOverlays, isPopoverOpen, placePopover, reportLoadError } from "./js/ui.js";
 
 const REFRESH_MS = 60_000;
@@ -40,11 +42,23 @@ function route() {
   showView(views[view] ? view : "home");
 }
 
+const overlayOpen = () => panelDialog.isOpen() || checkDialog.isOpen() || isPopoverOpen();
+
 /** After an overlay closes (and no other one opened in its place), catch up on a skipped refresh. */
 function refreshIfMissed() {
   queueMicrotask(() => {
-    if (missedRefresh && !document.hidden && !panelDialog.isOpen() && !isPopoverOpen()) refresh();
+    if (missedRefresh && !document.hidden && !overlayOpen()) refresh();
   });
+}
+
+/** Show Troubleshoot when the server can run the connection test (Sign out shows by itself when sign-in is on). */
+async function showSessionControls() {
+  try {
+    const session = await getJSON("/api/session");
+    $("footer-tools").hidden = !session.check;
+  } catch (error) {
+    console.warn(error);
+  }
 }
 
 let resizeTimer;
@@ -61,14 +75,16 @@ initOverlays(refreshIfMissed);
 historyView.init();
 panels.init();
 panelDialog.init(refreshIfMissed);
+checkDialog.init(refreshIfMissed);
 window.addEventListener("hashchange", route);
 window.addEventListener("resize", onResize);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) refresh();
 });
 route();
+showSessionControls();
 setInterval(() => {
   if (document.hidden) return;
-  if (panelDialog.isOpen() || isPopoverOpen()) missedRefresh = true;
+  if (overlayOpen()) missedRefresh = true;
   else refresh();
 }, REFRESH_MS);

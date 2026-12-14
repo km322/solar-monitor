@@ -106,6 +106,15 @@ def add_event(conn: sqlite3.Connection, ts: int, kind: str, detail: str = "") ->
     conn.execute("INSERT INTO events (ts, kind, detail) VALUES (?, ?, ?)", (ts, kind, detail))
 
 
+def poll_status(conn: sqlite3.Connection) -> dict | None:
+    """The newest poll (``ts``, ``ok``, ``error``) and when the newest good one was (None: no polls yet)."""
+    newest = conn.execute("SELECT ts, ok, error FROM polls ORDER BY ts DESC LIMIT 1").fetchone()
+    if newest is None:
+        return None
+    good = conn.execute("SELECT MAX(ts) FROM polls WHERE ok").fetchone()[0]
+    return {"ts": newest[0], "ok": bool(newest[1]), "error": newest[2], "last_good": good}
+
+
 def site_values(livedata: dict[str, str], meters: list[dict[str, str]], poll_ts: int) -> dict | None:
     """Build the whole-system row, preferring PVS livedata and falling back to the meters.
 

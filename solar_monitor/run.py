@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import functools
 import logging
 import logging.handlers
 import signal
@@ -23,7 +24,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from . import billing, discover, store, web
+from . import auth, billing, check, discover, store, web
 from .config import DEFAULT_CONFIG, Settings, load_settings, resolve_timezone
 from .energy import add_months
 from .logger import Logger
@@ -168,6 +169,10 @@ class _Supervisor:
                 )
                 self.stop.wait(PORT_RETRY_SECONDS)
                 continue
+            except auth.SecretError as exc:
+                log.error("dashboard %s; retrying in %s s", exc, PORT_RETRY_SECONDS)
+                self.stop.wait(PORT_RETRY_SECONDS)
+                continue
             if self.stop.is_set():
                 self.server.server_close()
                 break
@@ -236,6 +241,9 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         household = _household(settings, args.demo)
         home_url = f"http://{local_hostname()}:{port}"
+        connection_test = functools.partial(check.diagnose, settings, db_path, logger, practice=args.demo)
+        if settings.dashboard_login:
+            log.info("dashboard sign-in is on")
 
         def open_server() -> web.DashboardServer:
             return web.make_server(
@@ -246,6 +254,8 @@ def main(argv: list[str] | None = None) -> int:
                 settings.site_name,
                 household=household,
                 home_url=home_url,
+                login=settings.dashboard_login,
+                check=connection_test,
             )
 
         return _Supervisor(logger).run(open_server, port)

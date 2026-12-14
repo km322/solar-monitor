@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest import mock
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from solar_monitor import billing, config, run, store
+from solar_monitor import auth, billing, config, run, store
 from solar_monitor.dev import simulate
 from tests.helpers import Clock, clean_environment, closed_port
 
@@ -315,6 +315,24 @@ class SupervisorTests(unittest.TestCase):
                 self.assertTrue(self.server.serving.is_set())
                 self.assertIn("retrying in 0 s", self.logs.output[0])
 
+    def test_an_unreadable_sign_in_key_is_named_and_retried(self):
+        self.server = StubServer()
+        attempts = []
+
+        def open_server():
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise auth.SecretError(
+                    "cannot use the dashboard sign-in key /x/dashboard.key (Permission denied)"
+                )
+            self.sigterm_later(0.1)
+            return self.server
+
+        self.assertEqual(self.supervise(None, open_server), 0)
+        self.assertEqual(len(attempts), 2)
+        self.assertIn("dashboard.key", self.logs.output[0])
+        self.assertNotIn("port", self.logs.output[0])
+
     def test_sigterm_while_the_dashboard_is_starting_is_honoured(self):
         supervisor = run._Supervisor(None)
 
@@ -356,18 +374,71 @@ class ServiceSmokeTests(unittest.TestCase):
         self.assertEqual(schema, expected_schema)
         self.assertTrue(all(poll == (1, None) for poll in polls), polls)
 
+    def test_the_service_signs_in_and_runs_the_practice_check_from_the_dashboard(self):
+        with tempfile.TemporaryDirectory() as tmp, clean_environment():
+            env = {"DASHBOARD_USERNAME": "family", "DASHBOARD_PASSWORD": "sun shine 42"}
+            replies, returncode, stderr = self.start_and_stop(
+                Path(tmp) / "data", "--demo", env, self.sign_in_and_check
+            )
+            key_mode = (Path(tmp) / "data" / "dashboard.key").stat().st_mode & 0o777
+        self.assertEqual(returncode, 0, stderr)
+        self.assertNotIn("Traceback", stderr)
+        self.assertEqual(key_mode, 0o600)
+        signed_out, session, result = replies
+        self.assertEqual(signed_out, 401)
+        self.assertEqual(session, {"sign_in": True, "check": True})
+        self.assertTrue(result["practice"])
+        self.assertEqual((result["failures"], result["finished"]), (0, True))
+        self.assertFalse(result["logger"]["running"])
+
+    def test_the_service_hands_the_dashboard_the_real_check_and_its_running_logger(self):
+        with tempfile.TemporaryDirectory() as tmp, clean_environment():
+            env = {"DASHBOARD_USERNAME": "family", "DASHBOARD_PASSWORD": "sun shine 42"}
+            data = Path(tmp) / "data"
+            replies, returncode, stderr = self.start_and_stop(data, "--mock", env, self.sign_in_and_check)
+        self.assertEqual(returncode, 0, stderr)
+        _, session, result = replies
+        self.assertEqual(session, {"sign_in": True, "check": True})
+        self.assertFalse(result["practice"])
+        self.assertEqual((result["failures"], result["finished"]), (0, True))
+        self.assertTrue(result["logger"]["running"])
+        self.assertTrue(result["logger"]["address"].startswith("127.0.0.1:"), result["logger"])
+
+    def sign_in_and_check(self, base: str) -> tuple:
+        """Signed out, the API refuses; signed in, it says what it can do and runs the check."""
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
+        try:
+            opener.open(f"{base}/api/now", timeout=10)
+            signed_out = 200
+        except urllib.error.HTTPError as error:
+            error.close()
+            signed_out = error.code
+        form = b"username=family&password=sun+shine+42"
+        opener.open(
+            urllib.request.Request(f"{base}/login", data=form, headers={"Origin": base}), timeout=10
+        ).close()
+        with opener.open(f"{base}/api/session", timeout=10) as response:
+            session = json.loads(response.read())
+        check_request = urllib.request.Request(f"{base}/api/check", data=b"", headers={"Origin": base})
+        with opener.open(check_request, timeout=START_TIMEOUT) as response:
+            result = json.loads(response.read())
+        return signed_out, session, result
+
     def schema(self, conn: sqlite3.Connection) -> list:
         return [
             tuple(row)
             for row in conn.execute("SELECT type, name, sql FROM sqlite_master ORDER BY type, name")
         ]
 
-    def start_and_stop(self, data: Path, mode: str) -> tuple[dict, int, str]:
-        """Start the service in ``mode``, wait for the dashboard, then send SIGTERM."""
+    def start_and_stop(self, data: Path, mode: str, extra_env=None, visit=None) -> tuple:
+        """Start the service in ``mode``, wait for the dashboard, then send SIGTERM.
+
+        The first value returned is ``/api/now``, or what ``visit(base_url)`` returns when given.
+        """
         port = closed_port()
         config_path = data.parent / "config.toml"
         config_path.write_text(SMOKE_CONFIG)
-        env = {**os.environ, "SOLAR_DATA_DIR": str(data), "PYTHONUNBUFFERED": "1"}
+        env = {**os.environ, **(extra_env or {}), "SOLAR_DATA_DIR": str(data), "PYTHONUNBUFFERED": "1"}
         command = [sys.executable, "-m", "solar_monitor.run", mode, "--port", str(port)]
         process = subprocess.Popen(
             [*command, "--config", str(config_path)],
@@ -379,6 +450,8 @@ class ServiceSmokeTests(unittest.TestCase):
         )
         try:
             reply = self.wait_for_dashboard(port, process)
+            if visit:
+                reply = visit(f"http://127.0.0.1:{port}")
             process.send_signal(signal.SIGTERM)
             _, stderr = process.communicate(timeout=START_TIMEOUT)
         finally:
@@ -396,6 +469,11 @@ class ServiceSmokeTests(unittest.TestCase):
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/now", timeout=2) as response:
                     if response.status == 200:
                         return json.loads(response.read())
+            except urllib.error.HTTPError as error:
+                error.close()
+                if error.code == 401:
+                    return {}
+                time.sleep(0.1)
             except (urllib.error.URLError, ConnectionError):
                 time.sleep(0.1)
         self.fail("the dashboard did not answer in time")

@@ -21,6 +21,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from . import store
 from .config import PROJECT_ROOT, load_settings
 from .run import SETTINGS_ERRORS
 
@@ -114,13 +115,12 @@ def last_poll(db_path: Path) -> str:
     try:
         conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
         try:
-            newest = conn.execute("SELECT ts, ok, error FROM polls ORDER BY ts DESC LIMIT 1").fetchone()
-            good = conn.execute("SELECT MAX(ts) FROM polls WHERE ok").fetchone()[0]
+            polls = store.poll_status(conn)
         finally:
             conn.close()
     except sqlite3.Error as exc:
         return f"Could not read the database {db_path}: {exc}"
-    if newest is None:
+    if polls is None:
         return "No polls recorded yet."
     now = time.time()
 
@@ -128,10 +128,10 @@ def last_poll(db_path: Path) -> str:
         minutes = max(0, round((now - ts) / 60))
         return f"{datetime.fromtimestamp(ts):%Y-%m-%d %H:%M:%S} ({minutes} min ago)"
 
-    ts, ok, error = newest
-    if ok:
-        return f"Last poll: OK at {when(ts)}."
-    lines = [f"Last poll: FAILED at {when(ts)}: {error}"]
+    if polls["ok"]:
+        return f"Last poll: OK at {when(polls['ts'])}."
+    lines = [f"Last poll: FAILED at {when(polls['ts'])}: {polls['error']}"]
+    good = polls["last_good"]
     lines.append(f"Last successful poll: {when(good)}." if good else "No successful poll yet.")
     lines.append(
         "If the connection test works in Terminal but the service fails, allow Python under\n"

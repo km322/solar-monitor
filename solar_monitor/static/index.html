@@ -38,6 +38,12 @@
           <span>Panels</span>
         </a>
       </nav>
+      <form class="signout" id="signout" method="post" action="/logout">
+        <button type="submit" class="signout-btn">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M14 4.5h4a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5h-4M10 8l-4 4 4 4M6 12h9.5"/></svg>
+          <span>Sign out</span>
+        </button>
+      </form>
     </div>
   </header>
 
@@ -134,8 +140,16 @@
   </main>
 
   <footer class="site-footer">
-    Made by Ketan. Tip me on Venmo
-    <span class="nowrap"><a href="https://venmo.com/u/Ketan-Mittal-1" target="_blank" rel="noopener noreferrer">@Ketan-Mittal-1</a> :D</span>
+    <p class="footer-tools" id="footer-tools" hidden>
+      <button type="button" class="footer-link" id="check-open" aria-haspopup="dialog">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2.5 12h4l2.5-6.5 5 13 2.5-6.5h5"/></svg>
+        <span>Troubleshoot</span>
+      </button>
+    </p>
+    <p>
+      Made by Ketan. Tip me on Venmo
+      <span class="nowrap"><a href="https://venmo.com/u/Ketan-Mittal-1" target="_blank" rel="noopener noreferrer">@Ketan-Mittal-1</a> :D</span>
+    </p>
   </footer>
 
   <dialog id="panel-dialog" aria-labelledby="pd-title">
@@ -150,6 +164,22 @@
       </button>
     </div>
     <div class="pd-body" id="pd-body"></div>
+  </dialog>
+
+  <dialog id="check-dialog" class="check-dialog" aria-labelledby="cd-title">
+    <div class="pd-head">
+      <span class="cd-icon" aria-hidden="true">
+        <svg class="icon" viewBox="0 0 24 24" focusable="false"><path d="M2.5 12h4l2.5-6.5 5 13 2.5-6.5h5"/></svg>
+      </span>
+      <div class="pd-heading">
+        <h2 id="cd-title">Troubleshoot</h2>
+        <div class="pd-status cd-status" id="cd-status" aria-live="polite"></div>
+      </div>
+      <button type="button" class="icon-btn" id="cd-close" aria-label="Close">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <div class="pd-body cd-body" id="cd-body"></div>
   </dialog>
 
   <div class="tooltip" id="tooltip" aria-hidden="true" hidden></div>

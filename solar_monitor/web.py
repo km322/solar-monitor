@@ -7,9 +7,18 @@ Routes:
 * ``/api/history?range=day|week|month|year|lifetime&date=YYYY-MM-DD``: History charts.
 * ``/api/panels``: Panels screen.
 * ``/api/panels/<serial>``: one panel's 7-day history and today's power curve.
+* ``/api/session``: whether sign-in is on and whether the Troubleshoot window can run a check.
+* ``/login`` (``GET`` the form, ``POST`` to sign in) and ``POST /logout``: see ``auth``.
+* ``POST /api/check``: run the connection test. The server is given the one function this
+  runs (``run.py`` passes the connection test); the request cannot add to or change it.
+
+When ``DASHBOARD_USERNAME`` and ``DASHBOARD_PASSWORD`` are set, everything except the sign-in page,
+its stylesheet and the app icons needs a session cookie: pages redirect to ``/login`` and ``/api/``
+answers ``401``. ``POST`` is accepted only on the three paths above; one a browser sends from
+another website is refused (``same_origin``). Every other write method or path gets ``501``.
 
 Each request opens its own SQLite connection, so the server can run beside the logger.
-API answers are computed one at a time; static files are served alongside them.
+API answers are computed one at a time; static files and the connection test run alongside them.
 Only requests addressed to an IP address, ``localhost`` or a ``.local`` name are answered,
 so a web page that rebinds its own name to this computer cannot read the dashboard.
 Every response carries ``X-Dashboard-Version``, a hash of the static files, so an open page
@@ -28,13 +37,14 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import Future
 from datetime import date, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 from zoneinfo import ZoneInfo
 
-from . import api, billing, store
+from . import api, auth, billing, store
 
 log = logging.getLogger("solar_monitor.web")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -42,14 +52,17 @@ EARLIEST_DATE = date(2000, 1, 1)
 CONTENT_TYPES = {".js": "text/javascript"}
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
-    "Referrer-Policy": "no-referrer",
+    "Referrer-Policy": "same-origin",
     "X-Frame-Options": "DENY",
     "Content-Security-Policy": (
         "default-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'; "
-        "form-action 'none'; object-src 'none'; frame-ancestors 'none'"
+        "form-action 'self'; object-src 'none'; frame-ancestors 'none'"
     ),
 }
 API_LOCK = threading.Lock()
+PUBLIC_STATIC = frozenset({"style.css", "icon.svg", "apple-touch-icon.png"})
+POST_PATHS = frozenset({"/login", "/logout", "/api/check"})
+MAX_FORM_BYTES = 4096
 
 
 def static_version(directory: Path = STATIC_DIR) -> str:
@@ -103,6 +116,53 @@ def misdirected_page(home_url: str) -> bytes:
     ).encode()
 
 
+def same_origin(origin: str | None, host: str | None, fetch_site: str | None) -> bool:
+    """Whether a ``POST`` came from the dashboard's own pages rather than from another website.
+
+    Browsers send ``Sec-Fetch-Site`` (which a page cannot fake) and ``Origin``. ``Sec-Fetch-Site``
+    must be ``same-origin``, and ``Origin`` must name the address the request went to; it may be
+    ``null`` when ``Sec-Fetch-Site`` vouches for the page, since some referrer policies blank it.
+    A request with neither header (not from a browser) is accepted.
+    """
+    if fetch_site is not None and fetch_site not in ("same-origin", "none"):
+        return False
+    if origin is None or (origin == "null" and fetch_site == "same-origin"):
+        return True
+    try:
+        parts = urlsplit(origin)
+    except ValueError:
+        return False
+    return parts.scheme in ("http", "https") and bool(host) and parts.netloc.lower() == host.lower()
+
+
+class SharedRun:
+    """Runs ``task`` for whoever asks, one run at a time: a request made during a run gets that run's result.
+
+    So however many pages press Troubleshoot at once, the PVS sees one connection test at a time.
+    """
+
+    def __init__(self, task: Callable[[], dict]):
+        self.task = task
+        self._lock = threading.Lock()
+        self._current: Future | None = None
+
+    def run(self) -> dict:
+        with self._lock:
+            future, owner = self._current, False
+            if future is None:
+                future, owner = Future(), True
+                self._current = future
+        if owner:
+            try:
+                future.set_result(self.task())
+            except Exception as exc:
+                future.set_exception(exc)
+            finally:
+                with self._lock:
+                    self._current = None
+        return future.result()
+
+
 def parse_history_query(query: dict[str, list[str]], today: date) -> tuple[str, date]:
     """The ``range`` (default ``day``) and anchor ``date`` (default and maximum: today) of a History request.
 
@@ -121,7 +181,10 @@ def parse_history_query(query: dict[str, list[str]], today: date) -> tuple[str, 
 
 
 class DashboardServer(ThreadingHTTPServer):
-    """HTTP server holding the database path, time zone, clock and static-file version for handlers."""
+    """HTTP server holding what handlers need: database, time zone, clock, static version, sign-in and check.
+
+    ``sessions`` is None when sign-in is off; ``check`` is None when no connection test is available.
+    """
 
     daemon_threads = True
     request_queue_size = 128
@@ -135,6 +198,8 @@ class DashboardServer(ThreadingHTTPServer):
         clock: Callable[[], float] = time.time,
         household: billing.Household | None = None,
         home_url: str = "",
+        sessions: auth.Sessions | None = None,
+        check: Callable[[], dict] | None = None,
     ):
         super().__init__(address, DashboardHandler)
         self.db_path = db_path
@@ -143,6 +208,9 @@ class DashboardServer(ThreadingHTTPServer):
         self.clock = clock
         self.household = household
         self.home_url = home_url
+        self.sessions = sessions
+        self.throttle = auth.Throttle(clock)
+        self.check = SharedRun(check) if check else None
         self.static_version = static_version()
 
     def handle_error(self, request, client_address):
@@ -177,6 +245,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
         try:
             if not allowed_host(self.headers.get("Host")):
                 self._misdirected(path)
+            elif path == "/login":
+                self._signin_form()
+            elif not (self._signed_in() or self._public(path)):
+                self._signin_required(path)
             elif path == "/" or path == "/index.html":
                 self._static("index.html")
             elif path.startswith("/static/"):
@@ -193,6 +265,123 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     do_HEAD = do_GET
 
+    def do_POST(self):
+        path = unquote(urlsplit(self.path).path)
+        try:
+            if path not in POST_PATHS:
+                self.send_error(501, "Unsupported method ('POST')")
+            elif not allowed_host(self.headers.get("Host")):
+                self._misdirected(path)
+            elif not same_origin(
+                self.headers.get("Origin"), self.headers.get("Host"), self.headers.get("Sec-Fetch-Site")
+            ):
+                origin = self.headers.get("Origin")
+                log.debug("refused a POST to %s from another website (Origin %.80r)", path, origin)
+                self._json(403, {"error": "refused: the request came from another website"})
+            elif path == "/login":
+                self._signin()
+            elif path == "/logout":
+                self._redirect("/login" if self.server.sessions else "/", auth.CLEAR_COOKIE)
+            elif not self._signed_in():
+                self._signin_required(path)
+            elif self._read_form() is not None:
+                self._check()
+        except (ConnectionError, TimeoutError):
+            log.debug("client left during %s", self.path)
+        except Exception:
+            log.exception("error handling %s", self.path)
+            self._json(500, {"error": "internal error"})
+
+    def _signed_in(self) -> bool:
+        """Whether sign-in is off or the request carries a valid session cookie."""
+        sessions = self.server.sessions
+        if sessions is None:
+            return True
+        get_all = getattr(self.headers, "get_all", None)  # an HTTP/0.9 request has no header object
+        return sessions.signed_in("; ".join(get_all("Cookie") or []) if get_all else None)
+
+    @staticmethod
+    def _public(path: str) -> bool:
+        """The files the sign-in page needs (and the app icons), which carry no household data."""
+        return path.startswith("/static/") and path[len("/static/") :] in PUBLIC_STATIC
+
+    def _signin_required(self, path: str):
+        if path.startswith("/api/"):
+            self._json(401, {"error": "sign in required"})
+        else:
+            self._redirect("/login")
+
+    def _signin_form(self, status: int = 200, error: str = "", username: str = "", remember: bool = False):
+        """The sign-in page, or the dashboard when sign-in is off or this browser is already signed in."""
+        if self.server.sessions is None or (not error and self._signed_in()):
+            self._redirect("/")
+            return
+        page = auth.signin_page(error, username, remember)
+        self._send(status, "text/html; charset=utf-8", "no-store", page)
+
+    def _signin(self):
+        """Check a sign-in attempt; if it is right, set the session cookie and open the dashboard."""
+        sessions = self.server.sessions
+        form = self._read_form()
+        if form is None:
+            return
+        if sessions is None:
+            self._redirect("/")
+            return
+        username = (form.get("username") or [""])[0]
+        password = (form.get("password") or [""])[0]
+        remember = (form.get("remember") or [""])[0] == "1"
+        address = self.client_address[0]
+        throttle = self.server.throttle
+        wait = throttle.wait_seconds(address)
+        if wait:
+            self._signin_form(429, auth.wait_message(wait), username, remember)
+        elif sessions.credentials_match(username, password):
+            throttle.succeeded(address)
+            log.info("dashboard sign-in from %s", address)
+            self._redirect("/", sessions.cookie(remember))
+        else:
+            throttle.failed(address)
+            log.warning("wrong dashboard username or password from %s", address)
+            wait = throttle.wait_seconds(address)
+            error = "Wrong username or password."
+            if wait:
+                error = f"{error} {auth.wait_message(wait)}"
+            self._signin_form(429 if wait else 200, error, username, remember)
+
+    def _read_form(self) -> dict[str, list[str]] | None:
+        """The request's form fields; None after answering a body that is missing a length or too long."""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if not 0 <= length <= MAX_FORM_BYTES:
+            self._json(413, {"error": "request body too large"})
+            return None
+        body = self.rfile.read(length).decode("utf-8", errors="replace")
+        try:
+            return parse_qs(body, keep_blank_values=True, max_num_fields=20)
+        except ValueError:
+            self._json(400, {"error": "too many form fields"})
+            return None
+
+    def _check(self):
+        """Run the one connection test the server was given (no input from the request reaches it)."""
+        if self.server.check is None:
+            self._json(404, {"error": "not found"})
+            return
+        log.info("connection test requested from the dashboard by %s", self.client_address[0])
+        self._json(200, self.server.check.run())
+
+    def _redirect(self, location: str, cookie: str | None = None):
+        self.send_response(303)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
+        self.end_headers()
+
     def _api(self, path: str, query: dict[str, list[str]]):
         with API_LOCK:
             status, payload = self._api_answer(path, query)
@@ -200,6 +389,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def _api_answer(self, path: str, query: dict[str, list[str]]) -> tuple[int, object]:
         """The status and JSON payload for an ``/api/`` request."""
+        if path == "/api/session":
+            return 200, {"sign_in": self.server.sessions is not None, "check": self.server.check is not None}
         now_ts = int(self.server.clock())
         tz = self.server.tz
         conn = self._open_readonly()
@@ -231,6 +422,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         return conn
 
     def _static(self, name: str):
+        """A dashboard file. With sign-in on, the page is marked ``signin-on`` so Sign out shows at once."""
         try:
             target = (STATIC_DIR / name).resolve()
         except (OSError, ValueError):
@@ -240,6 +432,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._json(404, {"error": "not found"})
             return
         body = target.read_bytes()
+        if name == "index.html" and self.server.sessions is not None:
+            body = body.replace(b"<body>", b'<body class="signin-on">', 1)
         content_type = (
             CONTENT_TYPES.get(target.suffix)
             or mimetypes.guess_type(target.name)[0]
@@ -279,10 +473,18 @@ def make_server(
     clock: Callable[[], float] = time.time,
     household: billing.Household | None = None,
     home_url: str = "",
+    login: tuple[str, str] | None = None,
+    check: Callable[[], dict] | None = None,
 ) -> DashboardServer:
     """Create the dashboard server (call ``serve_forever()`` to run it).
 
-    ``home_url`` is the address a request sent to another name is pointed to.
+    ``home_url`` is the address a request sent to another name is pointed to. ``login`` is the
+    ``(username, password)`` that turns sign-in on; its cookie key is kept next to the database.
+    ``check`` is the connection test ``POST /api/check`` runs, taking no arguments.
     """
     store.connect(db_path).close()
-    return DashboardServer((host, port), db_path, tz, site_name, clock, household, home_url)
+    sessions = None
+    if login:
+        secret = auth.load_secret(Path(db_path).resolve().parent / auth.SECRET_FILE)
+        sessions = auth.Sessions(login, secret, clock)
+    return DashboardServer((host, port), db_path, tz, site_name, clock, household, home_url, sessions, check)

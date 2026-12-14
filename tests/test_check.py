@@ -4,19 +4,27 @@ import io
 import ipaddress
 import json
 import os
+import re
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from solar_monitor import check, discover
+from solar_monitor import check, discover, store
+from solar_monitor.config import Settings
 from solar_monitor.dev.mockpvs import MockPVS
 from tests.helpers import clean_environment, closed_port
 
 OTHER_SERIAL = "Z9999"
 PRACTICE_PASSWORD = "T0001"
 HOME_NETWORK = ipaddress.IPv4Network("192.168.1.0/24")
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
+
+def digits_hidden(text: str) -> str:
+    """Output with every run of digits (ports, times, readings) shown as 9, so only the layout is compared."""
+    return re.sub(r"\d+", "9", text)
 
 
 def run_check(*argv: str) -> tuple[int, str]:
@@ -154,6 +162,155 @@ class CheckCommandTests(unittest.TestCase):
         self.assertIn("Firmware build 60000 is older than the local API needs", output, output)
         self.assertIn("(PVS6 build 61840)", output, output)
         self.assertNotIn("PVS5", output, output)
+
+
+class FakeLogger:
+    host = "192.168.1.50"
+    failures = 3
+
+
+class DiagnoseTests(unittest.TestCase):
+    """The dashboard's Troubleshoot window: the same test, returned instead of printed."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db = Path(tmp.name) / "solar.db"
+        self.enterContext(mock.patch.object(check, "CAPTURES_DIR", Path(tmp.name) / "captures"))
+        self.captures = check.CAPTURES_DIR
+
+    def diagnose(self, settings, logger=None, practice=False):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            result = check.diagnose(settings, self.db, logger, practice=practice, clock=lambda: 1_800_000_000)
+        self.assertEqual(out.getvalue(), "", "diagnose must not print")
+        self.assertFalse(self.captures.exists(), "diagnose must not save readings")
+        json.dumps(result, allow_nan=False)
+        return result
+
+    def items(self, result, kind):
+        return [item for step in result["steps"] for item in step["items"] if item["kind"] == kind]
+
+    def test_practice_run_passes_with_every_step_the_command_prints(self):
+        result = self.diagnose(Settings(), practice=True)
+        self.assertEqual((result["failures"], result["warnings"]), (0, 0))
+        self.assertTrue(result["finished"])
+        self.assertTrue(result["practice"])
+        self.assertEqual(result["ran_at"], 1_800_000_000)
+        self.assertEqual(result["tips"], [])
+        titles = [step["title"] for step in result["steps"]]
+        self.assertEqual(
+            titles,
+            [
+                "Finding the PVS",
+                "Reaching it",
+                "Identifying it (no password sent)",
+                "Logging in",
+                "Right now (whole system)",
+                "Meters",
+                "Panels",
+            ],
+        )
+        labels = [item["label"] for item in self.items(result, "reading")]
+        self.assertEqual(labels[:3], ["Solar", "Home usage", "Grid"])
+        self.assertIn("Solar Production", labels)
+        (panels,) = self.items(result, "panels")
+        self.assertEqual([row["number"] for row in panels["rows"]], [1, 2])
+        self.assertAlmostEqual(panels["total_w"], sum(row["watts"] for row in panels["rows"]))
+        self.assertTrue(all(isinstance(row["last_report"], int) for row in panels["rows"]))
+        self.assertNotIn(PRACTICE_PASSWORD, json.dumps(result))
+
+    def test_the_configured_pvs_is_used_and_its_password_never_appears(self):
+        with MockPVS() as pvs:
+            settings = Settings(host=pvs.address, serial=f" {pvs.state.serial.lower()} ")
+            result = self.diagnose(settings)
+            self.assertEqual(pvs.state.login_attempts, 1)
+        self.assertEqual(result["failures"], 0)
+        self.assertFalse(result["practice"])
+        self.assertNotIn(PRACTICE_PASSWORD, json.dumps(result))
+
+    def test_an_unreachable_pvs_stops_the_test_with_what_to_try_and_tips(self):
+        result = self.diagnose(Settings(host=f"127.0.0.1:{closed_port()}", serial=OTHER_SERIAL))
+        self.assertEqual(result["failures"], 1)
+        self.assertFalse(result["finished"])
+        self.assertEqual(len(result["steps"]), 2)
+        (fail,) = self.items(result, "fail")
+        self.assertIn("No answer from", fail["text"])
+        (help_item,) = self.items(result, "help")
+        self.assertIn("GUEST network", help_item["text"])
+        self.assertNotIn("\n", help_item["text"])
+        self.assertEqual(result["tips"], list(check.SERVICE_TIPS))
+
+    def test_night_panel_data_is_a_warning(self):
+        with MockPVS() as pvs:
+            pvs.state.night = True
+            result = self.diagnose(Settings(host=pvs.address, serial=pvs.state.serial))
+        self.assertEqual((result["failures"], result["warnings"]), (0, 1))
+        self.assertIn("normal at night", self.items(result, "warn")[0]["text"])
+
+    def test_the_logger_state_and_its_polls_are_included(self):
+        conn = store.connect(self.db)
+        conn.execute("INSERT INTO polls (ts, host, ok, error) VALUES (100, 'h', 1, NULL)")
+        conn.execute(
+            "INSERT INTO polls (ts, host, ok, error) VALUES (400, 'h', 0, 'PVSUnreachable: timed out')"
+        )
+        conn.commit()
+        conn.close()
+        result = self.diagnose(Settings(), FakeLogger(), practice=True)
+        self.assertEqual(
+            result["logger"],
+            {
+                "running": True,
+                "address": "192.168.1.50",
+                "failures_in_a_row": 3,
+                "polls": {"ts": 400, "ok": False, "error": "PVSUnreachable: timed out", "last_good": 100},
+            },
+        )
+
+    def test_a_setting_refused_before_the_first_step_is_still_shown(self):
+        for settings, text in (
+            (Settings(host="127.0.0.1:1", serial="AB12"), "at least its last 5 characters"),
+            (Settings(host="127.0.0.1:1", serial=OTHER_SERIAL, mac="zz:zz"), "PVS_MAC in .env"),
+        ):
+            with self.subTest(text=text):
+                result = self.diagnose(settings)
+                self.assertEqual(result["failures"], 1)
+                self.assertFalse(result["finished"])
+                (step,) = result["steps"]
+                self.assertEqual(step["title"], check.SETTINGS_STEP)
+                self.assertIn(text, step["items"][0]["text"])
+
+    def test_an_unexpected_error_is_reported_as_a_failure_not_raised(self):
+        with (
+            mock.patch.object(check, "_open_client", side_effect=RuntimeError("surprise")),
+            self.assertLogs("solar_monitor.check", "ERROR"),
+        ):
+            result = self.diagnose(Settings(host="127.0.0.1:1", serial=OTHER_SERIAL), FakeLogger())
+        self.assertEqual(result["failures"], 1)
+        self.assertFalse(result["finished"])
+        self.assertIn("unexpected error: surprise", self.items(result, "fail")[0]["text"])
+        self.assertTrue(result["logger"]["running"])
+
+    def test_without_a_logger_or_database_the_logger_is_reported_as_not_running(self):
+        result = self.diagnose(Settings(), practice=True)
+        self.assertEqual(
+            result["logger"], {"running": False, "address": None, "failures_in_a_row": 0, "polls": None}
+        )
+
+
+class OutputLayoutTests(unittest.TestCase):
+    """The printed report, line for line (digits hidden), so a change to it is a deliberate one."""
+
+    def test_a_practice_run_prints_exactly_this(self):
+        code, output = run_check("--mock")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(digits_hidden(output), (FIXTURES / "check_output_mock.txt").read_text())
+
+    def test_an_unreachable_pvs_prints_exactly_this(self):
+        with mock.patch.object(discover, "local_ipv4", return_value="192.168.1.20"):
+            code, output = run_check("--host", f"127.0.0.1:{closed_port()}", "--serial", OTHER_SERIAL)
+        self.assertEqual(code, 1, output)
+        self.assertEqual(digits_hidden(output), (FIXTURES / "check_output_unreachable.txt").read_text())
 
 
 class TestEnvironmentTests(unittest.TestCase):

@@ -17,7 +17,7 @@ export const state = {
 
 /** The server's X-Dashboard-Version from the first API answer; null until one arrives with it. */
 let dashboardVersion = null;
-/** True once a reload has started, so answers to requests still in flight do not start another. */
+/** True once a reload (or the move to the sign-in page) has started, so answers still in flight do not start another. */
 let reloading = false;
 
 /** Reload the page (once) when the server's dashboard files changed since this page loaded them. */
@@ -31,12 +31,27 @@ function checkVersion(response) {
   }
 }
 
-export async function getJSON(url) {
-  const response = await fetch(url, { cache: "no-store" });
+/** Sign-in is on and this browser's session ended: open the sign-in page (once). */
+function checkSignedIn(response) {
+  if (response.status !== 401) return;
+  if (!reloading) {
+    reloading = true;
+    location.assign("/login");
+  }
+}
+
+async function requestJSON(url, method) {
+  const response = await fetch(url, { method, cache: "no-store" });
   checkVersion(response);
-  if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
+  checkSignedIn(response);
+  if (!response.ok) throw Object.assign(new Error(`${url}: HTTP ${response.status}`), { status: response.status });
   return response.json();
 }
+
+export const getJSON = (url) => requestJSON(url, "GET");
+
+/** Ask the server to do something (the only one is running the connection test). */
+export const postJSON = (url) => requestJSON(url, "POST");
 
 /** Fetch a view's data together with a fresh /api/now; now is null when that second request fails. */
 export async function fetchWithNow(url) {

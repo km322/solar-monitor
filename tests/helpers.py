@@ -15,7 +15,15 @@ from solar_monitor.energy import midnight
 
 LA = ZoneInfo("America/Los_Angeles")
 LEDGER_DAY = date(2026, 11, 10)
-ENVIRONMENT_SETTINGS = ("PVS_SERIAL", "PVS_HOST", "PVS_MAC", "SOLAR_SITE_NAME", "SOLAR_DATA_DIR")
+ENVIRONMENT_SETTINGS = (
+    "PVS_SERIAL",
+    "PVS_HOST",
+    "PVS_MAC",
+    "SOLAR_SITE_NAME",
+    "SOLAR_DATA_DIR",
+    "DASHBOARD_USERNAME",
+    "DASHBOARD_PASSWORD",
+)
 
 
 def iso(ts: int) -> str:
@@ -46,7 +54,7 @@ def closed_port() -> int:
 
 @contextmanager
 def clean_environment():
-    """Hide the real PVS, site and ``BILLING_*`` settings from the environment for the duration."""
+    """Hide the real PVS, site, sign-in and ``BILLING_*`` settings from the environment for the duration."""
     with mock.patch.dict(os.environ):
         for name in [n for n in os.environ if n in ENVIRONMENT_SETTINGS or n.startswith("BILLING_")]:
             del os.environ[name]

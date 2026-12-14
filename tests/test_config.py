@@ -46,6 +46,34 @@ class ConfigTests(ConfigTestCase):
             ("ZT01234Z9999", "192.168.1.50", "00:00:5e:00:53:01", "Smith Home"),
         )
 
+    def test_dashboard_sign_in_is_on_only_with_both_a_username_and_a_password(self):
+        self.write(".env", "DASHBOARD_USERNAME=family\nDASHBOARD_PASSWORD='sun shine # 42'\n")
+        self.assertEqual(
+            load_settings(self.dir / "config.toml").dashboard_login, ("family", "sun shine # 42")
+        )
+
+    def test_dashboard_sign_in_is_off_by_default(self):
+        self.write(".env", "DASHBOARD_USERNAME=\nDASHBOARD_PASSWORD=\n")
+        with self.assertNoLogs("solar_monitor.config", level="WARNING"):
+            self.assertIsNone(load_settings(self.dir / "config.toml").dashboard_login)
+
+    def test_half_set_dashboard_sign_in_stays_off_and_names_the_missing_value(self):
+        for text, missing in (
+            ("DASHBOARD_USERNAME=family\n", "DASHBOARD_PASSWORD"),
+            ("DASHBOARD_PASSWORD=secret\n", "DASHBOARD_USERNAME"),
+        ):
+            with self.subTest(missing=missing):
+                self.write(".env", text)
+                with self.assertLogs("solar_monitor.config", level="WARNING") as logs:
+                    self.assertIsNone(load_settings(self.dir / "config.toml").dashboard_login)
+                self.assertIn(missing, logs.output[0])
+                self.assertNotIn("secret", logs.output[0])
+
+    def test_dashboard_sign_in_from_the_environment_overrides_dotenv(self):
+        self.write(".env", "DASHBOARD_USERNAME=family\nDASHBOARD_PASSWORD=from-file\n")
+        os.environ["DASHBOARD_PASSWORD"] = "from-env"
+        self.assertEqual(load_settings(self.dir / "config.toml").dashboard_login, ("family", "from-env"))
+
     def test_environment_overrides_dotenv(self):
         self.write(".env", "PVS_SERIAL=FROMFILE\n")
         os.environ["PVS_SERIAL"] = "FROMENV"

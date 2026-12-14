@@ -1,6 +1,7 @@
 """Dashboard server routes, served from a small simulated database at a fixed time."""
 
 import ast
+import http.client
 import io
 import json
 import re
@@ -16,17 +17,19 @@ import urllib.request
 from datetime import date
 from pathlib import Path
 from unittest import mock
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlencode, urljoin, urlsplit
 
-from solar_monitor import billing, web
+from solar_monitor import auth, billing, web
 from solar_monitor.dev import simulate
-from tests.helpers import LA, local_ts
+from tests.helpers import LA, Clock, local_ts
 
 NOW = local_ts(2026, 11, 20, 12, 7)
 HISTORY_RANGES = ("day", "week", "month", "year", "lifetime")
 PACKAGE = "solar_monitor"
 PACKAGE_DIR = Path(web.__file__).resolve().parent
 NETWORK_MODULES = {"http.client", "ssl", "socket"}
+PVS_REACHING_MODULES = {"check", "discover", "logger", "pvs", "run", "service", "dev"}
+LOGIN = ("family", "sun shine 42")
 PVS_CLIENT_NAMES = {"PVSClient", "HTTPSConnection", "check_allowed_request"}
 PVS_ALLOWED_IMPORTS = {"to_float", "meter_role", "parse_msmt", "livedata_time"}
 JS_IMPORT = re.compile(r"""\b(?:from|import)\s*\(?\s*["'](\.\.?/[^"']+)["']""")
@@ -279,7 +282,7 @@ class WebTests(unittest.TestCase):
         responses.append((caught.exception.code, caught.exception.headers, b""))
         for path, (_, headers, _) in zip((*paths, "POST /"), responses, strict=True):
             self.assertEqual(headers["X-Content-Type-Options"], "nosniff", path)
-            self.assertEqual(headers["Referrer-Policy"], "no-referrer", path)
+            self.assertEqual(headers["Referrer-Policy"], "same-origin", path)
             self.assertEqual(headers["X-Frame-Options"], "DENY", path)
             policy = headers["Content-Security-Policy"]
             self.assertIn("default-src 'self'", policy, path)
@@ -658,9 +661,15 @@ class IsolationTests(unittest.TestCase):
 
     def test_the_closure_covers_every_dashboard_module(self):
         modules = self.dashboard_modules()
-        for name in ("web", "api", "billing", "energy", "store"):
+        for name in ("web", "auth", "api", "billing", "energy", "store"):
             self.assertIn(f"{PACKAGE}.{name}", modules)
         self.assertNotIn(f"{PACKAGE}.pvs", modules)
+
+    def test_the_dashboard_cannot_load_the_connection_test_or_anything_that_finds_the_pvs(self):
+        """It only gets the one function ``run.py`` hands it, so the check is all it can run."""
+        for name in self.dashboard_modules():
+            top = name.split(".")[1] if "." in name else name
+            self.assertNotIn(top, PVS_REACHING_MODULES, name)
 
     def test_dashboard_code_cannot_reach_the_pvs(self):
         for name, tree in self.dashboard_modules().items():
@@ -681,6 +690,386 @@ class IsolationTests(unittest.TestCase):
                 else:
                     used = set()
                 self.assertFalse(used & PVS_CLIENT_NAMES, f"{name} uses {used & PVS_CLIENT_NAMES}")
+
+
+def request(base: str, method: str, path: str, body: bytes | None = None, headers: dict | None = None):
+    """Send one request without following redirects; returns ``(status, headers, body)``."""
+    parts = urlsplit(base)
+    conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=10)
+    try:
+        conn.request(method, path, body=body, headers=headers or {})
+        response = conn.getresponse()
+        return response.status, response.headers, response.read()
+    finally:
+        conn.close()
+
+
+def signin_form(username: str = "family", password: str = "sun shine 42", remember: bool = False) -> bytes:
+    fields = {"username": username, "password": password}
+    if remember:
+        fields["remember"] = "1"
+    return urlencode(fields).encode()
+
+
+class SignInTests(unittest.TestCase):
+    """With a username and password set, nothing but the sign-in page shows until the right ones are given."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.db = self.dir / "solar.db"
+        simulate.generate(self.db, days=2, tz_name="America/Los_Angeles", end_ts=NOW)
+        self.clock = Clock(NOW + 60)
+        self.base = self.serve()
+
+    def serve(self, login=LOGIN, **kwargs) -> str:
+        return start_server(self.db, self.addCleanup, clock=self.clock, login=login, **kwargs)
+
+    def origin(self, base=None) -> dict[str, str]:
+        return {"Origin": base or self.base}
+
+    def post(self, path, body=b"", headers=None, base=None):
+        sent = {"Content-Type": "application/x-www-form-urlencoded", **self.origin(base), **(headers or {})}
+        return request(base or self.base, "POST", path, body, sent)
+
+    def sign_in(self, base=None, **form) -> str:
+        """Sign in and return the ``Cookie`` header the browser would send next."""
+        status, headers, _ = self.post("/login", signin_form(**form), base=base)
+        self.assertEqual(status, 303)
+        return headers["Set-Cookie"].split(";", 1)[0]
+
+    def get(self, path, cookie=None, method="GET", base=None):
+        return request(base or self.base, method, path, headers={"Cookie": cookie} if cookie else {})
+
+    def test_signed_out_pages_go_to_the_sign_in_page_and_the_api_refuses(self):
+        for method in ("GET", "HEAD"):
+            for path in ("/", "/index.html", "/static/app.js", "/static/js/state.js", "/nothing"):
+                status, headers, body = self.get(path, method=method)
+                self.assertEqual((status, headers["Location"]), (303, "/login"), (method, path))
+                self.assertEqual(body, b"", path)
+            for path in ("/api/now", "/api/history", "/api/panels", "/api/panels/x", "/api/session"):
+                status, headers, body = self.get(path, method=method)
+                self.assertEqual(status, 401, (method, path))
+                self.assertEqual(headers["Cache-Control"], "no-store", path)
+                if method == "GET":
+                    self.assertEqual(json.loads(body), {"error": "sign in required"}, path)
+
+    def test_the_sign_in_page_names_no_household_details_and_its_files_are_public(self):
+        status, headers, body = self.get("/login")
+        self.assertEqual(status, 200)
+        self.assertIn("text/html", headers["Content-Type"])
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        self.assertIn("form-action 'self'", headers["Content-Security-Policy"])
+        page = body.decode()
+        self.assertIn('action="/login"', page)
+        self.assertNotIn("Test Home", page)
+        assets = re.findall(r"""(?:src|href)=["'](/static/[^"']+)["']""", page)
+        self.assertEqual({path.rpartition("/")[2] for path in assets}, set(web.PUBLIC_STATIC))
+        for path in assets:
+            self.assertEqual(self.get(path)[0], 200, path)
+
+    def test_the_right_username_and_password_open_everything(self):
+        status, headers, _ = self.post("/login", signin_form())
+        self.assertEqual((status, headers["Location"]), (303, "/"))
+        cookie = headers["Set-Cookie"]
+        self.assertIn("HttpOnly", cookie)
+        self.assertIn("SameSite=Lax", cookie)
+        self.assertNotIn("Max-Age", cookie)
+        session = cookie.split(";", 1)[0]
+        for path in ("/", "/static/app.js", "/api/now", "/api/history?range=week", "/api/panels"):
+            self.assertEqual(self.get(path, session)[0], 200, path)
+        self.assertEqual(json.loads(self.get("/api/session", session)[2]), {"sign_in": True, "check": False})
+
+    def test_a_signed_in_browser_opening_the_sign_in_page_goes_to_the_dashboard(self):
+        status, headers, _ = self.get("/login", self.sign_in())
+        self.assertEqual((status, headers["Location"]), (303, "/"))
+
+    def test_without_stay_signed_in_the_session_ends_after_12_hours(self):
+        session = self.sign_in()
+        self.clock.now += 12 * 3600 - 1
+        self.assertEqual(self.get("/api/now", session)[0], 200)
+        self.clock.now += 1
+        self.assertEqual(self.get("/api/now", session)[0], 401)
+        self.assertEqual(self.get("/", session)[1]["Location"], "/login")
+
+    def test_stay_signed_in_keeps_the_browser_signed_in_for_a_week(self):
+        status, headers, _ = self.post("/login", signin_form(remember=True))
+        self.assertIn("Max-Age=604800", headers["Set-Cookie"])
+        session = headers["Set-Cookie"].split(";", 1)[0]
+        self.clock.now += 7 * 86400 - 1
+        self.assertEqual(self.get("/api/now", session)[0], 200)
+        self.clock.now += 1
+        self.assertEqual(self.get("/api/now", session)[0], 401)
+
+    def test_a_wrong_username_or_password_shows_the_form_again_without_a_session(self):
+        for username, password in (("family", "wrong"), ("someone", "sun shine 42"), ("", "")):
+            with self.subTest(username=username, password=password):
+                status, headers, body = self.post("/login", signin_form(username, password, remember=True))
+                self.assertEqual(status, 200)
+                self.assertNotIn("Set-Cookie", headers)
+                page = body.decode()
+                self.assertIn("Wrong username or password.", page)
+                self.assertIn(f'value="{username}"', page)
+                self.assertIn('value="1" checked', page)
+                self.assertNotIn(password or "sun shine 42", page)
+
+    def test_the_username_ignores_case_and_spaces_but_the_password_does_not(self):
+        self.assertEqual(self.post("/login", signin_form(" FAMILY "))[0], 303)
+        self.assertEqual(self.post("/login", signin_form(password="Sun shine 42"))[0], 200)
+
+    def test_five_wrong_tries_lock_that_address_out_for_15_minutes(self):
+        for _ in range(4):
+            self.assertEqual(self.post("/login", signin_form(password="nope"))[0], 200)
+        status, _, body = self.post("/login", signin_form(password="nope"))
+        self.assertEqual(status, 429)
+        self.assertIn("Try again in 15 minutes.", body.decode())
+        status, headers, _ = self.post("/login", signin_form())
+        self.assertEqual(status, 429)
+        self.assertNotIn("Set-Cookie", headers)
+        self.clock.now += 15 * 60
+        self.assertEqual(self.post("/login", signin_form())[0], 303)
+
+    def test_a_changed_or_made_up_cookie_is_refused(self):
+        session = self.sign_in()
+        name, _, value = session.partition("=")
+        expires, signature = value.split(".")
+        for cookie in (
+            f"{name}={int(expires) + 86400}.{signature}",
+            f"{name}={expires}.{signature[::-1]}",
+            f"{name}=1",
+            f"{name}=",
+        ):
+            with self.subTest(cookie=cookie):
+                self.assertEqual(self.get("/api/now", cookie)[0], 401)
+
+    def test_restarting_keeps_everyone_signed_in_but_a_new_password_signs_them_out(self):
+        session = self.sign_in()
+        key = self.dir / auth.SECRET_FILE
+        self.assertEqual(key.stat().st_mode & 0o777, 0o600)
+        restarted = self.serve()
+        self.assertEqual(self.get("/api/now", session, base=restarted)[0], 200)
+        changed = self.serve(login=("family", "a new password"))
+        self.assertEqual(self.get("/api/now", session, base=changed)[0], 401)
+
+    def test_signing_out_clears_the_cookie_and_returns_to_the_sign_in_page(self):
+        session = self.sign_in(remember=True)
+        status, headers, _ = self.post("/logout", headers={"Cookie": session})
+        self.assertEqual((status, headers["Location"]), (303, "/login"))
+        self.assertEqual(headers["Set-Cookie"], auth.CLEAR_COOKIE)
+
+    def test_posts_from_other_websites_are_refused(self):
+        session = self.sign_in()
+        for headers in (
+            {"Origin": "http://evil.example"},
+            {"Origin": "http://127.0.0.1:1"},
+            {"Origin": "null"},
+            {"Origin": self.base, "Sec-Fetch-Site": "cross-site"},
+            {"Origin": self.base, "Sec-Fetch-Site": "same-site"},
+            {"Origin": "not a url"},
+        ):
+            for path in ("/login", "/logout", "/api/check"):
+                with self.subTest(headers=headers, path=path):
+                    status, sent, _ = self.post(path, signin_form(), {**headers, "Cookie": session})
+                    self.assertEqual(status, 403)
+                    self.assertNotIn("Set-Cookie", sent)
+
+    def test_the_dashboards_own_posts_are_accepted_whatever_the_referrer_policy(self):
+        """Browsers send ``Origin: null`` under some referrer policies; ``Sec-Fetch-Site`` then vouches."""
+        for headers in (
+            {"Origin": self.base},
+            {"Origin": self.base, "Sec-Fetch-Site": "same-origin"},
+            {"Origin": "null", "Sec-Fetch-Site": "same-origin"},
+        ):
+            with self.subTest(headers=headers):
+                self.assertEqual(self.post("/login", signin_form(), headers)[0], 303)
+        status, _, _ = request(self.base, "POST", "/login", signin_form(), {})
+        self.assertEqual(status, 303, "a request without Origin is not from a browser")
+
+    def test_only_the_three_post_paths_exist_and_other_write_methods_stay_unsupported(self):
+        session = self.sign_in()
+        for path in ("/", "/api/now", "/api/session", "/login/", "/static/app.js"):
+            with self.subTest(path=path):
+                self.assertEqual(self.post(path, b"x=1", {"Cookie": session})[0], 501)
+        for method in ("PUT", "DELETE", "PATCH"):
+            for path in ("/login", "/logout", "/api/check"):
+                with self.subTest(method=method, path=path):
+                    self.assertEqual(request(self.base, method, path, b"x=1", {"Cookie": session})[0], 501)
+
+    def test_a_session_is_never_renewed_by_using_the_dashboard(self):
+        """Stay signed in lasts a fixed week from signing in, however often the dashboard is used."""
+        for remember in (False, True):
+            session = self.sign_in(remember=remember)
+            for path in ("/", "/static/app.js", "/api/now", "/api/session"):
+                with self.subTest(remember=remember, path=path):
+                    status, headers, _ = self.get(path, session)
+                    self.assertEqual(status, 200)
+                    self.assertNotIn("Set-Cookie", headers)
+
+    def test_the_page_is_marked_for_sign_out_only_when_sign_in_is_on(self):
+        self.assertIn(b'<body class="signin-on">', self.get("/", self.sign_in())[2])
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        open_base = start_server(Path(tmp.name) / "solar.db", self.addCleanup, clock=self.clock)
+        self.assertIn(b"<body>\n", self.get("/", base=open_base)[2])
+
+    def test_posts_addressed_to_a_look_alike_name_are_refused(self):
+        """A website that points its own name at this computer cannot sign in or run anything."""
+        calls = []
+        base = self.serve(check=lambda: calls.append(1) or {})
+        port = urlsplit(base).port
+        for path in ("/login", "/logout", "/api/check"):
+            with self.subTest(path=path):
+                headers = {
+                    "Host": f"attacker.example:{port}",
+                    "Origin": f"http://attacker.example:{port}",
+                    "Sec-Fetch-Site": "same-origin",
+                }
+                status, sent, _ = request(base, "POST", path, signin_form(), headers)
+                self.assertEqual(status, 421)
+                self.assertNotIn("Set-Cookie", sent)
+        self.assertEqual(calls, [])
+
+    def test_an_http_0_9_request_is_refused_without_an_error(self):
+        parts = urlsplit(self.base)
+        for path in (b"/api/now", b"/"):
+            with self.subTest(path=path), self.assertNoLogs("solar_monitor.web", "ERROR"):
+                with socket.create_connection((parts.hostname, parts.port), timeout=10) as client:
+                    client.sendall(b"GET " + path + b"\r\n\r\n")
+                    reply = client.makefile("rb").read()
+                self.assertNotIn(b"Test Home", reply)
+                self.assertNotIn(b"internal error", reply)
+
+    def test_refused_cross_site_posts_do_not_fill_the_log(self):
+        with self.assertNoLogs("solar_monitor.web", "INFO"):
+            for _ in range(3):
+                self.post("/logout", headers={"Origin": "http://evil.example/" + "x" * 5000})
+
+    def test_a_sign_in_body_that_is_too_large_is_refused(self):
+        status, _, _ = self.post("/login", b"username=" + b"a" * (web.MAX_FORM_BYTES + 1))
+        self.assertEqual(status, 413)
+
+    def test_sign_in_attempts_are_logged_without_the_password(self):
+        with self.assertLogs("solar_monitor.web", "INFO") as logs:
+            self.post("/login", signin_form(password="wrong guess"))
+            self.sign_in()
+        text = "\n".join(logs.output)
+        self.assertIn("wrong dashboard username or password from 127.0.0.1", text)
+        self.assertIn("dashboard sign-in from 127.0.0.1", text)
+        self.assertNotIn("wrong guess", text)
+        self.assertNotIn("sun shine 42", text)
+
+
+class SignInOffTests(unittest.TestCase):
+    def test_without_a_username_and_password_the_dashboard_is_open_and_sign_in_is_skipped(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = start_server(Path(tmp.name) / "solar.db", self.addCleanup, clock=lambda: NOW + 60)
+        self.assertEqual(get(base, "/api/now")[0], 200)
+        status, headers, _ = request(base, "GET", "/login")
+        self.assertEqual((status, headers["Location"]), (303, "/"))
+        status, headers, _ = request(base, "POST", "/login", signin_form(), {"Origin": base})
+        self.assertEqual((status, headers["Location"]), (303, "/"))
+        self.assertNotIn("Set-Cookie", headers)
+        status, headers, _ = request(base, "POST", "/logout", b"", {"Origin": base})
+        self.assertEqual((status, headers["Location"]), (303, "/"))
+        self.assertEqual(json.loads(get(base, "/api/session")[2]), {"sign_in": False, "check": False})
+        self.assertFalse((Path(tmp.name) / auth.SECRET_FILE).exists())
+
+
+class CheckTests(unittest.TestCase):
+    """``POST /api/check`` runs the one function the server was given, and nothing else."""
+
+    RESULT = {"failures": 0, "steps": [{"title": "Finding the PVS", "items": []}]}
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db = Path(tmp.name) / "solar.db"
+        simulate.generate(self.db, days=1, tz_name="America/Los_Angeles", end_ts=NOW)
+        self.calls = []
+
+    def serve(self, check=None, **kwargs) -> str:
+        return start_server(self.db, self.addCleanup, clock=lambda: NOW + 60, check=check, **kwargs)
+
+    def check(self, *args, **kwargs):
+        self.calls.append((args, kwargs))
+        return self.RESULT
+
+    def post(self, base, path="/api/check", body=b"", headers=None):
+        return request(base, "POST", path, body, {"Origin": base, **(headers or {})})
+
+    def test_each_press_runs_the_check_and_returns_its_result(self):
+        base = self.serve(self.check)
+        for expected_calls in (1, 2):
+            status, headers, body = self.post(base)
+            self.assertEqual(status, 200)
+            self.assertEqual(headers["Cache-Control"], "no-store")
+            self.assertEqual(json.loads(body), self.RESULT)
+            self.assertEqual(len(self.calls), expected_calls)
+        self.assertEqual(json.loads(get(base, "/api/session")[2]), {"sign_in": False, "check": True})
+
+    def test_nothing_in_the_request_reaches_the_check(self):
+        base = self.serve(self.check)
+        self.post(base, "/api/check?host=10.0.0.1&serial=X", b"host=10.0.0.1&cmd=reboot")
+        self.assertEqual(self.calls, [((), {})])
+
+    def test_the_check_only_runs_on_post(self):
+        base = self.serve(self.check)
+        for method in ("GET", "HEAD"):
+            self.assertEqual(request(base, method, "/api/check")[0], 404, method)
+        self.assertEqual(self.calls, [])
+
+    def test_without_a_check_the_route_is_not_found(self):
+        base = self.serve()
+        self.assertEqual(self.post(base)[0], 404)
+        self.assertEqual(json.loads(get(base, "/api/session")[2])["check"], False)
+
+    def test_with_sign_in_on_only_a_signed_in_browser_can_run_it(self):
+        base = self.serve(self.check, login=LOGIN)
+        self.assertEqual(self.post(base)[0], 401)
+        self.assertEqual(self.calls, [])
+        status, headers, _ = self.post(base, "/login", signin_form())
+        session = headers["Set-Cookie"].split(";", 1)[0]
+        self.assertEqual(self.post(base, headers={"Cookie": session})[0], 200)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_presses_during_a_run_share_it_and_other_answers_are_not_held_up(self):
+        started, release = threading.Event(), threading.Event()
+
+        def slow_check():
+            self.calls.append(None)
+            started.set()
+            release.wait(10)
+            return self.RESULT
+
+        base = self.serve(slow_check)
+        replies = []
+        threads = [threading.Thread(target=lambda: replies.append(self.post(base))) for _ in range(3)]
+        threads[0].start()
+        self.assertTrue(started.wait(10))
+        for thread in threads[1:]:
+            thread.start()
+        self.assertEqual(get(base, "/api/now")[0], 200)
+        self.assertEqual(get(base, "/static/app.js")[0], 200)
+        time.sleep(0.2)
+        release.set()
+        for thread in threads:
+            thread.join(10)
+        self.assertEqual([status for status, _, _ in replies], [200, 200, 200])
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.post(base)[0], 200)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_a_check_that_crashes_is_a_json_500(self):
+        def broken():
+            raise RuntimeError("boom")
+
+        base = self.serve(broken)
+        with self.assertLogs("solar_monitor.web", "ERROR"):
+            status, _, body = self.post(base)
+        self.assertEqual(status, 500)
+        self.assertEqual(json.loads(body), {"error": "internal error"})
 
 
 if __name__ == "__main__":

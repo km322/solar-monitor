@@ -5,6 +5,9 @@ Usage::
     python3 -m solar_monitor.check                 # uses .env, scans if no PVS_HOST
     python3 -m solar_monitor.check --host 192.168.1.50
     python3 -m solar_monitor.check --mock          # practice run against a fake PVS
+
+The dashboard's Troubleshoot window runs the same test through ``diagnose``, which prints
+nothing and returns the results, plus what the logger last recorded, for the page to show.
 """
 
 from __future__ import annotations
@@ -12,13 +15,17 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import logging
+import sqlite3
+import time
+from collections.abc import Callable
 from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import discover
+from . import discover, store
 from .api.common import PRODUCING_KW
-from .config import DEFAULT_CONFIG, PROJECT_ROOT, load_settings
+from .config import DEFAULT_CONFIG, PROJECT_ROOT, Settings, load_settings
 from .pvs import (
     MIN_BUILD,
     PASSWORD_LENGTH,
@@ -38,6 +45,15 @@ from .pvs import (
 )
 
 CAPTURES_DIR = PROJECT_ROOT / "captures"
+SETTINGS_STEP = "Checking the settings"
+SERVICE_TIPS = (
+    "If the test passes in Terminal (python3 -m solar_monitor.check) but fails here, the service "
+    "is blocked from the home network: turn on Python under System Settings > Privacy & Security "
+    "> Local Network, then restart the Mac.",
+    "If the PVS has been unreachable for a day or more, switch its breaker off for 30 seconds and "
+    "back on, then wait 15 minutes and run this again.",
+    "logs/solar.log in the project folder on the Mac has the details of every failed reading.",
+)
 BALANCE_TOLERANCE_KW = 0.05
 STALE_SECONDS = 15 * 60
 PRACTICE_NIGHT_SECONDS = 4 * 3600
@@ -52,6 +68,7 @@ GUEST_NETWORK_HELP = """\
     "legacy devices" option if it cannot find the network). Then run this test
     again."""
 
+log = logging.getLogger("solar_monitor.check")
 FIRMWARE_NEEDED = " / ".join(f"{model} build {build}" for model, build in MIN_BUILD.items())
 IDENTITY_HTTP_HELP = {
     403: (
@@ -66,34 +83,76 @@ IDENTITY_HTTP_HELP = {
 
 
 class Report:
-    """Collects step results and prints them in a readable form."""
+    """Collects step results, printing them in a readable form as they come when ``echo`` is on.
 
-    def __init__(self):
+    ``steps`` keeps them for the dashboard: each step is ``{"title", "items"}``, and an item is
+    ``{"kind": "ok" | "warn" | "fail" | "note" | "help", "text"}``, a reading
+    ``{"kind": "reading", "label", "value"}`` or the panel list ``{"kind": "panels", "rows", "total_w"}``.
+    """
+
+    def __init__(self, echo: bool = True):
+        self.echo = echo
         self.failures = 0
         self.warnings = 0
-        self.steps = 0
+        self.steps: list[dict] = []
+        self._numbered = 0
+
+    def _print(self, text: str) -> None:
+        if self.echo:
+            print(text)
+
+    def _add(self, item: dict) -> None:
+        """Record an item under the current step; one that comes before any step (a setting the test
+        refuses before it starts) goes under a step of its own that the command line does not print."""
+        if not self.steps:
+            self.steps.append({"title": SETTINGS_STEP, "items": []})
+        self.steps[-1]["items"].append(item)
 
     def step(self, title: str) -> None:
         """Start the next numbered step."""
-        self.steps += 1
-        print(f"\n[{self.steps}] {title}")
+        self._numbered += 1
+        self.steps.append({"title": title, "items": []})
+        self._print(f"\n[{self._numbered}] {title}")
 
     def ok(self, text: str) -> None:
-        print(f"    OK    {text}")
+        self._add({"kind": "ok", "text": text})
+        self._print(f"    OK    {text}")
 
     def warn(self, text: str) -> None:
         self.warnings += 1
-        print(f"    WARN  {text}")
+        self._add({"kind": "warn", "text": text})
+        self._print(f"    WARN  {text}")
 
     def fail(self, text: str) -> None:
         self.failures += 1
-        print(f"    FAIL  {text}")
+        self._add({"kind": "fail", "text": text})
+        self._print(f"    FAIL  {text}")
 
     def info(self, text: str = "") -> None:
-        print(f"          {text}" if text else "")
+        if text:
+            self._add({"kind": "note", "text": text})
+        self._print(f"          {text}" if text else "")
+
+    def reading(self, label: str, value: str, width: int = 13, indent: str = "") -> None:
+        """A labelled value printed in a column. The dashboard shows an all-caps label as ``Solar``."""
+        shown = label.capitalize() if label.isupper() else label
+        self._add({"kind": "reading", "label": shown, "value": value})
+        self._print(f"          {indent}{label:<{width}}{value}")
+
+    def help(self, text: str) -> None:
+        """Advice on fixing the problem just reported, printed as the indented block it is written as."""
+        self._add({"kind": "help", "text": " ".join(text.split())})
+        self._print(text)
+
+    def panels(self, rows: list[dict], total_w: float, lines: list[str]) -> None:
+        """The panel list: ``lines`` is its printed table, ``rows`` the same panels for the dashboard."""
+        self._add({"kind": "panels", "rows": rows, "total_w": total_w})
+        for line in lines:
+            self._print(f"          {line}" if line else "")
 
     def block(self, text: str) -> None:
-        print(text)
+        """A line of the command's own output (heading, practice note, result), printed only."""
+        self._print(text)
 
 
 def fmt_kw(value: float | None) -> str:
@@ -201,7 +260,7 @@ def _locate(host: str, serial: str | None, report: Report) -> str | None:
             report.info("Check PVS_SERIAL in .env against the label on the PVS.")
         else:
             report.fail("No PVS found on this network.")
-            report.block(GUEST_NETWORK_HELP)
+            report.help(GUEST_NETWORK_HELP)
         return None
     report.ok(f"Found a PVS at {matching[0]}")
     if len(matching) > 1:
@@ -221,7 +280,7 @@ def _open_client(host: str, serial: str | None, report: Report) -> PVSClient | N
     if not client.tcp_reachable():
         report.fail(f"No answer from {host}.")
         report.info(f"This computer's address is {discover.local_ipv4() or 'unknown'}.")
-        report.block(GUEST_NETWORK_HELP)
+        report.help(GUEST_NETWORK_HELP)
         return None
     report.ok(f"{host} answers on the secure (HTTPS) port")
     return client
@@ -308,26 +367,27 @@ def show_live(live: dict[str, str], report: Report) -> None:
         return
     pv, net, load = (to_float(live.get(f"/sys/livedata/{k}")) for k in ("pv_p", "net_p", "site_load_p"))
     ess = to_float(live.get("/sys/livedata/ess_p"))
-    report.info(f"SOLAR        {fmt_kw(pv)}")
-    report.info(f"HOME USAGE   {fmt_kw(load)}")
-    report.info(f"GRID         {grid_phrase(net)}")
+    report.reading("SOLAR", fmt_kw(pv))
+    report.reading("HOME USAGE", fmt_kw(load))
+    report.reading("GRID", grid_phrase(net))
     if ess is not None:
-        report.info(f"BATTERY      {fmt_kw(ess)}")
+        report.reading("BATTERY", fmt_kw(ess))
     stamp = livedata_time(live.get("/sys/livedata/time"))
     if stamp:
         age = datetime.now(UTC).timestamp() - stamp
         when = datetime.fromtimestamp(stamp, UTC).astimezone().strftime("%Y-%m-%d %H:%M:%S")
-        report.info(f"Reading time {when} ({fmt_age(age)})")
+        report.reading("Reading time", f"{when} ({fmt_age(age)})")
         if age > STALE_SECONDS:
             report.warn(f"The live reading is {fmt_age(age)}; the PVS may not be updating it.")
     report.info()
     report.info("Lifetime totals:")
-    report.info(f"  Solar Production   {fmt_kwh(to_float(live.get('/sys/livedata/pv_en')))}")
-    report.info(f"  Home Consumption   {fmt_kwh(to_float(live.get('/sys/livedata/site_load_en')))}")
+    lifetime = {"width": 19, "indent": "  "}
+    report.reading("Solar Production", fmt_kwh(to_float(live.get("/sys/livedata/pv_en"))), **lifetime)
+    report.reading("Home Consumption", fmt_kwh(to_float(live.get("/sys/livedata/site_load_en"))), **lifetime)
     net_en = to_float(live.get("/sys/livedata/net_en"))
     if net_en is not None:
         label = "Import" if net_en >= 0 else "Export"
-        report.info(f"  Net Grid Usage     {fmt_kwh(abs(net_en))} ({label})")
+        report.reading("Net Grid Usage", f"{fmt_kwh(abs(net_en))} ({label})", **lifetime)
     if None in (pv, net, load):
         report.warn("Some live values are missing, so the energy balance could not be checked.")
         return
@@ -372,25 +432,99 @@ def show_panels(inverters: list[dict[str, str]], live: dict[str, str], report: R
                 f"The panel data is from {fmt_age(age)}, so it is not current. This is normal "
                 "after sunset; run again in daylight."
             )
-    report.info()
-    report.info(f"{'#':>3}  {'Panel serial':<18}{'Power now':>10}{'Lifetime':>14}{'Temp':>7}  Last report")
+    lines = ["", f"{'#':>3}  {'Panel serial':<18}{'Power now':>10}{'Lifetime':>14}{'Temp':>7}  Last report"]
+    rows = []
     total_w = 0.0
     for number, inverter in enumerate(inverters, 1):
         watts = to_float(inverter.get("p3phsumKw"))
         watts = None if watts is None else watts * 1000
         total_w += watts or 0.0
         temp = to_float(inverter.get("tHtsnkDegc"))
-        report.info(
+        lifetime = to_float(inverter.get("ltea3phsumKwh"))
+        lines.append(
             f"{number:>3}  {inverter.get('sn', '?'):<18}"
             f"{'n/a' if watts is None else f'{watts:,.0f} W':>10}"
-            f"{fmt_kwh(to_float(inverter.get('ltea3phsumKwh'))):>14}"
+            f"{fmt_kwh(lifetime):>14}"
             f"{'n/a' if temp is None else f'{temp:.0f} C':>7}"
             f"  {local_time(inverter.get('msmtEps'))}"
         )
-    report.info(f"{'':>3}  {'TOTAL POWER':<18}{total_w:>8,.0f} W")
+        rows.append(
+            {
+                "number": number,
+                "serial": inverter.get("sn", "?"),
+                "watts": watts,
+                "lifetime_kwh": lifetime,
+                "temp_c": temp,
+                "last_report": parse_msmt(inverter.get("msmtEps")),
+                "older": inverter.get("msmtEps", "") != newest,
+            }
+        )
+    lines.append(f"{'':>3}  {'TOTAL POWER':<18}{total_w:>8,.0f} W")
+    report.panels(rows, total_w, lines)
     stale = [i.get("sn", "?") for i in inverters if i.get("msmtEps", "") != newest]
     if stale:
         report.warn(f"{len(stale)} panel(s) have an older reading than the rest: {', '.join(stale)}")
+
+
+def diagnose(
+    settings: Settings,
+    db_path: Path,
+    logger=None,
+    practice: bool = False,
+    clock: Callable[[], float] = time.time,
+) -> dict:
+    """Run the connection test without printing, for the dashboard's Troubleshoot window.
+
+    It uses the PVS address, serial and MAC address from ``settings`` (with ``practice``, the
+    practice PVS instead) and never saves readings. The result has every step (see ``Report``),
+    the counts of failures and warnings, whether every step ran (``finished``), ``tips`` when
+    something failed, and ``logger``: what the running ``logger`` (None when it is not running)
+    and the database ``db_path`` say about polls.
+    """
+    started = time.monotonic()
+    report = Report(echo=False)
+    with ExitStack() as stack:
+        host, serial, mac = settings.host or "", settings.serial or "", settings.mac
+        if practice:
+            from .dev.mockpvs import MockPVS
+
+            mock = stack.enter_context(MockPVS())
+            host, serial, mac = mock.address, mock.state.serial, None
+        try:
+            readings = run_checks(host.strip(), serial.strip().upper() or None, report, mac)
+        except Exception as exc:
+            log.exception("the connection test stopped with an unexpected error")
+            report.fail(f"The test stopped with an unexpected error: {exc}")
+            readings = {}
+    return {
+        "ran_at": int(clock()),
+        "seconds": round(time.monotonic() - started, 1),
+        "practice": practice,
+        "failures": report.failures,
+        "warnings": report.warnings,
+        "finished": "livedata" in readings,
+        "steps": report.steps,
+        "tips": list(SERVICE_TIPS) if report.failures else [],
+        "logger": logger_status(db_path, logger),
+    }
+
+
+def logger_status(db_path: Path, logger=None) -> dict:
+    """Whether the logger runs, the PVS address it uses, and its newest and newest good poll (database)."""
+    status = {"running": logger is not None, "address": None, "failures_in_a_row": 0, "polls": None}
+    if logger is not None:
+        status["address"] = logger.host
+        status["failures_in_a_row"] = logger.failures
+    if db_path.exists():
+        try:
+            conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=10)
+            try:
+                status["polls"] = store.poll_status(conn)
+            finally:
+                conn.close()
+        except sqlite3.Error as exc:
+            status["error"] = f"Could not read the database: {exc}"
+    return status
 
 
 def save_readings(readings: dict) -> Path:

@@ -15,12 +15,15 @@ Variable                           Meaning
 ``PVS_MAC``                        PVS MAC address, to find it fast if its address changes.
 ``SOLAR_SITE_NAME``                Name shown on the dashboard.
 ``SOLAR_DATA_DIR``                 Where the database lives (default ``data/``).
+``DASHBOARD_USERNAME``             Dashboard sign-in username (sign-in is on when both are set).
+``DASHBOARD_PASSWORD``             Dashboard sign-in password.
 ``BILLING_*``                      Plan details from the bill (``BILLING_FIELDS``).
 ``BILLING_SEED_*``                 Year-to-date NEM numbers (``SEED_FIELDS``).
 =================================  ==============================================
 
 Money estimates are on when any ``BILLING_`` variable is set, unless the utility,
-schedule or program does not match the bundled rates.
+schedule or program does not match the bundled rates. The dashboard asks for a
+username and password only when both ``DASHBOARD_`` variables are set.
 
 ``config.toml`` (optional, tracked) holds only settings that say nothing about
 the household: ``[site] timezone``, ``[dashboard] host``/``port`` and
@@ -194,6 +197,7 @@ class Settings:
     poll_seconds: int = 300
     site_name: str = "Our Solar"
     billing: dict | None = None
+    dashboard_login: tuple[str, str] | None = None
 
 
 def parse_env_file(path: Path) -> dict[str, str]:
@@ -261,7 +265,23 @@ def load_settings(path: Path = DEFAULT_CONFIG, env_path: Path | None = None) -> 
         poll_seconds=_poll_seconds(int(pvs.get("poll_seconds") or defaults.poll_seconds)),
         site_name=env.get("SOLAR_SITE_NAME") or defaults.site_name,
         billing=billing_from_env(env),
+        dashboard_login=dashboard_login_from_env(env),
     )
+
+
+def dashboard_login_from_env(env: dict[str, str]) -> tuple[str, str] | None:
+    """The dashboard's ``(username, password)``, or None (no sign-in) unless both are set.
+
+    Only one of them set leaves the dashboard open, with a warning naming the missing one.
+    """
+    username = env.get("DASHBOARD_USERNAME") or ""
+    password = env.get("DASHBOARD_PASSWORD") or ""
+    if username and password:
+        return username, password
+    if username or password:
+        missing = "DASHBOARD_PASSWORD" if username else "DASHBOARD_USERNAME"
+        log.warning("dashboard sign-in is off: %s in .env is empty; set both to turn it on", missing)
+    return None
 
 
 def _poll_seconds(seconds: int) -> int:

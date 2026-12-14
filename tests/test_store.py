@@ -56,6 +56,32 @@ class ConnectTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), b"not a database " * 100)
 
 
+class PollStatusTests(DatabaseTestCase):
+    def test_no_polls_yet(self):
+        self.assertIsNone(store.poll_status(self.conn))
+
+    def test_the_newest_poll_and_the_newest_good_one(self):
+        for ts, ok, error in (
+            (100, 1, None),
+            (200, 1, None),
+            (300, 0, "PVSUnreachable: x"),
+            (250, 0, "older"),
+        ):
+            self.conn.execute(
+                "INSERT INTO polls (ts, host, ok, error) VALUES (?, 'h', ?, ?)", (ts, ok, error)
+            )
+        self.assertEqual(
+            store.poll_status(self.conn),
+            {"ts": 300, "ok": False, "error": "PVSUnreachable: x", "last_good": 200},
+        )
+
+    def test_failures_only(self):
+        self.conn.execute("INSERT INTO polls (ts, host, ok, error) VALUES (100, 'h', 0, 'e')")
+        self.assertEqual(
+            store.poll_status(self.conn), {"ts": 100, "ok": False, "error": "e", "last_good": None}
+        )
+
+
 class RawRetentionTests(DatabaseTestCase):
     def test_old_raw_bodies_pruned_but_parsed_rows_kept(self):
         old = TS - (store.RAW_RETENTION_DAYS + 1) * 86400

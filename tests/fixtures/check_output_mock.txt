@@ -1,0 +1,41 @@
+Solar connection test
+(practice mode: talking to a fake PVS built from real sample data)
+
+[9] Finding the PVS
+    OK    Using address 9.9.9.9:9
+
+[9] Reaching it
+    OK    9.9.9.9:9 answers on the secure (HTTPS) port
+
+[9] Identifying it (no password sent)
+    OK    PVS9, serial ZT9*****, software 9.9.9.9
+    OK    Firmware build 9 supports the local API
+
+[9] Logging in
+    OK    Logged in; PVS has been running for 9.9 hours
+
+[9] Right now (whole system)
+          SOLAR        9.9 kW
+          HOME USAGE   9.9 kW
+          GRID         9.9 kW sending to the grid
+          Reading time 9-9-9 9:9:9 (9 min ago)
+
+          Lifetime totals:
+            Solar Production   9,9.9 kWh
+            Home Consumption   9,9.9 kWh
+            Net Grid Usage     9,9.9 kWh (Export)
+    OK    Numbers add up (solar + grid = home usage)
+
+[9] Meters
+    OK    Production meter PVS9M9p
+    OK    Consumption meter PVS9M9c (home usage and grid can be shown)
+
+[9] Panels
+    OK    9 panels reporting (latest reading 9-9-9 9:9)
+
+            #  Panel serial       Power now      Lifetime   Temp  Last report
+            9  E9        9 W   9,9.9 kWh   9 C  9-9-9 9:9
+            9  E9        9 W   9,9.9 kWh   9 C  9-9-9 9:9
+               TOTAL POWER            9 W
+
+RESULT: connection test passed.

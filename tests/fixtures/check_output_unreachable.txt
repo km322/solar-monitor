@@ -1,0 +1,17 @@
+Solar connection test
+
+[9] Finding the PVS
+    OK    Using address 9.9.9.9:9
+
+[9] Reaching it
+    FAIL  No answer from 9.9.9.9:9.
+          This computer's address is 9.9.9.9.
+    This computer cannot reach the PVS. The most common cause is that the PVS
+    is on the router's GUEST network: most routers keep guest devices walled
+    off from the main network (and from each other). To fix it, move the PVS to
+    the main Wi-Fi in the SunStrong Connect app: Profile > Wi-Fi Settings (stand
+    near the PVS; it only joins 9.9 GHz, so turn on your router's 9.9 GHz or
+    "legacy devices" option if it cannot find the network). Then run this test
+    again.
+
+RESULT: 9 problem(s) found. See FAIL lines above.
