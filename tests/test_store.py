@@ -33,6 +33,24 @@ class SiteValueTests(unittest.TestCase):
         data["livedata"]["/sys/livedata/time"] = str(TS * 1000)
         self.assertEqual(store.site_values(data["livedata"], data["meters"], TS)["source"], "livedata")
 
+    def test_livedata_without_grid_values_uses_the_consumption_meter(self):
+        data = readings(TS, pv_kw=2.0, load_kw=3.0, pv_en=100, load_en=150, net_en=50)
+        for name in ("net_p", "net_en", "site_load_p", "site_load_en"):
+            data["livedata"][f"/sys/livedata/{name}"] = "nan"
+        row = store.site_values(data["livedata"], data["meters"], TS + 30)
+        self.assertEqual(row["source"], "meters")
+        self.assertEqual((row["pv_p"], row["net_p"], row["site_load_p"]), (2.0, 1.0, 3.0))
+        self.assertEqual((row["pv_en"], row["net_en"], row["site_load_en"]), (100.0, 50.0, 150.0))
+
+    def test_livedata_without_grid_values_and_no_consumption_meter_is_still_used(self):
+        data = readings(TS, pv_kw=2.0, load_kw=3.0, pv_en=100, load_en=150, net_en=50)
+        for name in ("net_p", "net_en", "site_load_p", "site_load_en"):
+            del data["livedata"][f"/sys/livedata/{name}"]
+        production_only = [m for m in data["meters"] if m["sn"].endswith("p")]
+        row = store.site_values(data["livedata"], production_only, TS + 30)
+        self.assertEqual(row["source"], "livedata")
+        self.assertIsNone(row["net_p"])
+
     def test_no_production_meter_and_no_livedata(self):
         self.assertIsNone(store.site_values({}, [], TS))
 

@@ -148,6 +148,20 @@ The app never changes anything on the solar equipment. This is enforced in code 
 | A microinverter is replaced | The new one takes over the old panel's number once the old one has been silent for a day. |
 | A SunStrong firmware update | The logger records the change in its event log. Raw responses are kept for 30 days, so the data can be re-processed if field meanings change. |
 
+## Future features
+
+Ideas being considered, in no particular order:
+
+- **Username and password** to sign in to the dashboard.
+- **Connection buttons** on the dashboard, to check the link to the PVS and run the connection test without a terminal.
+- **An iPhone app.**
+- **Open to everyone, reachable from anywhere:** easy setup for any PVS owner, and a safe way to see the dashboard away from home.
+- **Notifications for problems**, such as the PVS going offline, a panel that stops reporting or missing data.
+- **An MCP server**, so AI agents can read the solar data and answer questions about it.
+- **Better hosting and data collection**, so it doesn't depend on one always-on Mac.
+- **Bill import:** upload a PG&E bill and fill in the plan details (rate schedule, NEM version, true-up month, and so on) automatically.
+- And more.
+
 ## Development
 
 ```sh
