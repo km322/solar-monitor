@@ -8,6 +8,7 @@ Reads the SunPower PVS (the solar monitoring box) directly over the home network
 - **History:** Day, Week, Month, Year and Lifetime charts of Solar Production and Home Consumption, with Net Grid Usage in the totals and the table. With money estimates on, a **$** button shows the same periods in dollars.
 - **Panels:** each panel's energy today and power now, with status colors. Tap a panel to see its last 7 days.
 - **Troubleshoot** (at the bottom of every screen): runs the connection test on the Mac and shows what the logger last recorded, with what to try for each problem.
+- **Check against PG&E** (optional, at the bottom of every screen): compares the PVS's grid readings with PG&E's own meter, hour by hour, so a current sensor that reads wrong shows up within a day or two.
 
 ## What you need
 
@@ -16,7 +17,7 @@ Reads the SunPower PVS (the solar monitoring box) directly over the home network
 - **Python 3.11 or newer** (see below).
 - **Optional, for money estimates:** PG&E electricity on NEM 2.0 with the E-TOU-C rate. With any other utility or plan, leave the `BILLING_*` settings empty; everything else still works.
 
-It uses only the Python standard library, so the only thing to install is Python 3.11 or newer. macOS's built-in `python3` is too old (3.9), so install Python from [python.org](https://www.python.org/downloads/macos/) (its path stays the same across updates) and use the versioned command it adds, for example `python3.13`, everywhere this README says `python3`. With a Python that is too old, every command stops with a message like:
+It uses only the Python standard library, so the only thing to install is Python 3.11 or newer (the optional [check against PG&E](#check-against-pge-optional) also needs the `opower` package). macOS's built-in `python3` is too old (3.9), so install Python from [python.org](https://www.python.org/downloads/macos/) (its path stays the same across updates) and use the versioned command it adds, for example `python3.13`, everywhere this README says `python3`. With a Python that is too old, every command stops with a message like:
 
 ```text
 Solar Monitor needs Python 3.11 or newer, but /usr/bin/python3 is Python 3.9.6. Install a newer Python (for example from python.org) and run the command again with it, for example python3.13 instead of python3.
@@ -60,13 +61,16 @@ SOLAR_SITE_NAME=Our Solar
 # Optional: fill in both to ask for a username and password before showing the dashboard.
 DASHBOARD_USERNAME=
 DASHBOARD_PASSWORD=
+# Optional: your pge.com sign-in, for "Check against PG&E" (see below). Leave both empty to turn it off.
+PGE_USERNAME=
+PGE_PASSWORD=
 ```
 
 With `PVS_MAC` set, `PVS_HOST` can stay empty: the service finds the PVS's current address from its MAC address. The connection test (step 3) prints the MAC address to copy into `PVS_MAC`. If you later move the PVS from Wi-Fi to an Ethernet cable, its MAC address changes; the log says so, and you update `PVS_MAC`.
 
 With `DASHBOARD_USERNAME` and `DASHBOARD_PASSWORD` both set, the dashboard shows a sign-in page first, and nothing else (pages or data) until the right username and password are given. The username ignores capital letters; the password does not. Tick **Stay signed in for a week** to stay signed in on that phone or computer for 7 days, even after closing the browser; without it, closing the browser signs you out (and a session lasts at most 12 hours). **Sign out** is at the top right. After 5 wrong tries in a row, that device must wait 15 minutes. Changing either value signs everyone out. Put the password in single quotes if it contains ` #` or starts or ends with a space, for example `DASHBOARD_PASSWORD='our #1 sun'`; otherwise it is cut short at the ` #`. With only one of them set, the dashboard stays open and `logs/solar.log` says which one is missing. The dashboard uses plain HTTP, so the password crosses your home Wi-Fi unencrypted, like everything else the dashboard shows; don't reuse an important password.
 
-`config.toml` holds only settings that say nothing about your household: the time zone, the dashboard port and how often to poll. Everything private (the PVS serial, address and MAC address, the site name and all bill details) lives only in `.env`. Real environment variables override `.env`.
+`config.toml` holds only settings that say nothing about your household: the time zone, the dashboard port and how often to poll. Everything private (the PVS serial, address and MAC address, the site name, all bill details and the pge.com sign-in) lives only in `.env`. Real environment variables override `.env`.
 
 ## 3. Test the connection
 
@@ -136,6 +140,34 @@ The True-up balance appears only after you copy the year-to-date NEM numbers fro
 
 These are estimates from your own meters; PG&E's meter and bill decide what you pay. Rates live in `solar_monitor/tariffs/pge/`. They usually change every January 1. To add new rates, follow section 7.3 of `docs/pge-billing-spec.md`.
 
+## Check against PG&E (optional)
+
+The PVS measures what goes to and from the grid with its own current sensors (CTs). If one is installed backwards or on the wrong wire, for example after an EV charger is added, the PVS can count power coming in as power going out, and everything built on it (Grid, Home use, money) is wrong. PG&E's meter is the one on the bill, so this check downloads PG&E's own hourly meter data and compares it with the PVS, hour by hour.
+
+To turn it on, add your pge.com sign-in to `.env`:
+
+```sh
+PGE_USERNAME=
+PGE_PASSWORD=
+# Only if your pge.com login has more than one electric account: its account number (or its last digits).
+PGE_ACCOUNT=
+```
+
+It needs the `opower` package (the library Home Assistant uses to read PG&E's data). Install it with the same `python3` the service uses, then restart the service:
+
+```sh
+python3 -m pip install opower
+python3 -m solar_monitor.service install
+```
+
+Then press **Check against PG&E** at the bottom of the dashboard and **Pull from PG&E now**. The first time, PG&E asks to confirm it's you: choose email or text, and type in the code PG&E sends. After that, PG&E asks again only about every 6 months. The service also pulls once a day by itself (after 6 AM); it never asks PG&E for a code by itself, so when a new code is needed the window says so and waits for you to press the button. If PG&E rejects the username or password twice in a row, the daily pull stops, so it can't get your pge.com account locked; it starts again once you fix `.env` and restart the service, or when a pull from the button works.
+
+PG&E publishes its hourly data 1-2 days late, so the newest hours are always missing. An hour is flagged when the two differ by more than 0.5 kWh or 10% of the larger one, whichever is more. Hours the PVS has no reading of its own for (before its first reading, while the logger is down, or shared out after an outage and marked estimated) are counted but not compared, and the kWh totals leave them out. **Reversed** means PG&E saw power coming in while the PVS counted it as going out (or the other way round): a current sensor that reads backwards does this. When the two disagree, PG&E's meter is right and the PVS reading is the one that's off; the window says which hours and by how much. When PG&E publishes its own hourly cost, the window shows it next to the app's estimate, for information only.
+
+Your PG&E password is stored only in `.env`. After the code, PG&E hands back a sign-in token that lets the next sign-in skip the code; it is saved in `data/` (for example `data/solar.pge-login.json`), readable only by your user. Both are private: never share or commit them. Delete that file to make PG&E ask for a code again.
+
+To try it without a PG&E account, run the demo (`python3 -m solar_monitor.run --demo --port 8081`): it has a pretend PG&E whose code is always `123456`, with one afternoon of EV charging that the PVS counted backwards.
+
 ## Safety: it can only read from the PVS
 
 The app never changes anything on the solar equipment. This is enforced in code and covered by tests:
@@ -143,8 +175,8 @@ The app never changes anything on the solar equipment. This is enforced in code 
 - Every request to the PVS passes one check first (`check_allowed_request` in `solar_monitor/pvs.py`), and the client only ever sends HTTP `GET`.
 - Only two requests are allowed. `/auth?login` starts a read session (the PVS's own owner login). `/vars?` reads values, and only with the `name=`, `match=` and `fmt=` parameters.
 - Anything else is refused before a connection is even opened. That includes the PVS's `set=` setting writes, the dl_cgi commissioning, grid-profile and firmware endpoints, and any other path.
-- The dashboard's own code never talks to the PVS (a test checks every module it loads). It reads the local database over a read-only connection (it creates the database file once at startup). The one thing it can start is the connection test behind **Troubleshoot**: the service hands the dashboard that single function at startup, nothing in the request can change what it does or where it connects, and it goes through the same read-only request check as everything else.
-- It answers `GET` and `HEAD`. `POST` is accepted only for signing in, signing out and running the connection test, and one a browser sends from another website is refused; any other `POST`, and every `PUT`, `DELETE` and `PATCH`, gets `501 Not Implemented`. Requests addressed to any name other than an IP address, `localhost` or a `.local` name get `421 Misdirected Request` (a short page naming the right address, or JSON under `/api/`), so a web page elsewhere can't read the dashboard through a look-alike domain.
+- The dashboard's own code never talks to the PVS (a test checks every module it loads). With the optional check against PG&E on, it also signs in to pge.com (never to the solar equipment) and saves PG&E's hourly data in the database. It reads the local database over a read-only connection (it creates the database file once at startup). The one thing it can start is the connection test behind **Troubleshoot**: the service hands the dashboard that single function at startup, nothing in the request can change what it does or where it connects, and it goes through the same read-only request check as everything else.
+- It answers `GET` and `HEAD`. `POST` is accepted only for signing in, signing out, running the connection test and the PG&E pull and its sign-in code, and one a browser sends from another website is refused; any other `POST`, and every `PUT`, `DELETE` and `PATCH`, gets `501 Not Implemented`. Requests addressed to any name other than an IP address, `localhost` or a `.local` name get `421 Misdirected Request` (a short page naming the right address, or JSON under `/api/`), so a web page elsewhere can't read the dashboard through a look-alike domain.
 - The logger reads the PVS once every 5 minutes, well within SunStrong's guidance of no more than once every few seconds. `poll_seconds` in `config.toml` can be set from 300 to 600; outage detection assumes that pace, so other values are clamped with a warning.
 
 ## How it handles real-world problems
@@ -187,8 +219,9 @@ python3 -m solar_monitor.run --mock       # logger + dashboard against the pract
 - `solar_monitor/config.py`: settings from `.env` (private) and `config.toml`, and the time zone.
 - `solar_monitor/logger.py` and `store.py`: the 24/7 poll loop and the SQLite database it writes.
 - `solar_monitor/energy.py` and `billing.py`: energy from the lifetime counters, and the PG&E money estimates.
+- `solar_monitor/pge.py` and `pge_sync.py`: the optional check against PG&E (signing in through `opower`, the demo's pretend PG&E, and the on-demand and daily pulls).
 - `solar_monitor/tariffs/pge/`: the PG&E rate tables the money estimates read.
-- `solar_monitor/api/`: the dashboard's answers, one module per screen (`home_view`, `history_view`, `panels_view`), plus the shared chart scales (`scales`) and helpers (`common`).
+- `solar_monitor/api/`: the dashboard's answers, one module per screen (`home_view`, `history_view`, `panels_view`, `pge_view`), plus the shared chart scales (`scales`) and helpers (`common`).
 - `solar_monitor/web.py`: the dashboard's HTTP server (read-only), and `auth.py`: its sign-in (session cookies and the brake on guessing).
 - `solar_monitor/static/`: the dashboard page; `app.js` loads one module per screen from `static/js/`.
 - `solar_monitor/run.py`, `check.py`, `service.py`: the service, the connection test (also run by **Troubleshoot**, through `check.diagnose`) and the launchd installer (with `status`).

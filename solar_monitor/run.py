@@ -3,6 +3,10 @@
 python3 -m solar_monitor.run            # real PVS from .env
 python3 -m solar_monitor.run --demo     # dashboard on simulated data, no PVS needed
 python3 -m solar_monitor.run --mock     # logger + dashboard against the practice PVS
+
+With ``PGE_USERNAME`` and ``PGE_PASSWORD`` set, the dashboard also gets "Check against PG&E" and,
+in real mode, the service pulls PG&E's hourly data once a day (``pge_sync``). The demo has a
+pretend PG&E (``pge.DemoClient``) so the button can be tried without an account.
 """
 
 from __future__ import annotations
@@ -24,10 +28,11 @@ from datetime import date, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from . import auth, billing, check, discover, store, web
+from . import auth, billing, check, discover, pge, store, web
 from .config import DEFAULT_CONFIG, Settings, load_settings, resolve_timezone
 from .energy import add_months
 from .logger import Logger
+from .pge_sync import PgeSync
 
 log = logging.getLogger("solar_monitor")
 
@@ -36,6 +41,8 @@ PORT_RETRY_SECONDS = 60
 WATCHDOG_SECONDS = 60
 WATCHDOG_GRACE_SECONDS = 120
 DEMO_DAYS = 60
+PGE_FIRST_CHECK_SECONDS = 60
+PGE_CHECK_SECONDS = 15 * 60
 
 
 def local_hostname() -> str:
@@ -121,6 +128,32 @@ def _household(settings: Settings, demo: bool) -> billing.Household | None:
     return None
 
 
+def _pge(settings: Settings, args: argparse.Namespace, db_path: Path, tz: ZoneInfo) -> PgeSync | None:
+    """The "Check against PG&E" pulls, or None when ``PGE_USERNAME`` and ``PGE_PASSWORD`` are not both set.
+
+    The demo always gets one, with a pretend PG&E (sign-in code 123456) and no daily pull.
+    The real one pulls once a day by itself; with ``--mock`` only when asked.
+    """
+    if args.demo:
+        log.info("PG&E check is on (demo: a pretend PG&E, sign-in code %s)", pge.DEMO_CODE)
+        return PgeSync(db_path, tz, lambda: pge.DemoClient(db_path, tz))
+    if not settings.pge_login:
+        return None
+    username, password = settings.pge_login
+    account = settings.pge_account
+    problem = pge.opower_problem()
+    log.info("PG&E check is on")
+    if problem:
+        log.warning("PG&E check: %s", problem)
+    return PgeSync(
+        db_path,
+        tz,
+        lambda: pge.OpowerClient(username, password, account),
+        auto=not args.mock,
+        problem=problem,
+    )
+
+
 class _Supervisor:
     """Runs the dashboard on the main thread and the logger on a background thread.
 
@@ -130,11 +163,20 @@ class _Supervisor:
     exit code is 1, so the service manager restarts everything. The watchdog
     measures on ``clock``, a monotonic clock that stands still while the Mac
     sleeps and ignores changes to the wall clock.
+
+    With ``pge`` set to a daily-pulling ``PgeSync``, a ``pge-daily`` thread checks every
+    ``PGE_CHECK_SECONDS`` whether the daily PG&E pull is due and runs it; it stops with the rest.
     """
 
-    def __init__(self, logger: Logger | None, clock: Callable[[], float] = time.monotonic):
+    def __init__(
+        self,
+        logger: Logger | None,
+        clock: Callable[[], float] = time.monotonic,
+        pge: PgeSync | None = None,
+    ):
         self.logger = logger
         self.clock = clock
+        self.pge = pge
         self.stop = threading.Event()
         self.server: web.DashboardServer | None = None
         self.exit_code = 0
@@ -154,6 +196,8 @@ class _Supervisor:
         if self.logger:
             threading.Thread(target=self._run_logger, name="logger", daemon=True).start()
             threading.Thread(target=self._watch_logger, name="watchdog", daemon=True).start()
+        if self.pge is not None and self.pge.auto:
+            threading.Thread(target=self._pull_pge_daily, name="pge-daily", daemon=True).start()
         while not self.stop.is_set():
             try:
                 self.server = open_server()
@@ -196,6 +240,18 @@ class _Supervisor:
                 self.exit_code = 1
                 self.shutdown()
                 return
+
+    def _pull_pge_daily(self) -> None:
+        """Run the daily PG&E pull when it is due; a failure is logged and never stops the service."""
+        wait = PGE_FIRST_CHECK_SECONDS
+        while not self.stop.wait(wait):
+            wait = PGE_CHECK_SECONDS
+            try:
+                if self.pge.due():
+                    log.info("PG&E: starting the daily pull")
+                    self.pge.sync(auto=True)
+            except Exception:
+                log.exception("the daily PG&E pull failed")
 
     def _run_logger(self) -> None:
         try:
@@ -244,6 +300,9 @@ def main(argv: list[str] | None = None) -> int:
         connection_test = functools.partial(check.diagnose, settings, db_path, logger, practice=args.demo)
         if settings.dashboard_login:
             log.info("dashboard sign-in is on")
+        pge_sync = _pge(settings, args, db_path, tz)
+        if pge_sync is not None:
+            stack.callback(pge_sync.close)
 
         def open_server() -> web.DashboardServer:
             return web.make_server(
@@ -256,9 +315,10 @@ def main(argv: list[str] | None = None) -> int:
                 home_url=home_url,
                 login=settings.dashboard_login,
                 check=connection_test,
+                pge=pge_sync,
             )
 
-        return _Supervisor(logger).run(open_server, port)
+        return _Supervisor(logger, pge=pge_sync).run(open_server, port)
 
 
 if __name__ == "__main__":

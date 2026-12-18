@@ -1,5 +1,6 @@
 """The service entry point: time zone, settings errors, and a real start and stop."""
 
+import argparse
 import json
 import os
 import signal
@@ -16,7 +17,7 @@ from pathlib import Path
 from unittest import mock
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from solar_monitor import auth, billing, config, run, store
+from solar_monitor import auth, billing, config, pge, run, store
 from solar_monitor.dev import simulate
 from tests.helpers import Clock, clean_environment, closed_port
 
@@ -345,6 +346,95 @@ class SupervisorTests(unittest.TestCase):
         self.assertTrue(self.server.closed)
 
 
+class FakePge:
+    """Stands in for ``PgeSync`` in the daily thread: the first check fails, then a pull is due."""
+
+    auto = True
+
+    def __init__(self):
+        self.checks = 0
+        self.pulled = threading.Event()
+
+    def due(self):
+        self.checks += 1
+        if self.checks == 1:
+            raise RuntimeError("boom")
+        return True
+
+    def sync(self, auto=False):
+        self.auto_pull = auto
+        self.pulled.set()
+
+
+class PgeWiringTests(unittest.TestCase):
+    """The PG&E check is on only with both PGE_ values set (or in the demo); only the real one pulls daily."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db = Path(tmp.name) / "solar.db"
+        self.tz = ZoneInfo("America/Los_Angeles")
+
+    def build(self, settings, demo=False, mock_pvs=False):
+        sync = run._pge(settings, argparse.Namespace(demo=demo, mock=mock_pvs), self.db, self.tz)
+        if sync is not None:
+            self.addCleanup(sync.close)
+        return sync
+
+    def test_off_without_a_pge_sign_in(self):
+        with self.assertNoLogs("solar_monitor", "INFO"):
+            self.assertIsNone(self.build(config.Settings()))
+            self.assertIsNone(self.build(config.Settings(), mock_pvs=True))
+
+    def test_the_demo_has_a_pretend_pg_e_and_no_daily_pull(self):
+        settings = config.Settings(pge_login=("me@example.com", "pw"))
+        sync = self.build(settings, demo=True)
+        self.assertFalse(sync.auto)
+        self.assertIsInstance(sync.make_client(), pge.DemoClient)
+
+    def test_the_real_service_pulls_daily_and_mock_only_when_asked(self):
+        settings = config.Settings(pge_login=("me@example.com", "secret pw"), pge_account="1234")
+        with (
+            mock.patch.object(pge, "opower_problem", return_value=None),
+            self.assertLogs("solar_monitor", "INFO") as logs,
+        ):
+            sync = self.build(settings)
+            practice = self.build(settings, mock_pvs=True)
+        self.assertTrue(sync.auto)
+        self.assertFalse(practice.auto)
+        self.assertIsNone(sync.problem)
+        client = sync.make_client()
+        self.assertIsInstance(client, pge.OpowerClient)
+        self.assertEqual(client._wanted, "1234")
+        self.assertIn("PG&E check is on", logs.output[0])
+        self.assertNotIn("secret pw", "\n".join(logs.output))
+
+    def test_a_missing_opower_is_logged_and_shown_instead_of_crashing(self):
+        settings = config.Settings(pge_login=("me@example.com", "pw"))
+        with (
+            mock.patch.object(pge, "opower_problem", return_value=pge.INSTALL_HINT),
+            self.assertLogs("solar_monitor", "WARNING") as logs,
+        ):
+            sync = self.build(settings)
+        self.assertEqual(sync.problem, pge.INSTALL_HINT)
+        self.assertIn("python3 -m pip install opower", logs.output[0])
+
+    def test_the_daily_thread_pulls_when_due_and_survives_a_failure(self):
+        self.enterContext(mock.patch.object(run, "PGE_FIRST_CHECK_SECONDS", 0.01))
+        self.enterContext(mock.patch.object(run, "PGE_CHECK_SECONDS", 0.01))
+        fake = FakePge()
+        supervisor = run._Supervisor(None, pge=fake)
+        thread = threading.Thread(target=supervisor._pull_pge_daily)
+        with self.assertLogs("solar_monitor", "ERROR") as logs:
+            thread.start()
+            self.assertTrue(fake.pulled.wait(5))
+            supervisor.stop.set()
+            thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertTrue(fake.auto_pull)
+        self.assertIn("the daily PG&E pull failed", logs.output[0])
+
+
 class ServiceSmokeTests(unittest.TestCase):
     def test_starts_serves_and_exits_cleanly_on_sigterm(self):
         with tempfile.TemporaryDirectory() as tmp, clean_environment():
@@ -386,7 +476,7 @@ class ServiceSmokeTests(unittest.TestCase):
         self.assertEqual(key_mode, 0o600)
         signed_out, session, result = replies
         self.assertEqual(signed_out, 401)
-        self.assertEqual(session, {"sign_in": True, "check": True})
+        self.assertEqual(session, {"sign_in": True, "check": True, "pge": True})
         self.assertTrue(result["practice"])
         self.assertEqual((result["failures"], result["finished"]), (0, True))
         self.assertFalse(result["logger"]["running"])
@@ -398,7 +488,7 @@ class ServiceSmokeTests(unittest.TestCase):
             replies, returncode, stderr = self.start_and_stop(data, "--mock", env, self.sign_in_and_check)
         self.assertEqual(returncode, 0, stderr)
         _, session, result = replies
-        self.assertEqual(session, {"sign_in": True, "check": True})
+        self.assertEqual(session, {"sign_in": True, "check": True, "pge": False})
         self.assertFalse(result["practice"])
         self.assertEqual((result["failures"], result["finished"]), (0, True))
         self.assertTrue(result["logger"]["running"])

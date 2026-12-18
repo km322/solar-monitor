@@ -7,18 +7,26 @@ Routes:
 * ``/api/history?range=day|week|month|year|lifetime&date=YYYY-MM-DD``: History charts.
 * ``/api/panels``: Panels screen.
 * ``/api/panels/<serial>``: one panel's 7-day history and today's power curve.
-* ``/api/session``: whether sign-in is on and whether the Troubleshoot window can run a check.
+* ``/api/session``: whether sign-in is on, whether the Troubleshoot window can run a check and
+  whether the "Check against PG&E" window is on.
 * ``/login`` (``GET`` the form, ``POST`` to sign in) and ``POST /logout``: see ``auth``.
 * ``POST /api/check``: run the connection test. The server is given the one function this
   runs (``run.py`` passes the connection test); the request cannot add to or change it.
+* ``/api/pge``: PG&E's hourly meter data checked against the PVS's (``api.pge_view``).
+* ``POST /api/pge/sync``: pull from PG&E now (or wait for the pull already running).
+* ``POST /api/pge/mfa``: one PG&E sign-in step, the form field ``option`` (where PG&E sends the
+  code) or ``code`` (the code). The three PG&E routes answer ``404`` unless ``PGE_USERNAME`` and
+  ``PGE_PASSWORD`` are set (or in the demo); see ``pge_sync``.
 
 When ``DASHBOARD_USERNAME`` and ``DASHBOARD_PASSWORD`` are set, everything except the sign-in page,
 its stylesheet and the app icons needs a session cookie: pages redirect to ``/login`` and ``/api/``
-answers ``401``. ``POST`` is accepted only on the three paths above; one a browser sends from
-another website is refused (``same_origin``). Every other write method or path gets ``501``.
+answers ``401``. ``POST`` is accepted only on the ``POST`` paths above (``POST_PATHS``); one a
+browser sends from another website is refused (``same_origin``). Every other write method or path
+gets ``501``.
 
 Each request opens its own SQLite connection, so the server can run beside the logger.
-API answers are computed one at a time; static files and the connection test run alongside them.
+API answers are computed one at a time; static files, the connection test and PG&E pulls run
+alongside them.
 Only requests addressed to an IP address, ``localhost`` or a ``.local`` name are answered,
 so a web page that rebinds its own name to this computer cannot read the dashboard.
 Every response carries ``X-Dashboard-Version``, a hash of the static files, so an open page
@@ -45,6 +53,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from zoneinfo import ZoneInfo
 
 from . import api, auth, billing, store
+from .pge_sync import Conflict, PgeSync
 
 log = logging.getLogger("solar_monitor.web")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -61,7 +70,7 @@ SECURITY_HEADERS = {
 }
 API_LOCK = threading.Lock()
 PUBLIC_STATIC = frozenset({"style.css", "icon.svg", "apple-touch-icon.png"})
-POST_PATHS = frozenset({"/login", "/logout", "/api/check"})
+POST_PATHS = frozenset({"/login", "/logout", "/api/check", "/api/pge/sync", "/api/pge/mfa"})
 MAX_FORM_BYTES = 4096
 
 
@@ -183,7 +192,8 @@ def parse_history_query(query: dict[str, list[str]], today: date) -> tuple[str, 
 class DashboardServer(ThreadingHTTPServer):
     """HTTP server holding what handlers need: database, time zone, clock, static version, sign-in and check.
 
-    ``sessions`` is None when sign-in is off; ``check`` is None when no connection test is available.
+    ``sessions`` is None when sign-in is off; ``check`` is None when no connection test is available;
+    ``pge`` is None when the PG&E check is off.
     """
 
     daemon_threads = True
@@ -200,6 +210,7 @@ class DashboardServer(ThreadingHTTPServer):
         home_url: str = "",
         sessions: auth.Sessions | None = None,
         check: Callable[[], dict] | None = None,
+        pge: PgeSync | None = None,
     ):
         super().__init__(address, DashboardHandler)
         self.db_path = db_path
@@ -211,6 +222,7 @@ class DashboardServer(ThreadingHTTPServer):
         self.sessions = sessions
         self.throttle = auth.Throttle(clock)
         self.check = SharedRun(check) if check else None
+        self.pge = pge
         self.static_version = static_version()
 
     def handle_error(self, request, client_address):
@@ -284,8 +296,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._redirect("/login" if self.server.sessions else "/", auth.CLEAR_COOKIE)
             elif not self._signed_in():
                 self._signin_required(path)
-            elif self._read_form() is not None:
-                self._check()
+            else:
+                self._api_post(path)
         except (ConnectionError, TimeoutError):
             log.debug("client left during %s", self.path)
         except Exception:
@@ -365,6 +377,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._json(400, {"error": "too many form fields"})
             return None
 
+    def _api_post(self, path: str):
+        """The dashboard's own actions, once the request passed the address, origin and sign-in checks."""
+        form = self._read_form()
+        if form is None:
+            return
+        if path == "/api/check":
+            self._check()
+        elif self.server.pge is None:
+            self._json(404, {"error": "not found"})
+        elif path == "/api/pge/sync":
+            self._pge_sync()
+        else:
+            self._pge_mfa(form)
+
     def _check(self):
         """Run the one connection test the server was given (no input from the request reaches it)."""
         if self.server.check is None:
@@ -372,6 +398,33 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         log.info("connection test requested from the dashboard by %s", self.client_address[0])
         self._json(200, self.server.check.run())
+
+    def _pge_sync(self):
+        """Pull from PG&E now (sharing a pull already running), then answer with the fresh report."""
+        log.info("PG&E pull requested from the dashboard by %s", self.client_address[0])
+        self.server.pge.sync()
+        self._api("/api/pge", {})
+
+    def _pge_mfa(self, form: dict[str, list[str]]):
+        """One sign-in step: ``option`` (where PG&E sends the code) or ``code``, never both."""
+        options, codes = form.get("option", []), form.get("code", [])
+        if len(options) + len(codes) != 1:
+            self._json(400, {"error": "send either option or code"})
+            return
+        step = "where to send the code" if options else "the code"
+        log.info("PG&E sign-in step (%s) from the dashboard by %s", step, self.client_address[0])
+        try:
+            if options:
+                self.server.pge.choose(options[0])
+            else:
+                self.server.pge.submit_code(codes[0])
+        except ValueError as error:
+            self._json(400, {"error": str(error)})
+            return
+        except Conflict as error:
+            self._json(409, {"error": str(error)})
+            return
+        self._api("/api/pge", {})
 
     def _redirect(self, location: str, cookie: str | None = None):
         self.send_response(303)
@@ -390,7 +443,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def _api_answer(self, path: str, query: dict[str, list[str]]) -> tuple[int, object]:
         """The status and JSON payload for an ``/api/`` request."""
         if path == "/api/session":
-            return 200, {"sign_in": self.server.sessions is not None, "check": self.server.check is not None}
+            return 200, {
+                "sign_in": self.server.sessions is not None,
+                "check": self.server.check is not None,
+                "pge": self.server.pge is not None,
+            }
+        if path == "/api/pge" and self.server.pge is None:
+            return 404, {"error": "not found"}
         now_ts = int(self.server.clock())
         tz = self.server.tz
         conn = self._open_readonly()
@@ -409,6 +468,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if path.startswith("/api/panels/"):
                 detail = api.panel_detail(conn, path[len("/api/panels/") :], tz, now_ts)
                 return (200, detail) if detail else (404, {"error": "unknown panel"})
+            if path == "/api/pge":
+                status = self.server.pge.status()
+                return 200, api.pge_report(conn, tz, now_ts, status, self.server.household)
             return 404, {"error": "not found"}
         finally:
             conn.close()
@@ -475,16 +537,20 @@ def make_server(
     home_url: str = "",
     login: tuple[str, str] | None = None,
     check: Callable[[], dict] | None = None,
+    pge: PgeSync | None = None,
 ) -> DashboardServer:
     """Create the dashboard server (call ``serve_forever()`` to run it).
 
     ``home_url`` is the address a request sent to another name is pointed to. ``login`` is the
     ``(username, password)`` that turns sign-in on; its cookie key is kept next to the database.
-    ``check`` is the connection test ``POST /api/check`` runs, taking no arguments.
+    ``check`` is the connection test ``POST /api/check`` runs, taking no arguments. ``pge`` turns
+    on the "Check against PG&E" routes.
     """
     store.connect(db_path).close()
     sessions = None
     if login:
         secret = auth.load_secret(Path(db_path).resolve().parent / auth.SECRET_FILE)
         sessions = auth.Sessions(login, secret, clock)
-    return DashboardServer((host, port), db_path, tz, site_name, clock, household, home_url, sessions, check)
+    return DashboardServer(
+        (host, port), db_path, tz, site_name, clock, household, home_url, sessions, check, pge
+    )

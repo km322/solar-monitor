@@ -17,13 +17,18 @@ Variable                           Meaning
 ``SOLAR_DATA_DIR``                 Where the database lives (default ``data/``).
 ``DASHBOARD_USERNAME``             Dashboard sign-in username (sign-in is on when both are set).
 ``DASHBOARD_PASSWORD``             Dashboard sign-in password.
+``PGE_USERNAME``                   pge.com sign-in username (the PG&E check is on when both are set).
+``PGE_PASSWORD``                   pge.com sign-in password.
+``PGE_ACCOUNT``                    Electric account number or its last digits (only for several accounts).
 ``BILLING_*``                      Plan details from the bill (``BILLING_FIELDS``).
 ``BILLING_SEED_*``                 Year-to-date NEM numbers (``SEED_FIELDS``).
 =================================  ==============================================
 
 Money estimates are on when any ``BILLING_`` variable is set, unless the utility,
 schedule or program does not match the bundled rates. The dashboard asks for a
-username and password only when both ``DASHBOARD_`` variables are set.
+username and password only when both ``DASHBOARD_`` variables are set. The
+"Check against PG&E" button and the daily PG&E pull exist only when both
+``PGE_USERNAME`` and ``PGE_PASSWORD`` are set.
 
 ``config.toml`` (optional, tracked) holds only settings that say nothing about
 the household: ``[site] timezone``, ``[dashboard] host``/``port`` and
@@ -38,7 +43,7 @@ import os
 import re
 import tomllib
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -198,6 +203,8 @@ class Settings:
     site_name: str = "Our Solar"
     billing: dict | None = None
     dashboard_login: tuple[str, str] | None = None
+    pge_login: tuple[str, str] | None = field(default=None, repr=False)
+    pge_account: str | None = None
 
 
 def parse_env_file(path: Path) -> dict[str, str]:
@@ -266,6 +273,8 @@ def load_settings(path: Path = DEFAULT_CONFIG, env_path: Path | None = None) -> 
         site_name=env.get("SOLAR_SITE_NAME") or defaults.site_name,
         billing=billing_from_env(env),
         dashboard_login=dashboard_login_from_env(env),
+        pge_login=pge_login_from_env(env),
+        pge_account=(env.get("PGE_ACCOUNT") or "").strip() or None,
     )
 
 
@@ -281,6 +290,22 @@ def dashboard_login_from_env(env: dict[str, str]) -> tuple[str, str] | None:
     if username or password:
         missing = "DASHBOARD_PASSWORD" if username else "DASHBOARD_USERNAME"
         log.warning("dashboard sign-in is off: %s in .env is empty; set both to turn it on", missing)
+    return None
+
+
+def pge_login_from_env(env: dict[str, str]) -> tuple[str, str] | None:
+    """The pge.com ``(username, password)``, or None (the PG&E check is off) unless both are set.
+
+    Only one of them set leaves the check off, with a warning naming the missing one. The
+    values are never logged: ``Settings`` leaves them out of its ``repr``.
+    """
+    username = env.get("PGE_USERNAME") or ""
+    password = env.get("PGE_PASSWORD") or ""
+    if username and password:
+        return username, password
+    if username or password:
+        missing = "PGE_PASSWORD" if username else "PGE_USERNAME"
+        log.warning("the PG&E check is off: %s in .env is empty; set both to turn it on", missing)
     return None
 
 

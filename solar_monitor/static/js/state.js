@@ -40,18 +40,30 @@ function checkSignedIn(response) {
   }
 }
 
-async function requestJSON(url, method) {
-  const response = await fetch(url, { method, cache: "no-store" });
+/**
+ * Fetch JSON. An error answer throws an Error carrying its HTTP status and, when the server
+ * explained itself, its JSON body as `data` (for example {"error": "That code didn't work"}).
+ */
+async function requestJSON(url, method, fields = null) {
+  const options = { method, cache: "no-store" };
+  if (fields) options.body = new URLSearchParams(fields);
+  const response = await fetch(url, options);
   checkVersion(response);
   checkSignedIn(response);
-  if (!response.ok) throw Object.assign(new Error(`${url}: HTTP ${response.status}`), { status: response.status });
+  if (!response.ok) {
+    const data = await response.json().catch(() => null);
+    throw Object.assign(new Error(`${url}: HTTP ${response.status}`), { status: response.status, data });
+  }
   return response.json();
 }
 
 export const getJSON = (url) => requestJSON(url, "GET");
 
-/** Ask the server to do something (the only one is running the connection test). */
-export const postJSON = (url) => requestJSON(url, "POST");
+/**
+ * Ask the server to do something: run the connection test, or pull from PG&E.
+ * fields, when given, go as an application/x-www-form-urlencoded form.
+ */
+export const postJSON = (url, fields = null) => requestJSON(url, "POST", fields);
 
 /** Fetch a view's data together with a fresh /api/now; now is null when that second request fails. */
 export async function fetchWithNow(url) {

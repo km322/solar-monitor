@@ -9,6 +9,10 @@ Every poll is stored three ways:
 * ``panel_readings`` / ``meter_readings``: per-device rows, deduplicated by
   ``(serial, measurement time)`` because devices only refresh every 5 minutes.
 
+``utility_hours`` holds PG&E's own hourly meter data (the optional "Check against
+PG&E", see ``pge_sync``), one row per local clock hour. PG&E revises recent hours,
+so a pulled hour replaces the stored one (``upsert_utility_hours``).
+
 All times are unix seconds (UTC).
 """
 
@@ -18,6 +22,7 @@ import json
 import sqlite3
 import time
 import zlib
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from .energy import PRIOR_SAMPLES
@@ -75,7 +80,16 @@ CREATE TABLE IF NOT EXISTS events (
     detail TEXT
 );
 CREATE INDEX IF NOT EXISTS events_ts ON events (ts);
+CREATE TABLE IF NOT EXISTS utility_hours (
+    start INTEGER PRIMARY KEY,
+    end INTEGER NOT NULL,
+    net_kwh REAL,
+    imported_kwh REAL, exported_kwh REAL,
+    cost REAL,
+    fetched INTEGER NOT NULL
+);
 """
+UTILITY_HOUR_FIELDS = ("start", "end", "net_kwh", "imported_kwh", "exported_kwh", "cost")
 
 
 def connect(path: Path) -> sqlite3.Connection:
@@ -271,6 +285,41 @@ def _insert_panels(conn: sqlite3.Connection, inverters: list[dict[str, str]]) ->
         )
         added += cursor.rowcount
     return added
+
+
+def _kept_if_missing(column: str) -> str:
+    """Upsert SQL for ``column``: the pulled value, or the stored one when the pull lacks it.
+
+    opower quietly leaves out the cost (or the import/export split) when one of PG&E's
+    endpoints fails, so a pull can bring an hour back without them; that must not erase what
+    an earlier pull stored. The stored value is kept only while the hour's net is unchanged:
+    once PG&E revises the net, the old values no longer fit it.
+    """
+    return (
+        f"{column} = CASE WHEN excluded.{column} IS NULL AND excluded.net_kwh IS utility_hours.net_kwh"
+        f" THEN utility_hours.{column} ELSE excluded.{column} END"
+    )
+
+
+def upsert_utility_hours(conn: sqlite3.Connection, hours: Iterable[Mapping], fetched: int) -> int:
+    """Store PG&E hours (mappings with ``UTILITY_HOUR_FIELDS``), replacing any stored for the same start.
+
+    ``net_kwh`` is import minus export (negative = sent out); ``imported_kwh``, ``exported_kwh``
+    and ``cost`` are None when PG&E does not publish them. A pull that lacks one of those three
+    for an hour whose net is unchanged keeps the stored value (``_kept_if_missing``). Returns the
+    rows written.
+    """
+    rows = [{**{name: hour.get(name) for name in UTILITY_HOUR_FIELDS}, "fetched": fetched} for hour in hours]
+    kept = ", ".join(_kept_if_missing(column) for column in ("imported_kwh", "exported_kwh", "cost"))
+    conn.executemany(
+        "INSERT INTO utility_hours (start, end, net_kwh, imported_kwh, exported_kwh, cost, fetched)"
+        " VALUES (:start, :end, :net_kwh, :imported_kwh, :exported_kwh, :cost, :fetched)"
+        f" ON CONFLICT (start) DO UPDATE SET end = excluded.end, net_kwh = excluded.net_kwh, {kept},"
+        " fetched = excluded.fetched",
+        rows,
+    )
+    conn.commit()
+    return len(rows)
 
 
 def window_samples(

@@ -145,6 +145,10 @@
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2.5 12h4l2.5-6.5 5 13 2.5-6.5h5"/></svg>
         <span>Troubleshoot</span>
       </button>
+      <button type="button" class="footer-link" id="pge-open" aria-haspopup="dialog" hidden>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM13 6.5l-4 6h3.5l-1 5 4.5-6.5h-3.5Z"/></svg>
+        <span>Check against PG&amp;E</span>
+      </button>
     </p>
     <p>
       Made by Ketan. Tip me on Venmo
@@ -180,6 +184,22 @@
       </button>
     </div>
     <div class="pd-body cd-body" id="cd-body"></div>
+  </dialog>
+
+  <dialog id="pge-dialog" class="check-dialog" aria-labelledby="pg-title">
+    <div class="pd-head">
+      <span class="cd-icon" aria-hidden="true">
+        <svg class="icon" viewBox="0 0 24 24" focusable="false"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM13 6.5l-4 6h3.5l-1 5 4.5-6.5h-3.5Z"/></svg>
+      </span>
+      <div class="pd-heading">
+        <h2 id="pg-title">Check against PG&amp;E</h2>
+        <div class="pd-status cd-status" id="pg-status" aria-live="polite"></div>
+      </div>
+      <button type="button" class="icon-btn" id="pg-close" aria-label="Close">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <div class="pd-body cd-body" id="pg-body"></div>
   </dialog>
 
   <div class="tooltip" id="tooltip" aria-hidden="true" hidden></div>

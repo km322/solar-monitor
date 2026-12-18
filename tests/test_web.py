@@ -21,6 +21,8 @@ from urllib.parse import urlencode, urljoin, urlsplit
 
 from solar_monitor import auth, billing, web
 from solar_monitor.dev import simulate
+from solar_monitor.pge import DemoClient
+from solar_monitor.pge_sync import PgeSync
 from tests.helpers import LA, Clock, local_ts
 
 NOW = local_ts(2026, 11, 20, 12, 7)
@@ -779,7 +781,9 @@ class SignInTests(unittest.TestCase):
         session = cookie.split(";", 1)[0]
         for path in ("/", "/static/app.js", "/api/now", "/api/history?range=week", "/api/panels"):
             self.assertEqual(self.get(path, session)[0], 200, path)
-        self.assertEqual(json.loads(self.get("/api/session", session)[2]), {"sign_in": True, "check": False})
+        self.assertEqual(
+            json.loads(self.get("/api/session", session)[2]), {"sign_in": True, "check": False, "pge": False}
+        )
 
     def test_a_signed_in_browser_opening_the_sign_in_page_goes_to_the_dashboard(self):
         status, headers, _ = self.get("/login", self.sign_in())
@@ -868,7 +872,7 @@ class SignInTests(unittest.TestCase):
             {"Origin": self.base, "Sec-Fetch-Site": "same-site"},
             {"Origin": "not a url"},
         ):
-            for path in ("/login", "/logout", "/api/check"):
+            for path in sorted(web.POST_PATHS):
                 with self.subTest(headers=headers, path=path):
                     status, sent, _ = self.post(path, signin_form(), {**headers, "Cookie": session})
                     self.assertEqual(status, 403)
@@ -886,13 +890,13 @@ class SignInTests(unittest.TestCase):
         status, _, _ = request(self.base, "POST", "/login", signin_form(), {})
         self.assertEqual(status, 303, "a request without Origin is not from a browser")
 
-    def test_only_the_three_post_paths_exist_and_other_write_methods_stay_unsupported(self):
+    def test_only_the_post_paths_exist_and_other_write_methods_stay_unsupported(self):
         session = self.sign_in()
         for path in ("/", "/api/now", "/api/session", "/login/", "/static/app.js"):
             with self.subTest(path=path):
                 self.assertEqual(self.post(path, b"x=1", {"Cookie": session})[0], 501)
         for method in ("PUT", "DELETE", "PATCH"):
-            for path in ("/login", "/logout", "/api/check"):
+            for path in sorted(web.POST_PATHS):
                 with self.subTest(method=method, path=path):
                     self.assertEqual(request(self.base, method, path, b"x=1", {"Cookie": session})[0], 501)
 
@@ -918,7 +922,7 @@ class SignInTests(unittest.TestCase):
         calls = []
         base = self.serve(check=lambda: calls.append(1) or {})
         port = urlsplit(base).port
-        for path in ("/login", "/logout", "/api/check"):
+        for path in sorted(web.POST_PATHS):
             with self.subTest(path=path):
                 headers = {
                     "Host": f"attacker.example:{port}",
@@ -973,7 +977,8 @@ class SignInOffTests(unittest.TestCase):
         self.assertNotIn("Set-Cookie", headers)
         status, headers, _ = request(base, "POST", "/logout", b"", {"Origin": base})
         self.assertEqual((status, headers["Location"]), (303, "/"))
-        self.assertEqual(json.loads(get(base, "/api/session")[2]), {"sign_in": False, "check": False})
+        session = json.loads(get(base, "/api/session")[2])
+        self.assertEqual(session, {"sign_in": False, "check": False, "pge": False})
         self.assertFalse((Path(tmp.name) / auth.SECRET_FILE).exists())
 
 
@@ -1007,7 +1012,8 @@ class CheckTests(unittest.TestCase):
             self.assertEqual(headers["Cache-Control"], "no-store")
             self.assertEqual(json.loads(body), self.RESULT)
             self.assertEqual(len(self.calls), expected_calls)
-        self.assertEqual(json.loads(get(base, "/api/session")[2]), {"sign_in": False, "check": True})
+        session = json.loads(get(base, "/api/session")[2])
+        self.assertEqual(session, {"sign_in": False, "check": True, "pge": False})
 
     def test_nothing_in_the_request_reaches_the_check(self):
         base = self.serve(self.check)
@@ -1070,6 +1076,207 @@ class CheckTests(unittest.TestCase):
             status, _, body = self.post(base)
         self.assertEqual(status, 500)
         self.assertEqual(json.loads(body), {"error": "internal error"})
+
+
+class PgeTests(unittest.TestCase):
+    """The "Check against PG&E" routes, with the demo's pretend PG&E (nothing goes over the network)."""
+
+    STATUS_KEYS = (
+        "state",
+        "options",
+        "problem",
+        "last_sync",
+        "last_attempt",
+        "last_error",
+        "account",
+        "needs_code",
+        "auth_failed",
+    )
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db = Path(tmp.name) / "demo.db"
+        simulate.generate(self.db, days=4, tz_name="America/Los_Angeles", end_ts=NOW)
+        self.clock = Clock(NOW + 60)
+        self.pge = PgeSync(self.db, LA, lambda: DemoClient(self.db, LA, self.clock), clock=self.clock)
+        self.addCleanup(self.pge.close)
+
+    def serve(self, pge="on", **kwargs) -> str:
+        pge = self.pge if pge == "on" else pge
+        return start_server(self.db, self.addCleanup, clock=self.clock, pge=pge, **kwargs)
+
+    def post(self, base, path, fields=(), headers=None):
+        """POST form ``fields`` (pairs) as the dashboard's page does; returns ``(status, JSON)``."""
+        sent = {
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Origin": base,
+            "Sec-Fetch-Site": "same-origin",
+            **(headers or {}),
+        }
+        status, _, body = request(base, "POST", path, urlencode(list(fields)).encode(), sent)
+        return status, json.loads(body) if body else None
+
+    def test_without_a_pge_sign_in_there_is_no_button_and_no_route(self):
+        base = self.serve(pge=None)
+        self.assertEqual(json.loads(get(base, "/api/session")[2])["pge"], False)
+        self.assertEqual(get(base, "/api/pge")[0], 404)
+        for path, fields in (("/api/pge/sync", ()), ("/api/pge/mfa", (("code", "123456"),))):
+            with self.subTest(path=path):
+                self.assertEqual(self.post(base, path, fields), (404, {"error": "not found"}))
+        self.assertFalse(self.pge.login_file.exists())
+
+    def test_sign_in_with_a_code_then_pull_and_compare(self):
+        base = self.serve()
+        self.assertEqual(json.loads(get(base, "/api/session")[2])["pge"], True)
+        status, _, body = get(base, "/api/pge")
+        report = json.loads(body)
+        self.assertEqual(status, 200)
+        self.assertEqual((report["status"]["state"], report["summary"]), ("idle", None))
+        with self.assertLogs("solar_monitor", "INFO") as logs:
+            status, report = self.post(base, "/api/pge/sync")
+            self.assertEqual((status, report["status"]["state"]), (200, "choose"))
+            self.assertEqual([option["id"] for option in report["status"]["options"]], ["Email", "Phone"])
+            status, report = self.post(base, "/api/pge/mfa", [("option", "Email")])
+            self.assertEqual((status, report["status"]["state"]), (200, "code"))
+            status, report = self.post(base, "/api/pge/mfa", [("code", "000000")])
+            self.assertEqual((status, report["status"]["state"]), (200, "code"))
+            self.assertIn("didn't work", report["status"]["last_error"])
+            status, report = self.post(base, "/api/pge/mfa", [("code", "123 456")])
+        self.assertEqual(status, 200)
+        self.assertEqual(report["status"]["state"], "idle")
+        self.assertEqual(report["status"]["last_sync"], NOW + 60)
+        self.assertIsNone(report["status"]["last_error"])
+        self.assertGreater(report["summary"]["hours"], 24)
+        self.assertGreaterEqual(report["flagged_total"], 1)
+        self.assertEqual(json.loads(get(base, "/api/pge")[2]), report)
+        text = "\n".join(logs.output)
+        self.assertIn("PG&E pull requested from the dashboard by 127.0.0.1", text)
+        self.assertNotIn("123 456", text)
+        self.assertNotIn("000000", text)
+
+    def test_the_report_and_status_keep_their_shape(self):
+        base = self.serve()
+        self.post(base, "/api/pge/sync")
+        self.post(base, "/api/pge/mfa", [("option", "Phone")])
+        _, report = self.post(base, "/api/pge/mfa", [("code", "123456")])
+        self.assertEqual(
+            sorted(report),
+            sorted(
+                (
+                    "status",
+                    "has_grid_meter",
+                    "tolerance_kwh",
+                    "tolerance_pct",
+                    "summary",
+                    "days",
+                    "flagged",
+                    "flagged_total",
+                )
+            ),
+        )
+        self.assertEqual(sorted(report["status"]), sorted(self.STATUS_KEYS))
+        self.assertEqual(
+            sorted(report["summary"]),
+            sorted(
+                (
+                    "first",
+                    "last",
+                    "hours",
+                    "matched",
+                    "flagged",
+                    "no_pvs",
+                    "estimated",
+                    "pge_net",
+                    "pvs_net",
+                    "pge_cost",
+                    "app_cost",
+                )
+            ),
+        )
+        day_keys = (
+            "date",
+            "hours",
+            "matched",
+            "flagged",
+            "no_pvs",
+            "estimated",
+            "pge_net",
+            "pvs_net",
+            "diff",
+            "pge_cost",
+            "app_cost",
+        )
+        self.assertEqual(sorted(report["days"][0]), sorted(day_keys))
+        flagged_keys = (
+            "start",
+            "pge_net",
+            "pvs_net",
+            "diff",
+            "pge_imported",
+            "pge_exported",
+            "pvs_imported",
+            "pvs_exported",
+            "kind",
+        )
+        self.assertEqual(sorted(report["flagged"][0]), sorted(flagged_keys))
+        self.assertEqual((report["tolerance_kwh"], report["tolerance_pct"]), (0.5, 10))
+
+    def test_a_step_with_bad_input_is_a_400(self):
+        base = self.serve()
+        self.post(base, "/api/pge/sync")
+        for fields in (
+            (),
+            (("option", "Email"), ("code", "123456")),
+            (("option", "Email"), ("option", "Phone")),
+            (("option", "Fax"),),
+            (("code", "12ab56"),),
+            (("thing", "1"),),
+        ):
+            with self.subTest(fields=fields):
+                status, reply = self.post(base, "/api/pge/mfa", fields)
+                self.assertEqual(status, 400)
+                self.assertEqual(sorted(reply), ["error"])
+        self.assertEqual(self.pge.status()["state"], "choose")
+
+    def test_a_step_pg_e_is_not_waiting_for_is_a_409(self):
+        base = self.serve()
+        for fields in ((("code", "123456"),), (("option", "Email"),)):
+            with self.subTest(fields=fields):
+                status, reply = self.post(base, "/api/pge/mfa", fields)
+                self.assertEqual(status, 409)
+                self.assertIn("Pull from PG&E now", reply["error"])
+
+    def test_posts_from_other_websites_or_too_large_are_refused_before_pg_e_is_contacted(self):
+        base = self.serve()
+        for headers in ({"Origin": "http://evil.example"}, {"Sec-Fetch-Site": "cross-site"}):
+            with self.subTest(headers=headers):
+                self.assertEqual(self.post(base, "/api/pge/sync", headers=headers)[0], 403)
+        status, _, _ = request(
+            base,
+            "POST",
+            "/api/pge/mfa",
+            b"code=" + b"1" * web.MAX_FORM_BYTES,
+            {"Origin": base, "Content-Type": "application/x-www-form-urlencoded"},
+        )
+        self.assertEqual(status, 413)
+        self.assertIsNone(self.pge.status()["last_attempt"])
+
+    def test_with_sign_in_on_only_a_signed_in_browser_can_pull(self):
+        base = self.serve(login=LOGIN)
+        self.assertEqual(get(base, "/api/pge")[0], 401)
+        self.assertEqual(self.post(base, "/api/pge/sync")[0], 401)
+        self.assertIsNone(self.pge.status()["last_attempt"])
+        _, headers, _ = request(base, "POST", "/login", signin_form(), {"Origin": base})
+        session = headers["Set-Cookie"].split(";", 1)[0]
+        status, report = self.post(base, "/api/pge/sync", headers={"Cookie": session})
+        self.assertEqual((status, report["status"]["state"]), (200, "choose"))
+
+    def test_the_pg_e_actions_only_run_on_post(self):
+        base = self.serve()
+        for path in ("/api/pge/sync", "/api/pge/mfa"):
+            self.assertEqual(get(base, path)[0], 404, path)
+        self.assertIsNone(self.pge.status()["last_attempt"])
 
 
 if __name__ == "__main__":

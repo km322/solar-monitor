@@ -6,6 +6,7 @@ import * as historyView from "./js/history.js";
 import * as home from "./js/home.js";
 import * as panelDialog from "./js/panel-dialog.js";
 import * as panels from "./js/panels.js";
+import * as pgeDialog from "./js/pge-dialog.js";
 import { getJSON, state } from "./js/state.js";
 import { closePopover, hideTooltip, initOverlays, isPopoverOpen, placePopover, reportLoadError } from "./js/ui.js";
 
@@ -42,7 +43,7 @@ function route() {
   showView(views[view] ? view : "home");
 }
 
-const overlayOpen = () => panelDialog.isOpen() || checkDialog.isOpen() || isPopoverOpen();
+const overlayOpen = () => panelDialog.isOpen() || checkDialog.isOpen() || pgeDialog.isOpen() || isPopoverOpen();
 
 /** After an overlay closes (and no other one opened in its place), catch up on a skipped refresh. */
 function refreshIfMissed() {
@@ -51,11 +52,16 @@ function refreshIfMissed() {
   });
 }
 
-/** Show Troubleshoot when the server can run the connection test (Sign out shows by itself when sign-in is on). */
+/**
+ * Show Troubleshoot when the server can run the connection test, and Check against PG&E when it has a
+ * PG&E sign-in (Sign out shows by itself when sign-in is on).
+ */
 async function showSessionControls() {
   try {
     const session = await getJSON("/api/session");
-    $("footer-tools").hidden = !session.check;
+    $("check-open").hidden = !session.check;
+    $("pge-open").hidden = !session.pge;
+    $("footer-tools").hidden = !(session.check || session.pge);
   } catch (error) {
     console.warn(error);
   }
@@ -76,6 +82,7 @@ historyView.init();
 panels.init();
 panelDialog.init(refreshIfMissed);
 checkDialog.init(refreshIfMissed);
+pgeDialog.init(refreshIfMissed);
 window.addEventListener("hashchange", route);
 window.addEventListener("resize", onResize);
 document.addEventListener("visibilitychange", () => {

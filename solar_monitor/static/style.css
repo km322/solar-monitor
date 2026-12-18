@@ -980,6 +980,40 @@ dialog.check-dialog { width: min(720px, calc(100vw - 32px)); }
   .cd-readings dd + dt { margin-top: 6px; }
 }
 
+/* ---- PG&E check dialog: the troubleshoot dialog's classes, plus these ---- */
+.pg-alert { margin: 0 0 14px; border: 1px solid var(--serious); background: var(--serious-wash); }
+.pg-alert strong { display: flex; align-items: center; gap: 8px; }
+.pg-alert strong .icon { width: 20px; height: 20px; stroke-width: 2.8; color: var(--warning-edge); }
+.pg-alert-note { margin-top: 4px; color: var(--ink-2); }
+.cd-verdict + .pg-alert { margin-top: 14px; }
+.pg-choices { display: grid; gap: 10px; margin-top: 16px; }
+.pg-choice {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; min-height: 56px; padding: 10px 18px;
+  border: 1px solid var(--hair); border-radius: 14px; background: var(--card-2); text-align: left; cursor: pointer;
+}
+.pg-choice:hover { border-color: var(--ink-2); }
+.pg-choice span { color: var(--ink-2); overflow-wrap: anywhere; }
+.pg-later { margin-top: 14px; }
+.btn-quiet { background: transparent; color: var(--ink); border: 1px solid var(--hair); }
+.btn-quiet:hover { background: var(--wash); }
+.pg-code-form { display: grid; gap: 8px; margin-top: 16px; }
+.pg-code-label { font-weight: 650; }
+.pg-code-row { display: flex; flex-wrap: wrap; gap: 10px; }
+.pg-code-input {
+  flex: 1 1 9em; min-width: 0; max-width: 16em; min-height: 50px; padding: 0 14px; border: 1px solid var(--muted); border-radius: 12px;
+  background: var(--card); color: var(--ink); font: inherit; font-size: 1.3rem; letter-spacing: 0.12em; font-variant-numeric: tabular-nums;
+}
+.pg-code-input:focus-visible { outline-offset: 1px; border-color: var(--focus); }
+.pg-table { overflow-x: auto; margin-top: 8px; }
+.pg-days th, .pg-days td { padding: 8px; }
+.pg-days tbody th { padding-left: 12px; line-height: 1.25; }
+.pg-day { display: block; }
+.pg-day-off th, .pg-day-off td { background: var(--serious-wash); }
+.pg-day-off th { box-shadow: inset 4px 0 0 var(--serious); }
+.pg-off { font-weight: 750; }
+.pg-flagged { margin-top: 22px; }
+.pg-flagged .cd-steps { margin-top: 4px; }
+
 /* ---- sign-in page ---- */
 .signin-body { display: grid; place-items: center; min-height: 100vh; min-height: 100dvh; padding: 24px max(16px, env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
 .signin { width: 100%; max-width: 420px; }

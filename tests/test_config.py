@@ -74,6 +74,40 @@ class ConfigTests(ConfigTestCase):
         os.environ["DASHBOARD_PASSWORD"] = "from-env"
         self.assertEqual(load_settings(self.dir / "config.toml").dashboard_login, ("family", "from-env"))
 
+    def test_the_pge_check_is_on_only_with_both_a_username_and_a_password(self):
+        self.write(".env", "PGE_USERNAME=me@example.com\nPGE_PASSWORD='pg #e pass'\nPGE_ACCOUNT= 1234-5 \n")
+        with self.assertNoLogs("solar_monitor.config", level="WARNING"):
+            settings = load_settings(self.dir / "config.toml")
+        self.assertEqual(settings.pge_login, ("me@example.com", "pg #e pass"))
+        self.assertEqual(settings.pge_account, "1234-5")
+        self.assertNotIn("pg #e pass", repr(settings))
+
+    def test_the_pge_check_is_off_by_default(self):
+        self.write(".env", "PGE_USERNAME=\nPGE_PASSWORD=\nPGE_ACCOUNT=\n")
+        with self.assertNoLogs("solar_monitor.config", level="WARNING"):
+            settings = load_settings(self.dir / "config.toml")
+        self.assertIsNone(settings.pge_login)
+        self.assertIsNone(settings.pge_account)
+
+    def test_a_half_set_pge_sign_in_stays_off_and_names_the_missing_value(self):
+        for text, missing in (
+            ("PGE_USERNAME=me@example.com\n", "PGE_PASSWORD"),
+            ("PGE_PASSWORD=secret\n", "PGE_USERNAME"),
+        ):
+            with self.subTest(missing=missing):
+                self.write(".env", text)
+                with self.assertLogs("solar_monitor.config", level="WARNING") as logs:
+                    self.assertIsNone(load_settings(self.dir / "config.toml").pge_login)
+                self.assertEqual(len(logs.output), 1)
+                self.assertIn(missing, logs.output[0])
+                self.assertNotIn("secret", logs.output[0])
+                self.assertNotIn("me@example.com", logs.output[0])
+
+    def test_the_pge_sign_in_from_the_environment_overrides_dotenv(self):
+        self.write(".env", "PGE_USERNAME=me@example.com\nPGE_PASSWORD=from-file\n")
+        os.environ["PGE_PASSWORD"] = "from-env"
+        self.assertEqual(load_settings(self.dir / "config.toml").pge_login, ("me@example.com", "from-env"))
+
     def test_environment_overrides_dotenv(self):
         self.write(".env", "PVS_SERIAL=FROMFILE\n")
         os.environ["PVS_SERIAL"] = "FROMENV"
@@ -339,6 +373,8 @@ class EnvFileParsingTests(unittest.TestCase):
         self.assertEqual(values["SOLAR_SITE_NAME"], "Our Solar")
         self.assertNotIn("SOLAR_DATA_DIR", values)
         self.assertTrue(all(not value for key, value in values.items() if key.startswith("BILLING_")))
+        pge_values = {key: value for key, value in values.items() if key.startswith("PGE_")}
+        self.assertEqual(pge_values, {"PGE_USERNAME": "", "PGE_PASSWORD": "", "PGE_ACCOUNT": ""})
 
     def test_missing_file(self):
         self.assertEqual(parse_env_file(Path("/nonexistent/.env")), {})

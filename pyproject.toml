@@ -6,6 +6,10 @@ requires-python = ">=3.11"
 license = "MIT"
 dependencies = []
 
+[project.optional-dependencies]
+# The optional "Check against PG&E" (PGE_USERNAME and PGE_PASSWORD in .env).
+pge = ["opower>=0.25"]
+
 [tool.ruff]
 line-length = 110
 target-version = "py311"
