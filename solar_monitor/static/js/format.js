@@ -5,28 +5,27 @@ export const LOCALE = "en-US";
 export const isNum = (value) => typeof value === "number" && Number.isFinite(value);
 
 /**
- * Decimal places of every kW and kWh number shown: the PVS's own resolution (it reports 6.856726). A value
- * made by adding readings loses only the floating-point noise past that (34.241000000000014 shows as
- * 34.241000). Watts, a thousand times the kW, show WATT_DECIMALS places for the same resolution.
+ * Decimal places every kW and kWh number is shown with (6.86). The data from the server keeps the PVS's full
+ * resolution; only the text is shortened. Watts below 1,000 show as whole watts (312 W).
  */
-export const PRECISION = 6;
-export const WATT_DECIMALS = PRECISION - 3;
+export const PRECISION = 2;
+export const WATT_DECIMALS = 0;
 
-/** A number at exactly `decimals` places with thousands separators; never "-0.000000". */
+/** A number at exactly `decimals` places with thousands separators; never "-0.00". */
 export function fmtPrecise(value, decimals = PRECISION) {
   if (!isNum(value)) return "--";
   const clean = Number(value.toFixed(decimals)) || 0;
   return clean.toLocaleString(LOCALE, { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
 }
 
-/** True when a kW or kWh value shows as zero at full precision. */
+/** True when a kW or kWh value shows as zero (0.00). */
 export const isZeroPrecise = (value) => isNum(value) && Number(value.toFixed(PRECISION)) === 0;
 
 export const fmtKw = (value) => fmtPrecise(value);
 
 export const fmtKwh = (value) => fmtPrecise(value);
 
-/** Watts below 1,000 as "312.456 W", from 1,000 as "1.234567 kW": the same resolution either way. */
+/** Watts below 1,000 as "312 W", from 1,000 as "1.23 kW". */
 export function fmtWatts(watts) {
   if (!isNum(watts)) return { value: "--", unit: "" };
   if (Math.abs(watts) >= 1000) return { value: fmtPrecise(watts / 1000), unit: "kW" };

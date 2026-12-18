@@ -108,60 +108,57 @@ function calmLook(groups, n) {
 }
 
 /**
- * The "is anything broken?" card: problem rows that open the panel, or one calm line.
- * linkToPanels: the calm line links to the Panels view. onOpenPanel(panel): a problem row was chosen.
+ * The one place for warnings: a card listing what needs a look (sensor warnings first, then panel problems),
+ * or one calm line when nothing does. warnings: ready-made <li> rows from the caller (Home's sensor warning).
+ * linkToPanels: the calm line links to the Panels view. onOpenPanel(panel): a panel row was chosen.
  */
-export function renderHealth(container, data, { linkToPanels, onOpenPanel, nowTs }) {
-  if (!data || !data.panels || !data.panels.length) {
+export function renderHealth(container, data, { linkToPanels, onOpenPanel, nowTs, warnings = [] }) {
+  const panels = data && data.panels && data.panels.length ? data.panels : null;
+  if (!panels && !warnings.length) {
     container.hidden = true;
     container.replaceChildren();
     return;
   }
   container.hidden = false;
-  const n = data.panels.length;
   const headIcon = (name) => el("span", { className: "health-icon" }, [icon(name)]);
-  const urgent = panelIssues(data).filter((issue) => issue.tone === "critical" || issue.tone === "serious");
+  const urgent = panels ? panelIssues(data).filter((issue) => issue.tone === "critical" || issue.tone === "serious") : [];
   const listed = new Set(urgent.map((issue) => issue.panel.sn));
-  const rest = data.panels.filter((p) => !listed.has(p.sn));
+  const rest = panels ? panels.filter((p) => !listed.has(p.sn)) : [];
   const groups = GROUP_ORDER.map((s) => [s, rest.filter((p) => p.status === s).length]).filter(([, count]) => count > 0);
   const foot = () => el("p", { className: "health-foot" }, groups.map(([status, count]) => el("span", { className: "health-group" }, [badge(status, "badge-sm"), `${count} ${GROUP_WORDS[status]}`])));
-  const asOf = panelsAsOf(data, nowTs);
-  const rowsFor = (issues) =>
-    el(
-      "ul",
-      { className: "health-list" },
-      issues.map((issue) => {
-        const label = asOf ? `${issue.label}, as of ${asOf}` : issue.label;
-        return el("li", {}, [
-          el(
-            "button",
-            { type: "button", className: "health-row", "aria-label": `Panel ${issue.panel.number}: ${label}. Open details.`, onclick: () => onOpenPanel(issue.panel) },
-            [
-              badge(issue.key),
-              el("span", { className: "hr-text" }, [
-                el("span", { className: "hr-name", text: `Panel ${issue.panel.number}` }),
-                el("span", { className: "hr-label", text: issue.label }),
-                asOf ? el("span", { className: "hr-asof", text: `as of ${asOf}` }) : null,
-              ]),
-              icon("chevron", "icon chev"),
-            ]
-          ),
-        ]);
-      })
-    );
+  const asOf = panels ? panelsAsOf(data, nowTs) : null;
+  const panelRow = (issue) => {
+    const label = asOf ? `${issue.label}, as of ${asOf}` : issue.label;
+    return el("li", {}, [
+      el(
+        "button",
+        { type: "button", className: "health-row", "aria-label": `Panel ${issue.panel.number}: ${label}. Open details.`, onclick: () => onOpenPanel(issue.panel) },
+        [
+          badge(issue.key),
+          el("span", { className: "hr-text" }, [
+            el("span", { className: "hr-name", text: `Panel ${issue.panel.number}` }),
+            el("span", { className: "hr-label", text: issue.label }),
+            asOf ? el("span", { className: "hr-asof", text: `as of ${asOf}` }) : null,
+          ]),
+          icon("chevron", "icon chev"),
+        ]
+      ),
+    ]);
+  };
+  const list = (issues) => el("ul", { className: "health-list" }, [...warnings, ...issues.map(panelRow)]);
 
-  if (data.state === "offline") {
+  if (data && data.state === "offline" && !warnings.length) {
     container.className = `health health-${urgent.length ? urgent[0].tone : "neutral"}`;
     setChildren(container, [
       el("div", { className: "health-head" }, [headIcon("question"), el("p", { className: "health-title", text: "Panel status unknown" })]),
-      urgent.length ? rowsFor(urgent) : null,
+      urgent.length ? list(urgent) : null,
       urgent.length && groups.length ? foot() : null,
     ]);
     return;
   }
 
-  if (!urgent.length) {
-    const look = calmLook(groups, n);
+  if (!urgent.length && !warnings.length) {
+    const look = calmLook(groups, panels.length);
     const head = [headIcon(look.icon), el("p", { className: "health-title", text: look.text })];
     container.className = `health health-${look.tone}`;
     setChildren(container, [
@@ -170,11 +167,13 @@ export function renderHealth(container, data, { linkToPanels, onOpenPanel, nowTs
     ]);
     return;
   }
-  const worst = urgent[0].tone;
+  const count = urgent.length + warnings.length;
+  const worst = urgent.length && urgent[0].tone === "critical" ? "critical" : "serious";
+  const title = warnings.length ? `${count} ${plural(count, "thing needs", "things need")} a look` : `${count} ${plural(count, "panel needs", "panels need")} a look`;
   container.className = `health health-${worst}`;
   setChildren(container, [
-    el("div", { className: "health-head" }, [headIcon(worst === "critical" ? "cross" : "exclaim"), el("p", { className: "health-title", text: `${urgent.length} ${plural(urgent.length, "panel needs", "panels need")} a look` })]),
-    rowsFor(urgent),
+    el("div", { className: "health-head" }, [headIcon(worst === "critical" ? "cross" : "exclaim"), el("p", { className: "health-title", text: title })]),
+    list(urgent),
     groups.length ? foot() : null,
   ]);
 }

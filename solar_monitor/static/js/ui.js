@@ -123,13 +123,19 @@ export function closePopover() {
   onPopoverClosed();
 }
 
-function wirePopover(button, title, build) {
+/** Make any button open a popover titled `title` with build()'s content. */
+export function wirePopover(button, title, build) {
   button.addEventListener("click", (event) => {
     event.stopPropagation();
     if (popoverAnchor === button) closePopover();
     else openPopover(button, title, build());
   });
   return button;
+}
+
+/** Close the popover if it hangs off something inside `container` (about to be redrawn). */
+export function closePopoverIn(container) {
+  if (popoverAnchor && container.contains(popoverAnchor)) closePopover();
 }
 
 export function infoButton(title, build) {

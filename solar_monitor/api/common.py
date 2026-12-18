@@ -37,6 +37,11 @@ the kW, carry ``WATT_DECIMALS`` places for the same resolution.
 """
 WATT_DECIMALS = PRECISION - 3
 
+SHOWN_DECIMALS = 2
+"""Decimal places a kW or kWh number is shown with as text (``6.86 kW``). The data keeps ``PRECISION``."""
+SHOWN_WATT_DECIMALS = 0
+"""Decimal places a power in watts is shown with as text (``312 W``)."""
+
 
 def precise(value: float | None) -> float | None:
     """A kW or kWh value at the full ``PRECISION``, only float noise removed; None (unknown) stays None."""
@@ -48,8 +53,8 @@ def precise_watts(watts: float | None) -> float | None:
     return None if watts is None else _no_negative_zero(round(watts, WATT_DECIMALS))
 
 
-def fmt_precise(value: float, decimals: int = PRECISION) -> str:
-    """Text for a kW or kWh value at the full ``PRECISION``: ``1,234.567890``, never ``-0.000000``."""
+def fmt_precise(value: float, decimals: int = SHOWN_DECIMALS) -> str:
+    """Text for a kW or kWh value at ``SHOWN_DECIMALS`` places: ``1,234.57``, never ``-0.00``."""
     return f"{_no_negative_zero(round(value, decimals)):,.{decimals}f}"
 
 

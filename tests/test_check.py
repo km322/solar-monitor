@@ -296,9 +296,9 @@ class DiagnoseTests(unittest.TestCase):
             result = self.diagnose(Settings(host=pvs.address, serial=pvs.state.serial))
         (step,) = [step for step in result["steps"] if step["title"] == "Right now (whole system)"]
         kinds = [(item["kind"], item.get("text") or item.get("value")) for item in step["items"]]
-        self.assertIn(("reading", "-6.856726 kW"), kinds)
-        self.assertIn(("reading", "6.856726 kW sending to the grid"), kinds)
-        self.assertIn(("warn", "Home usage reads below zero (-6.856726 kW)."), kinds)
+        self.assertIn(("reading", "-6.86 kW"), kinds)
+        self.assertIn(("reading", "6.86 kW sending to the grid"), kinds)
+        self.assertIn(("warn", "Home usage reads below zero (-6.86 kW)."), kinds)
         self.assertIn(("note", check.HOME_BELOW_ZERO_EXPLANATION), kinds)
 
     def test_a_setting_refused_before_the_first_step_is_still_shown(self):

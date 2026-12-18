@@ -25,7 +25,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from . import discover, store
-from .api.common import PRODUCING_KW, WATT_DECIMALS, fmt_precise, precise, precise_watts
+from .api.common import PRODUCING_KW, SHOWN_DECIMALS, SHOWN_WATT_DECIMALS, fmt_precise, precise, precise_watts
 from .api.home_view import HOME_ALERT_DAYS
 from .config import DEFAULT_CONFIG, PROJECT_ROOT, Settings, load_settings
 from .pvs import (
@@ -164,18 +164,18 @@ class Report:
 
 
 def fmt_kw(value: float | None) -> str:
-    """``6.856726 kW``: the full precision the PVS reports (see ``api.common.PRECISION``)."""
+    """``6.86 kW``: two decimal places (see ``api.common.SHOWN_DECIMALS``)."""
     return "n/a" if value is None else f"{fmt_precise(value)} kW"
 
 
 def fmt_kwh(value: float | None) -> str:
-    """``12,345.678901 kWh``: the full precision the PVS reports."""
+    """``12,345.68 kWh``: two decimal places."""
     return "n/a" if value is None else f"{fmt_precise(value)} kWh"
 
 
 def fmt_watts(watts: float | None) -> str:
-    """``312.456 W``: watts at the same resolution as ``fmt_kw``."""
-    return "n/a" if watts is None else f"{fmt_precise(watts, WATT_DECIMALS)} W"
+    """``312 W``: whole watts."""
+    return "n/a" if watts is None else f"{fmt_precise(watts, SHOWN_WATT_DECIMALS)} W"
 
 
 def fmt_age(seconds: float) -> str:
@@ -203,7 +203,7 @@ def grid_phrase(net_kw: float | None) -> str:
     """Describe grid flow the way the app does: a positive number plus a direction."""
     if net_kw is None:
         return "n/a"
-    if precise(net_kw) == 0:
+    if round(net_kw, SHOWN_DECIMALS) == 0:
         return f"{fmt_kw(0.0)} (not buying or sending)"
     direction = "buying from the grid" if net_kw > 0 else "sending to the grid"
     return f"{fmt_kw(abs(net_kw))} {direction}"

@@ -1,7 +1,7 @@
 /**
- * The Home view: sensor warning, status line, energy-flow scene, panel health, today's totals and chart,
- * money, lifetime. The power numbers (and what follows from them: the status line, the scene's flows and
- * the warning) also move with live readings between refreshes (showLive), and go back to the 5-minute
+ * The Home view: status line, energy-flow scene, warnings (one card: sensor warning and panel health),
+ * today's totals and chart, money, lifetime. The power numbers (and what follows from them: the status line,
+ * the scene's flows and the sensor warning) also move with live readings between refreshes (showLive), and go back to the 5-minute
  * numbers when live readings stop (live.js decides when a reading is too old to show).
  */
 
@@ -16,7 +16,7 @@ import { openPanel } from "./panel-dialog.js";
 import { renderHealth } from "./panel-status.js";
 import { drawScene, scenePhase, updateScene } from "./scene.js";
 import { getJSON, offlineCutoffTs, serverNow, state } from "./state.js";
-import { infoButton, scalePill, setBanner, setSiteName } from "./ui.js";
+import { closePopoverIn, infoButton, scalePill, setBanner, setSiteName, wirePopover } from "./ui.js";
 
 /** Fetch and render Home. Only the first load shows as busy; later refreshes keep the last numbers on screen. */
 export async function load() {
@@ -65,7 +65,7 @@ function shownNow() {
 export function showLive() {
   if (state.view !== "home" || !state.now) return;
   const shown = shownNow();
-  renderHomeAlert(shown);
+  renderWarnings(shown);
   renderStatus(shown);
   updateScene($("scene-holder"), $("readout"), shown, state.panels);
 }
@@ -75,10 +75,9 @@ function render() {
   if (!now) return;
   const shown = shownNow();
   setSiteName(now);
-  renderHomeAlert(shown);
   renderStatus(shown);
   drawScene($("scene-holder"), $("readout"), shown, state.panels);
-  renderHealth($("home-health"), now.state === "waiting" ? null : state.panels, { linkToPanels: true, onOpenPanel: openPanel, nowTs: serverNow() });
+  renderWarnings(shown, true);
   const offline = now.state === "offline" && now.last_update;
   $("today-title").textContent = offline ? `Today, as of ${fmtSince(now.last_update, serverNow())}` : "Today";
   $("today-info").replaceChildren(infoButton("Today's totals", () => [totalsDefinitions(now.has_consumption)]));
@@ -91,8 +90,10 @@ function render() {
   renderLifetime(now);
 }
 
-const HOME_ALERT_WHY =
-  "A home can't use less than nothing, so a sensor is reading wrong. This usually means a current sensor on the PVS is reading backwards, often while something big like the car charger runs. The Home and Grid numbers here are off while it happens; PG&E's own meter and your bill are not affected.";
+const BELOW_ZERO_WHY = [
+  "A home can't use less than nothing, so a sensor is reading wrong: usually a current sensor on the PVS reading backwards, often while the car charger runs.",
+  "Home and Grid numbers here are off while it happens. PG&E's meter and your bill are not affected.",
+];
 
 /** kW with a true minus sign: below-zero readings are shown as read, never made positive. */
 const signedKw = (value) => fmtKw(value).replace("-", "\u2212");
@@ -100,37 +101,43 @@ const signedKw = (value) => fmtKw(value).replace("-", "\u2212");
 /** Whether home usage reads below zero right now: the live reading's flag, else the newest stored reading's. */
 const belowZeroNow = (now) => (now.liveTs ? Boolean(now.home_below_zero) : Boolean(now.home_alert && now.home_alert.now));
 
-/**
- * The warning at the top of Home when home usage reads below zero: right now (the live reading, else the
- * newest stored one) or recently (home_alert, the past week's stored readings).
- */
-function renderHomeAlert(now) {
-  const box = $("home-alert");
+/** The sensor warning's short text, or null: below zero right now, or in the past week's stored readings. */
+function belowZeroText(now) {
   const alert = now.home_alert;
-  const belowNow = belowZeroNow(now);
-  if (!belowNow && !alert) {
-    box.hidden = true;
-    box.replaceChildren();
-    return;
-  }
-  let detail = `Right now: ${signedKw(now.home_kw)} kW.`;
-  if (!belowNow) {
-    const times = alert.count === 1 ? "Once" : `${alert.count} times`;
-    const period = alert.days === 7 ? "the past week" : `the past ${alert.days} days`;
-    detail = `Last seen ${fmtRecent(alert.last_ts, serverNow())}. ${times} in ${period}, as low as ${signedKw(alert.lowest_kw)} kW.`;
-  }
-  const title = belowNow ? "Home use is reading below zero" : "Home use read below zero recently";
-  setChildren(box, [
-    el("div", { className: "health-head" }, [
-      el("span", { className: "health-icon", "aria-hidden": "true" }, [icon("exclaim")]),
-      el("div", {}, [
-        el("p", { className: "health-title", text: title }),
-        el("p", { className: "home-alert-detail", text: detail }),
-        el("p", { className: "home-alert-why", text: HOME_ALERT_WHY }),
+  if (belowZeroNow(now)) return { label: `${signedKw(now.home_kw)} kW right now`, asOf: "" };
+  if (!alert) return null;
+  const times = alert.count === 1 ? "Once" : `${alert.count} times`;
+  const period = alert.days === 7 ? "this week" : `in ${alert.days} days`;
+  return { label: `${times} ${period}, lowest ${signedKw(alert.lowest_kw)} kW`, asOf: `last ${fmtRecent(alert.last_ts, serverNow())}` };
+}
+
+let warningsKey = null;
+
+/**
+ * The one warnings card under the picture: the sensor warning (tap for why) and panel problems, or one calm
+ * panel line. Live readings redraw it only when the sensor warning's text changes (force: always).
+ */
+function renderWarnings(now, force = false) {
+  const text = belowZeroText(now);
+  const key = JSON.stringify(text);
+  if (!force && key === warningsKey) return;
+  warningsKey = key;
+  const box = $("home-health");
+  closePopoverIn(box);
+  const warnings = [];
+  if (text) {
+    const button = el("button", { type: "button", className: "health-row", "aria-label": `Home use below zero: ${text.label}${text.asOf ? `, ${text.asOf}` : ""}. Why?` }, [
+      el("span", { className: "badge tone-serious", "aria-hidden": "true" }, [icon("exclaim")]),
+      el("span", { className: "hr-text" }, [
+        el("span", { className: "hr-name", text: "Home use below zero" }),
+        el("span", { className: "hr-label", text: text.label }),
+        text.asOf ? el("span", { className: "hr-asof", text: text.asOf }) : null,
       ]),
-    ]),
-  ]);
-  box.hidden = false;
+      icon("info", "icon chev"),
+    ]);
+    warnings.push(el("li", {}, [wirePopover(button, "Home use below zero", () => BELOW_ZERO_WHY.map((line) => el("p", { text: line })))]));
+  }
+  renderHealth(box, now.state === "waiting" ? null : state.panels, { linkToPanels: true, onOpenPanel: openPanel, nowTs: serverNow(), warnings });
 }
 
 function renderLifetime(now) {

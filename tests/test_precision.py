@@ -1,4 +1,4 @@
-"""Every kW and kWh number the dashboard gets carries the PVS's full precision: six decimal places."""
+"""The data keeps the PVS's full precision (six places); the text shows kW and kWh at two places, watts whole."""
 
 import subprocess
 import unittest
@@ -7,7 +7,7 @@ from pathlib import Path
 
 from solar_monitor import api, check, store
 from solar_monitor.api import pge_view
-from solar_monitor.api.common import PRECISION, WATT_DECIMALS, fmt_precise, precise, precise_watts
+from solar_monitor.api.common import PRECISION, SHOWN_DECIMALS, SHOWN_WATT_DECIMALS, WATT_DECIMALS, fmt_precise, precise, precise_watts
 from tests.helpers import LA, DatabaseTestCase, local_ts
 from tests.test_pge import idle_status, write_grid, write_pge
 
@@ -19,6 +19,7 @@ NOON = MIDNIGHT + 12 * 3600
 class HelperTests(unittest.TestCase):
     def test_six_places_the_pvs_resolution(self):
         self.assertEqual((PRECISION, WATT_DECIMALS), (6, 3))
+        self.assertEqual((SHOWN_DECIMALS, SHOWN_WATT_DECIMALS), (2, 0))
 
     def test_a_reading_comes_back_unchanged(self):
         for value in (6.856726, -6.856726, 0.000001, 12345.678901):
@@ -40,28 +41,28 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(precise_watts(0.312456 * 1000), 312.456)
         self.assertEqual(precise_watts(6856.726000000001), 6856.726)
 
-    def test_text_always_shows_six_places(self):
-        self.assertEqual(fmt_precise(34.241000000000014), "34.241000")
-        self.assertEqual(fmt_precise(6.856726), "6.856726")
-        self.assertEqual(fmt_precise(-6.856726), "-6.856726")
-        self.assertEqual(fmt_precise(12345.6789012), "12,345.678901")
-        self.assertEqual(fmt_precise(0.0), "0.000000")
-        self.assertEqual(fmt_precise(-0.0000001), "0.000000")
-        self.assertEqual(fmt_precise(312.456, WATT_DECIMALS), "312.456")
+    def test_text_shows_two_places(self):
+        self.assertEqual(fmt_precise(34.241000000000014), "34.24")
+        self.assertEqual(fmt_precise(6.856726), "6.86")
+        self.assertEqual(fmt_precise(-6.856726), "-6.86")
+        self.assertEqual(fmt_precise(12345.6789012), "12,345.68")
+        self.assertEqual(fmt_precise(0.0), "0.00")
+        self.assertEqual(fmt_precise(-0.001), "0.00")
+        self.assertEqual(fmt_precise(312.456, SHOWN_WATT_DECIMALS), "312")
 
 
 class CheckTextTests(unittest.TestCase):
-    def test_troubleshoot_readings_show_six_places(self):
-        self.assertEqual(check.fmt_kw(6.856726), "6.856726 kW")
-        self.assertEqual(check.fmt_kw(-6.856726), "-6.856726 kW")
-        self.assertEqual(check.fmt_kwh(11992.030273), "11,992.030273 kWh")
-        self.assertEqual(check.fmt_watts(381.52), "381.520 W")
+    def test_troubleshoot_readings_show_two_places(self):
+        self.assertEqual(check.fmt_kw(6.856726), "6.86 kW")
+        self.assertEqual(check.fmt_kw(-6.856726), "-6.86 kW")
+        self.assertEqual(check.fmt_kwh(11992.030273), "11,992.03 kWh")
+        self.assertEqual(check.fmt_watts(381.52), "382 W")
         self.assertEqual(check.fmt_kw(None), "n/a")
 
     def test_grid_phrase(self):
-        self.assertEqual(check.grid_phrase(1.44736), "1.447360 kW buying from the grid")
-        self.assertEqual(check.grid_phrase(-0.004), "0.004000 kW sending to the grid")
-        self.assertEqual(check.grid_phrase(-0.0000001), "0.000000 kW (not buying or sending)")
+        self.assertEqual(check.grid_phrase(1.44736), "1.45 kW buying from the grid")
+        self.assertEqual(check.grid_phrase(-0.04), "0.04 kW sending to the grid")
+        self.assertEqual(check.grid_phrase(-0.004), "0.00 kW (not buying or sending)")
 
 
 class ApiPrecisionTests(DatabaseTestCase):
@@ -138,7 +139,7 @@ JS_CHECKS = Path(__file__).parent / "js" / "format_precision.mjs"
 
 @unittest.skipUnless(JSC.exists(), "needs macOS JavaScriptCore to run the page's own formatters")
 class PageFormatterTests(unittest.TestCase):
-    def test_the_pages_formatters_show_six_places(self):
+    def test_the_pages_formatters_show_two_places(self):
         done = subprocess.run([str(JSC), "-m", str(JS_CHECKS)], capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(done.stdout.strip(), "ok")
