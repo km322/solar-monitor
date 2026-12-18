@@ -264,8 +264,41 @@ class DiagnoseTests(unittest.TestCase):
                 "address": "192.168.1.50",
                 "failures_in_a_row": 3,
                 "polls": {"ts": 400, "ok": False, "error": "PVSUnreachable: timed out", "last_good": 100},
+                "home_below_zero": None,
             },
         )
+
+    def test_home_usage_stored_below_zero_this_week_is_reported_with_the_reason(self):
+        now = 1_800_000_000
+        conn = store.connect(self.db)
+        for ts, load in ((now - 8 * 86400, -9.0), (now - 3600, -6.86), (now - 3300, -7.5), (now - 300, -0.1)):
+            conn.execute("INSERT INTO site (ts, source, site_load_p) VALUES (?, 'livedata', ?)", (ts, load))
+        conn.commit()
+        conn.close()
+        status = self.diagnose(Settings(), practice=True)["logger"]["home_below_zero"]
+        self.assertEqual(
+            status,
+            {
+                "count": 2,
+                "lowest_kw": -7.5,
+                "last_ts": now - 3300,
+                "days": 7,
+                "explanation": check.HOME_BELOW_ZERO_EXPLANATION,
+            },
+        )
+        self.assertIn("reading backwards", status["explanation"])
+
+    def test_live_home_usage_below_zero_is_a_warning_with_the_reason(self):
+        with MockPVS() as pvs:
+            pvs.state.variables["/sys/livedata/pv_p"] = "0.0"
+            pvs.state.variables["/sys/livedata/net_p"] = "-6.86"
+            pvs.state.variables["/sys/livedata/site_load_p"] = "-6.86"
+            result = self.diagnose(Settings(host=pvs.address, serial=pvs.state.serial))
+        (step,) = [step for step in result["steps"] if step["title"] == "Right now (whole system)"]
+        kinds = [(item["kind"], item.get("text") or item.get("value")) for item in step["items"]]
+        self.assertIn(("reading", "-6.86 kW"), kinds)
+        self.assertIn(("warn", "Home usage reads below zero (-6.86 kW)."), kinds)
+        self.assertIn(("note", check.HOME_BELOW_ZERO_EXPLANATION), kinds)
 
     def test_a_setting_refused_before_the_first_step_is_still_shown(self):
         for settings, text in (
@@ -294,7 +327,14 @@ class DiagnoseTests(unittest.TestCase):
     def test_without_a_logger_or_database_the_logger_is_reported_as_not_running(self):
         result = self.diagnose(Settings(), practice=True)
         self.assertEqual(
-            result["logger"], {"running": False, "address": None, "failures_in_a_row": 0, "polls": None}
+            result["logger"],
+            {
+                "running": False,
+                "address": None,
+                "failures_in_a_row": 0,
+                "polls": None,
+                "home_below_zero": None,
+            },
         )
 
 

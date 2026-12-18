@@ -9,6 +9,11 @@ export const state = {
   metric: "today",
   histMode: "energy",
   now: null,
+  /**
+   * The newest good /api/live reading plus receivedAt (this browser's clock, ms), or null after a failure.
+   * Shown over now's power numbers while it is fresh and the newer one (live.js freshReading).
+   */
+  live: null,
   todayChart: null,
   history: null,
   panels: null,

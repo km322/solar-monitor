@@ -6,7 +6,7 @@ from unittest import mock
 
 from solar_monitor import api, billing, store
 from solar_monitor.api import scales
-from solar_monitor.api.home_view import POWER_CYCLE_HINT
+from solar_monitor.api.home_view import POWER_CYCLE_HINT, READINGS_LOOK_WRONG, power_now, status_sentence
 from tests.helpers import LA, LEDGER_DAY, DatabaseTestCase, local_ts, readings, write_ledger_day
 
 DAY = date(2026, 6, 10)
@@ -69,6 +69,48 @@ class NowTests(ApiTestCase):
         self.assertEqual(result["state"], "producing")
         self.assertEqual(result["solar_kw"], 3.0)
 
+    def test_no_home_alert_while_home_usage_is_normal(self):
+        self.poll(NOON, pv_kw=0.0, load_kw=-0.1, pv_en=100, load_en=50, net_en=-50)
+        result = api.now(self.conn, LA, NOON + 60)
+        self.assertIsNone(result["home_alert"])
+        self.assertEqual(result["home_kw"], -0.1)
+
+    def test_home_alert_for_readings_below_zero_this_week(self):
+        for i, load in enumerate((-6.86, -7.5, -6.9)):
+            self.poll(NOON - 3 * 86400 + i * 300, pv_kw=0.0, load_kw=load, pv_en=100, load_en=50, net_en=-50)
+        self.poll(NOON, pv_kw=2.0, load_kw=1.0, pv_en=100, load_en=50, net_en=-50)
+        alert = api.now(self.conn, LA, NOON + 60)["home_alert"]
+        self.assertEqual(
+            alert, {"now": False, "count": 3, "lowest_kw": -7.5, "last_ts": NOON - 3 * 86400 + 600, "days": 7}
+        )
+
+    def test_home_alert_now_shows_the_negative_number_as_read(self):
+        self.poll(NOON, pv_kw=0.0, load_kw=-6.86, pv_en=100, load_en=50, net_en=-50)
+        result = api.now(self.conn, LA, NOON + 60)
+        self.assertEqual(result["home_alert"]["now"], True)
+        self.assertEqual((result["home_kw"], result["grid_kw"]), (-6.86, 6.86))
+        self.assertEqual(result["reading_ts"], NOON)
+        offline = api.now(self.conn, LA, NOON + 21 * 60)["home_alert"]
+        self.assertEqual((offline["now"], offline["count"]), (False, 1))
+
+    def test_readings_older_than_a_week_raise_no_home_alert(self):
+        self.poll(NOON - 7 * 86400 - 60, pv_kw=0.0, load_kw=-6.86, pv_en=100, load_en=50, net_en=-50)
+        self.poll(NOON, pv_kw=2.0, load_kw=1.0, pv_en=100, load_en=50, net_en=-50)
+        self.assertIsNone(api.now(self.conn, LA, NOON)["home_alert"])
+        self.poll(NOON - 7 * 86400, pv_kw=0.0, load_kw=-0.11, pv_en=100, load_en=50, net_en=-50)
+        self.assertEqual(api.now(self.conn, LA, NOON)["home_alert"]["count"], 1)
+
+    def test_status_names_no_direction_while_home_usage_reads_below_zero(self):
+        self.poll(NOON, pv_kw=0.0, load_kw=-6.86, pv_en=100, load_en=50, net_en=-50)
+        result = api.now(self.conn, LA, NOON + 60)
+        self.assertEqual(result["message"], f"Your panels are resting. {READINGS_LOOK_WRONG}")
+        self.assertEqual((result["home_kw"], result["grid_kw"]), (-6.86, 6.86))
+        self.assertEqual(result["grid_direction"], "exporting")
+        self.poll(NOON + 300, pv_kw=3.0, load_kw=-2.0, pv_en=100, load_en=50, net_en=-50)
+        result = api.now(self.conn, LA, NOON + 360)
+        self.assertEqual(result["message"], f"Your panels are producing power. {READINGS_LOOK_WRONG}")
+        self.assertEqual(result["solar_kw"], 3.0)
+
     def test_today_totals_from_counters(self):
         self.poll(MIDNIGHT - 300, pv_kw=0, load_kw=1, pv_en=100.0, load_en=200.0, net_en=50.0)
         for i in range(1, 10):
@@ -93,6 +135,29 @@ class NowTests(ApiTestCase):
         today = api.now(self.conn, LA, MIDNIGHT + 2 * 3600)["today"]
         self.assertEqual(today["production"], 0.0)
         self.assertEqual(today["energy_mix"], 0)
+
+
+class StatusSentenceTests(unittest.TestCase):
+    """The status sentence, shared by /api/now and the live feed (both go through power_now)."""
+
+    RESTING_BUYING = "Your panels are resting. Your home is using power from the grid."
+    LOOKS_WRONG = f"Your panels are resting. {READINGS_LOOK_WRONG}"
+
+    def test_a_live_reading_below_zero_says_the_readings_look_wrong(self):
+        live = power_now(0.0, -6.86, -6.86)
+        self.assertEqual(live["message"], self.LOOKS_WRONG)
+        self.assertEqual((live["home_kw"], live["grid_direction"]), (-6.86, "exporting"))
+
+    def test_the_threshold_itself_and_missing_home_usage_word_as_before(self):
+        self.assertEqual(status_sentence(0.0, 0.5, -0.1), self.RESTING_BUYING)
+        self.assertEqual(status_sentence(0.0, 0.5, -0.11), self.LOOKS_WRONG)
+        self.assertIn("exporting to the grid", status_sentence(3.0, -2.0, None))
+        self.assertIn("start again when the sun is up", status_sentence(0.0, None))
+
+    def test_the_threshold_comes_from_the_store(self):
+        with mock.patch.object(store, "NEGATIVE_HOME_KW", -1.0):
+            self.assertEqual(status_sentence(0.0, 0.5, -0.5), self.RESTING_BUYING)
+            self.assertEqual(status_sentence(0.0, 0.5, -1.5), self.LOOKS_WRONG)
 
 
 class HistoryTests(ApiTestCase):

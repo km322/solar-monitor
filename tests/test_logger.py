@@ -392,6 +392,37 @@ class LoggerTests(unittest.TestCase):
         logger.poll_once()
         self.assertEqual(self.events(), ["firmware_changed", "pvs_rebooted"])
 
+    def test_home_usage_below_zero_is_reported_once_per_episode_even_across_a_restart(self):
+        live = self.mock.state.variables
+        logger = self.make_logger()
+        logger.poll_once()
+        with self.assertLogs("solar_monitor.logger", "WARNING") as logs:
+            for load in ("-6.86", "-7.10"):
+                live["/sys/livedata/site_load_p"] = load
+                self.clock.now += 300
+                logger.poll_once()
+        self.assertEqual(
+            logs.output,
+            [
+                "WARNING:solar_monitor.logger:home usage read below zero (-6.86 kW); "
+                "a current sensor is probably reading backwards"
+            ],
+        )
+        logger.close()
+        restarted = self.make_logger()
+        self.clock.now += 300
+        restarted.poll_once()
+        for load in ("1.20", "-0.10", "-6.90", "-6.95"):
+            live["/sys/livedata/site_load_p"] = load
+            self.clock.now += 300
+            restarted.poll_once()
+        self.assertEqual(
+            self.rows("SELECT kind, detail FROM events WHERE kind = 'home_below_zero' ORDER BY id"),
+            [("home_below_zero", "-6.86 kW"), ("home_below_zero", "-6.90 kW")],
+        )
+        stored = [load for (load,) in self.rows("SELECT site_load_p FROM site ORDER BY ts")]
+        self.assertEqual(stored[1:3], [-6.86, -7.1], "the readings are stored as they came")
+
     def test_editing_configured_host_overrides_a_remembered_address(self):
         conn = store.connect(self.db)
         store.set_meta(conn, "configured_host", "192.168.1.10")

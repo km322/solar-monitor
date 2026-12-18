@@ -7,7 +7,7 @@ export const isNum = (value) => typeof value === "number" && Number.isFinite(val
 export function fmtKw(value) {
   if (!isNum(value)) return "--";
   if (value === 0) return "0";
-  return value < 1 ? value.toFixed(2) : value.toFixed(1);
+  return Math.abs(value) < 1 ? value.toFixed(2) : value.toFixed(1);
 }
 
 export function fmtKwh(value) {
@@ -43,6 +43,18 @@ const isSameDay = (ts, nowTs) => new Date(ts * 1000).toDateString() === new Date
 export function fmtWhen(ts, nowTs) {
   if (isSameDay(ts, nowTs)) return `today at ${fmtTime(ts)}`;
   return `${fmtShortDay(new Date(ts * 1000))} at ${fmtTime(ts)}`;
+}
+
+/**
+ * "today at 5:40 AM", "yesterday at 5:40 AM", or "Tue, Dec 9 at 5:40 AM": for times in the past week or so,
+ * where a weekday alone could also be today's.
+ */
+export function fmtRecent(ts, nowTs) {
+  if (isSameDay(ts, nowTs)) return `today at ${fmtTime(ts)}`;
+  const yesterday = new Date(nowTs * 1000);
+  yesterday.setDate(yesterday.getDate() - 1);
+  if (isSameDay(ts, yesterday.getTime() / 1000)) return `yesterday at ${fmtTime(ts)}`;
+  return `${new Date(ts * 1000).toLocaleDateString(LOCALE, { weekday: "short", month: "short", day: "numeric" })} at ${fmtTime(ts)}`;
 }
 
 /** "10:08 AM" on nowTs's day, "Nov 26, 10:08 AM" otherwise. */

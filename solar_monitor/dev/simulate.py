@@ -8,7 +8,11 @@ Readings are produced in the PVS's own response shapes and stored through
 * a home load with morning and evening peaks,
 * a 6-hour Wi-Fi outage 10 days ago (shows as an "estimated" gap),
 * one panel that stopped producing 3 days ago (red) and one that stopped
-  communicating 3 days ago (orange).
+  communicating 3 days ago (orange),
+* two polls 2 days ago at 8 PM where home usage reads about -7 kW (a current
+  sensor reading backwards while the car charges), so the Home screen's "below
+  zero" banner can be seen. Only the power readings are wrong; the energy
+  counters keep counting the real usage.
 """
 
 from __future__ import annotations
@@ -17,7 +21,7 @@ import argparse
 import math
 import random
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -33,6 +37,10 @@ SILENT_PANEL = 11
 SHADED_PANELS = (14, 15)
 DEMO_HOST = "192.168.1.50"
 SEED = 7
+REVERSED_DAYS_AGO = 2
+REVERSED_HOUR = 20
+REVERSED_POLLS = 2
+CHARGER_KW = 7.0
 
 
 def _iso(ts: int) -> str:
@@ -68,6 +76,9 @@ def generate(db_path: Path, days: int, tz_name: str, end_ts: int | None = None) 
     start_ts = end_ts - days * 86400
     outage = (end_ts - 10 * 86400 + 9 * 3600, end_ts - 10 * 86400 + 15 * 3600)
     fault_start = end_ts - 3 * 86400
+    reversed_day = datetime.fromtimestamp(end_ts, tz).date() - timedelta(days=REVERSED_DAYS_AGO)
+    reversed_start = int(datetime(*reversed_day.timetuple()[:3], REVERSED_HOUR, tzinfo=tz).timestamp())
+    reversed_polls = range(reversed_start, reversed_start + REVERSED_POLLS * STEP, STEP)
 
     if db_path.exists():
         db_path.unlink()
@@ -95,6 +106,8 @@ def generate(db_path: Path, days: int, tz_name: str, end_ts: int | None = None) 
             store.record_poll(conn, ts, DEMO_HOST, None, error="PVSUnreachable: demo outage")
             continue
         readings = _site_readings(ts, total_kw, load_kw, counters, uptime)
+        if ts in reversed_polls:
+            _read_charger_backwards(readings, total_kw, load_kw)
         readings["inverters"] = inverters
         store.record_poll(conn, ts, DEMO_HOST, readings)
         written += 1
@@ -221,6 +234,19 @@ def _site_readings(ts: int, total_kw: float, load_kw: float, counters: _Counters
             },
         ],
     }
+
+
+def _read_charger_backwards(readings: dict, total_kw: float, load_kw: float) -> None:
+    """Make the power readings look like a consumption sensor reading the car charger backwards.
+
+    The PVS then reports about 7 kW sent to the grid and, since home usage is solar plus grid,
+    home usage of about -7 kW (it is evening, so solar is about zero).
+    """
+    net_kw = -CHARGER_KW + 0.05 * load_kw
+    home_kw = total_kw + net_kw
+    readings["livedata"]["/sys/livedata/site_load_p"] = f"{home_kw:.6f}"
+    readings["livedata"]["/sys/livedata/net_p"] = f"{net_kw:.6f}"
+    readings["meters"][1]["p3phsumKw"] = f"{net_kw:.6f}"
 
 
 def main(argv: list[str] | None = None) -> int:

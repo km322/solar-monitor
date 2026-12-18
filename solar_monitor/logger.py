@@ -13,8 +13,9 @@ Behavior (see docs/research-brief.md section 5):
   the configured serial before it is used.
 * Events are recorded for troubleshooting: the start of a run of failed polls
   (unreachable, wrong device, login failure, PVS error, unrecognized data or a
-  local error), reconnection, reboot, firmware change, address change and
-  unreadable device times.
+  local error), reconnection, reboot, firmware change, address change,
+  unreadable device times and the start of a run of home usage readings below
+  zero (``home_below_zero``: a current sensor reading backwards).
 """
 
 from __future__ import annotations
@@ -175,6 +176,7 @@ class Logger:
         self._record_gateway_changes(ts, readings["gateway"])
         self._remember_host()
         self._check_device_times(ts, readings)
+        self._check_home_usage(ts)
         self.conn.commit()
         self._on_success(ts)
         log.info(
@@ -356,6 +358,21 @@ class Logger:
             if not self.device_times_unreadable:
                 store.add_event(self.conn, ts, "unreadable_device_times", f"for example {example!r}")
         self.device_times_unreadable = unreadable
+
+    def _check_home_usage(self, ts: int) -> None:
+        """Warn once per episode when the stored home usage reads below zero.
+
+        That is impossible, so a current sensor is reading backwards. The reading is stored
+        as it came (it is shown and flagged, never corrected); only its first poll is logged
+        and recorded as a ``home_below_zero`` event.
+        """
+        load = store.home_below_zero_started(self.conn, ts)
+        if load is None:
+            return
+        log.warning(
+            "home usage read below zero (%.2f kW); a current sensor is probably reading backwards", load
+        )
+        store.add_event(self.conn, ts, "home_below_zero", f"{load:.2f} kW")
 
     def _remember_host(self) -> None:
         """Store the address that worked, so a restart starts from it."""

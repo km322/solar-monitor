@@ -419,8 +419,11 @@ class JsonContractTests(unittest.TestCase):
                 "today",
                 "lifetime_production",
                 "money",
+                "reading_ts",
+                "home_alert",
             },
         )
+        self.assertKeys(data["home_alert"], {"now", "count", "lowest_kw", "last_ts", "days"})
         self.assertKeys(data["today"], {"production", "consumption", "net", "energy_mix"})
         money = data["money"]
         self.assertKeys(
@@ -782,7 +785,8 @@ class SignInTests(unittest.TestCase):
         for path in ("/", "/static/app.js", "/api/now", "/api/history?range=week", "/api/panels"):
             self.assertEqual(self.get(path, session)[0], 200, path)
         self.assertEqual(
-            json.loads(self.get("/api/session", session)[2]), {"sign_in": True, "check": False, "pge": False}
+            json.loads(self.get("/api/session", session)[2]),
+            {"sign_in": True, "check": False, "pge": False, "live": False},
         )
 
     def test_a_signed_in_browser_opening_the_sign_in_page_goes_to_the_dashboard(self):
@@ -978,7 +982,7 @@ class SignInOffTests(unittest.TestCase):
         status, headers, _ = request(base, "POST", "/logout", b"", {"Origin": base})
         self.assertEqual((status, headers["Location"]), (303, "/"))
         session = json.loads(get(base, "/api/session")[2])
-        self.assertEqual(session, {"sign_in": False, "check": False, "pge": False})
+        self.assertEqual(session, {"sign_in": False, "check": False, "pge": False, "live": False})
         self.assertFalse((Path(tmp.name) / auth.SECRET_FILE).exists())
 
 
@@ -1013,7 +1017,7 @@ class CheckTests(unittest.TestCase):
             self.assertEqual(json.loads(body), self.RESULT)
             self.assertEqual(len(self.calls), expected_calls)
         session = json.loads(get(base, "/api/session")[2])
-        self.assertEqual(session, {"sign_in": False, "check": True, "pge": False})
+        self.assertEqual(session, {"sign_in": False, "check": True, "pge": False, "live": False})
 
     def test_nothing_in_the_request_reaches_the_check(self):
         base = self.serve(self.check)
@@ -1076,6 +1080,78 @@ class CheckTests(unittest.TestCase):
             status, _, body = self.post(base)
         self.assertEqual(status, 500)
         self.assertEqual(json.loads(body), {"error": "internal error"})
+
+
+class FakeLive:
+    """Stands in for ``live.LiveFeed``: counts reads and can be made to wait."""
+
+    READING = {"ok": True, "ts": NOW, "solar_kw": 1.5, "home_kw": -6.86, "grid_kw": 6.86}
+
+    def __init__(self, gate=None):
+        self.reads = 0
+        self.gate = gate
+
+    def read(self):
+        self.reads += 1
+        if self.gate is not None:
+            self.gate.wait(10)
+        return self.READING
+
+
+class LiveTests(unittest.TestCase):
+    """``GET /api/live`` passes on the live feed's reading, when the server was given one."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db = Path(tmp.name) / "solar.db"
+        simulate.generate(self.db, days=1, tz_name="America/Los_Angeles", end_ts=NOW)
+
+    def serve(self, **kwargs) -> str:
+        return start_server(self.db, self.addCleanup, clock=lambda: NOW + 60, **kwargs)
+
+    def test_the_reading_is_passed_on_and_the_session_says_so(self):
+        feed = FakeLive()
+        base = self.serve(live=feed)
+        status, headers, body = get(base, "/api/live")
+        self.assertEqual((status, json.loads(body)), (200, FakeLive.READING))
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        self.assertEqual(feed.reads, 1)
+        self.assertTrue(json.loads(get(base, "/api/session")[2])["live"])
+
+    def test_without_a_feed_the_route_is_not_found(self):
+        base = self.serve()
+        self.assertEqual(get(base, "/api/live")[0], 404)
+        self.assertFalse(json.loads(get(base, "/api/session")[2])["live"])
+
+    def test_with_sign_in_on_only_a_signed_in_browser_gets_it(self):
+        feed = FakeLive()
+        base = self.serve(live=feed, login=LOGIN)
+        self.assertEqual(get(base, "/api/live")[0], 401)
+        self.assertEqual(feed.reads, 0)
+        _, headers, _ = request(base, "POST", "/login", signin_form(), {"Origin": base})
+        session = headers["Set-Cookie"].split(";", 1)[0]
+        status, _, body = request(base, "GET", "/api/live", headers={"Cookie": session})
+        self.assertEqual((status, json.loads(body)), (200, FakeLive.READING))
+
+    def test_a_slow_live_reading_does_not_hold_up_the_other_answers(self):
+        gate = threading.Event()
+        feed = FakeLive(gate)
+        base = self.serve(live=feed)
+        statuses = []
+        thread = threading.Thread(target=lambda: statuses.append(get(base, "/api/live")[0]))
+        thread.start()
+        try:
+            deadline = time.monotonic() + 10
+            while not feed.reads and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(feed.reads, 1)
+            self.assertEqual(get(base, "/api/now")[0], 200)
+            self.assertEqual(statuses, [])
+        finally:
+            gate.set()
+            thread.join(10)
+        self.assertEqual(statuses, [200])
 
 
 class PgeTests(unittest.TestCase):

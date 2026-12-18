@@ -19,6 +19,7 @@ from solar_monitor.pvs import (
     PVSAuthError,
     PVSClient,
     PVSHTTPError,
+    PVSIdentityError,
     PVSUnreachable,
     Response,
     check_allowed_request,
@@ -222,6 +223,34 @@ class ClientTests(unittest.TestCase):
         self.mock.state.vars_queue = ["empty"]
         self.assertIn("/sys/livedata/pv_p", self.client.livedata())
         self.assertEqual(self.client.login_count, 2)
+
+    def test_before_login_runs_before_every_login_including_the_automatic_ones(self):
+        seen = []
+        client = PVSClient(
+            self.mock.address,
+            self.mock.state.serial,
+            clock=self.clock,
+            before_login=lambda c: seen.append((c, self.mock.state.login_attempts)),
+        )
+        client.livedata()
+        self.mock.state.expire_sessions()
+        client.livedata()
+        self.mock.state.vars_queue = [500]
+        client.livedata()
+        self.clock.now += SESSION_REFRESH_SECONDS + 1
+        client.livedata()
+        self.assertEqual(seen, [(client, n) for n in range(4)], "each runs before its login reaches the PVS")
+        self.assertEqual(self.mock.state.login_attempts, 4)
+
+    def test_before_login_can_stop_a_login_before_the_password_is_sent(self):
+        def refuse(client):
+            raise PVSIdentityError("not the configured PVS")
+
+        client = PVSClient(self.mock.address, self.mock.state.serial, before_login=refuse)
+        with self.assertRaises(PVSIdentityError):
+            client.livedata()
+        self.assertNotIn(("GET", "/auth?login"), self.mock.state.requests)
+        self.assertEqual((self.mock.state.login_attempts, client.login_count), (0, 0))
 
     def test_devices(self):
         self.assertEqual(len(self.client.inverters()), 2)

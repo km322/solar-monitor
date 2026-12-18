@@ -7,6 +7,10 @@ python3 -m solar_monitor.run --mock     # logger + dashboard against the practic
 With ``PGE_USERNAME`` and ``PGE_PASSWORD`` set, the dashboard also gets "Check against PG&E" and,
 in real mode, the service pulls PG&E's hourly data once a day (``pge_sync``). The demo has a
 pretend PG&E (``pge.DemoClient``) so the button can be tried without an account.
+
+While the logger runs (real and ``--mock``), the dashboard also gets live Home numbers
+(``live.LiveFeed``), read from the PVS at the address the logger currently uses. The demo
+and ``--no-logger`` have none.
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from . import auth, billing, check, discover, pge, store, web
 from .config import DEFAULT_CONFIG, Settings, load_settings, resolve_timezone
 from .energy import add_months
+from .live import LiveFeed
 from .logger import Logger
 from .pge_sync import PgeSync
 
@@ -300,6 +305,7 @@ def main(argv: list[str] | None = None) -> int:
         connection_test = functools.partial(check.diagnose, settings, db_path, logger, practice=args.demo)
         if settings.dashboard_login:
             log.info("dashboard sign-in is on")
+        live_feed = LiveFeed(lambda: logger.host, settings.serial) if logger is not None else None
         pge_sync = _pge(settings, args, db_path, tz)
         if pge_sync is not None:
             stack.callback(pge_sync.close)
@@ -316,6 +322,7 @@ def main(argv: list[str] | None = None) -> int:
                 login=settings.dashboard_login,
                 check=connection_test,
                 pge=pge_sync,
+                live=live_feed,
             )
 
         return _Supervisor(logger, pge=pge_sync).run(open_server, port)

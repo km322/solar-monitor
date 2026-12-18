@@ -30,6 +30,11 @@ from .pvs import livedata_time, meter_role, parse_msmt, to_float
 
 RAW_RETENTION_DAYS = 30
 LIVEDATA_MAX_AGE = 20 * 60
+# Home usage below this (kW) is impossible: a home cannot use less than nothing, so a reading
+# under it means a current sensor reads backwards (seen while the car charger runs). Readings
+# just under zero are rounding and meter noise, hence the margin. The logger, the Home screen,
+# the live feed and the Troubleshoot window all use this one value.
+NEGATIVE_HOME_KW = -0.1
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -320,6 +325,40 @@ def upsert_utility_hours(conn: sqlite3.Connection, hours: Iterable[Mapping], fet
     )
     conn.commit()
     return len(rows)
+
+
+def home_below_zero(conn: sqlite3.Connection, since: int) -> dict | None:
+    """Stored home usage readings below ``NEGATIVE_HOME_KW`` from ``since`` on, or None when there are none.
+
+    Returns ``count``, the ``lowest`` reading (kW) and ``last_ts``, the newest such reading's
+    time. The values are reported as stored, never corrected: they show a sensor fault.
+    ``site.ts`` is the table's primary key, so the time range is an index lookup.
+    """
+    row = conn.execute(
+        "SELECT COUNT(*), MIN(site_load_p), MAX(ts) FROM site WHERE ts >= ? AND site_load_p < ?",
+        (since, NEGATIVE_HOME_KW),
+    ).fetchone()
+    if not row[0]:
+        return None
+    return {"count": row[0], "lowest": row[1], "last_ts": row[2]}
+
+
+def home_below_zero_started(conn: sqlite3.Connection, ts: int) -> float | None:
+    """The home usage stored for ``ts`` when it is below zero and the site row before it was not.
+
+    That is the start of an episode of backwards readings. It looks at the stored rows, not
+    at memory, so a logger restarted in the middle of an episode does not report it again.
+    """
+    row = conn.execute("SELECT site_load_p FROM site WHERE ts = ?", (ts,)).fetchone()
+    load = row[0] if row else None
+    if load is None or load >= NEGATIVE_HOME_KW:
+        return None
+    previous = conn.execute(
+        "SELECT site_load_p FROM site WHERE ts < ? ORDER BY ts DESC LIMIT 1", (ts,)
+    ).fetchone()
+    if previous is not None and previous[0] is not None and previous[0] < NEGATIVE_HOME_KW:
+        return None
+    return load
 
 
 def window_samples(

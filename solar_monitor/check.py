@@ -7,7 +7,8 @@ Usage::
     python3 -m solar_monitor.check --mock          # practice run against a fake PVS
 
 The dashboard's Troubleshoot window runs the same test through ``diagnose``, which prints
-nothing and returns the results, plus what the logger last recorded, for the page to show.
+nothing and returns the results, plus what the logger last recorded (including home usage
+stored below zero this past week), for the page to show.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from pathlib import Path
 
 from . import discover, store
 from .api.common import PRODUCING_KW
+from .api.home_view import HOME_ALERT_DAYS
 from .config import DEFAULT_CONFIG, PROJECT_ROOT, Settings, load_settings
 from .pvs import (
     MIN_BUILD,
@@ -58,6 +60,12 @@ BALANCE_TOLERANCE_KW = 0.05
 STALE_SECONDS = 15 * 60
 PRACTICE_NIGHT_SECONDS = 4 * 3600
 METER_SUFFIX = {"production": "p", "consumption": "c"}
+HOME_BELOW_ZERO_EXPLANATION = (
+    "A home can't use less than nothing, so a sensor is reading wrong. This usually means a "
+    "current sensor on the PVS is reading backwards, often while something big like the car "
+    "charger runs. The Home and Grid numbers are off while it happens; PG&E's own meter and "
+    "your bill are not affected."
+)
 
 GUEST_NETWORK_HELP = """\
     This computer cannot reach the PVS. The most common cause is that the PVS
@@ -372,6 +380,9 @@ def show_live(live: dict[str, str], report: Report) -> None:
     report.reading("GRID", grid_phrase(net))
     if ess is not None:
         report.reading("BATTERY", fmt_kw(ess))
+    if load is not None and load < store.NEGATIVE_HOME_KW:
+        report.warn(f"Home usage reads below zero ({fmt_kw(load)}).")
+        report.info(HOME_BELOW_ZERO_EXPLANATION)
     stamp = livedata_time(live.get("/sys/livedata/time"))
     if stamp:
         age = datetime.now(UTC).timestamp() - stamp
@@ -505,13 +516,26 @@ def diagnose(
         "finished": "livedata" in readings,
         "steps": report.steps,
         "tips": list(SERVICE_TIPS) if report.failures else [],
-        "logger": logger_status(db_path, logger),
+        "logger": logger_status(db_path, logger, int(clock())),
     }
 
 
-def logger_status(db_path: Path, logger=None) -> dict:
-    """Whether the logger runs, the PVS address it uses, and its newest and newest good poll (database)."""
-    status = {"running": logger is not None, "address": None, "failures_in_a_row": 0, "polls": None}
+def logger_status(db_path: Path, logger=None, now: int | None = None) -> dict:
+    """What the logger is doing and has recorded, for the Troubleshoot window.
+
+    Whether it runs, the PVS address it uses, and from the database its newest and newest good
+    poll and ``home_below_zero``: None, or the stored home usage readings below zero in the
+    ``days`` before ``now`` (``count``, ``lowest_kw``, ``last_ts``) with ``explanation``, the
+    plain-English reason, since such readings mean a current sensor reads backwards.
+    """
+    now = int(time.time() if now is None else now)
+    status = {
+        "running": logger is not None,
+        "address": None,
+        "failures_in_a_row": 0,
+        "polls": None,
+        "home_below_zero": None,
+    }
     if logger is not None:
         status["address"] = logger.host
         status["failures_in_a_row"] = logger.failures
@@ -520,11 +544,26 @@ def logger_status(db_path: Path, logger=None) -> dict:
             conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=10)
             try:
                 status["polls"] = store.poll_status(conn)
+                status["home_below_zero"] = _home_below_zero(conn, now)
             finally:
                 conn.close()
         except sqlite3.Error as exc:
             status["error"] = f"Could not read the database: {exc}"
     return status
+
+
+def _home_below_zero(conn: sqlite3.Connection, now: int) -> dict | None:
+    """Home usage stored below zero in the past ``HOME_ALERT_DAYS`` days, worded for the dialog."""
+    found = store.home_below_zero(conn, now - HOME_ALERT_DAYS * 86400)
+    if found is None:
+        return None
+    return {
+        "count": found["count"],
+        "lowest_kw": round(found["lowest"], 2),
+        "last_ts": found["last_ts"],
+        "days": HOME_ALERT_DAYS,
+        "explanation": HOME_BELOW_ZERO_EXPLANATION,
+    }
 
 
 def save_readings(readings: dict) -> Path:

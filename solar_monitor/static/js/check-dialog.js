@@ -1,7 +1,7 @@
 /** The Troubleshoot window: runs the connection test on the solar computer and explains what it found. */
 
 import { $, el, icon, setChildren } from "./dom.js";
-import { fmtKwh, fmtSince, fmtWatts, isNum, plural } from "./format.js";
+import { fmtKw, fmtKwh, fmtSince, fmtWatts, isNum, plural } from "./format.js";
 import { postJSON } from "./state.js";
 
 const dialog = $("check-dialog");
@@ -90,6 +90,9 @@ function verdict(result, logger) {
     return ["fail", `${failures} ${plural(failures, "problem", "problems")} found`, `${where}${helped ? "What to try is under it." : "The details are under it."}`];
   }
   if (logger.headline) return ["warn", ...logger.headline];
+  if (result.logger && result.logger.home_below_zero) {
+    return ["warn", "Working, but home use read below zero", "The connection test passed, but a sensor has been reading wrong. The background service section below says what that means."];
+  }
   if (warnings) {
     return ["warn", `Working, with ${warnings} ${plural(warnings, "warning", "warnings")}`, "The solar computer reached the PVS and read its data. Some warnings are normal at night."];
   }
@@ -106,7 +109,7 @@ function render(result) {
   const steps = result.steps || [];
   setChildren($("cd-body"), [
     verdictCard(kind, title, text, practice),
-    section("Background service", [loggerRow(logger)]),
+    section("Background service", [loggerRow(logger), belowZeroRow((result.logger || {}).home_below_zero, nowTs)]),
     section("Connection test", [
       el("ol", { className: "cd-steps" }, steps.map((step, index) => stepRow(step, index, nowTs))),
       result.finished === false ? el("p", { className: "cd-stopped", text: "The test stopped here, so the remaining steps did not run." }) : null,
@@ -222,6 +225,22 @@ function loggerRow({ kind, title, facts, note }) {
       note ? el("p", { className: "cd-note", text: note }) : null,
     ]),
   ]);
+}
+
+/** Home usage the logger stored below zero this past week (a current sensor reading backwards), if any. */
+function belowZeroRow(found, nowTs) {
+  if (!found) return null;
+  const period = found.days === 7 ? "past week" : `past ${found.days} days`;
+  return loggerRow({
+    kind: "warn",
+    title: "Home use read below zero",
+    facts: [
+      [`Times in the ${period}`, String(found.count)],
+      ["Lowest", `${fmtKw(found.lowest_kw).replace("-", "\u2212")} kW`],
+      ["Last seen", at(found.last_ts, nowTs)],
+    ],
+    note: found.explanation,
+  });
 }
 
 function foot(result) {

@@ -1,9 +1,13 @@
-/** Entry point: picks the view from the URL hash, refreshes it every minute, and re-fits it on resize. */
+/**
+ * Entry point: picks the view from the URL hash, refreshes it every minute, and re-fits it on resize.
+ * Home's power numbers also follow live readings every few seconds while it is shown (live.js).
+ */
 
 import * as checkDialog from "./js/check-dialog.js";
 import { $ } from "./js/dom.js";
 import * as historyView from "./js/history.js";
 import * as home from "./js/home.js";
+import * as live from "./js/live.js";
 import * as panelDialog from "./js/panel-dialog.js";
 import * as panels from "./js/panels.js";
 import * as pgeDialog from "./js/pge-dialog.js";
@@ -35,6 +39,7 @@ function showView(view) {
   for (const section of document.querySelectorAll(".view")) section.hidden = section.id !== `view-${view}`;
   hideTooltip();
   closePopover();
+  live.sync();
   refresh();
 }
 
@@ -54,7 +59,7 @@ function refreshIfMissed() {
 
 /**
  * Show Troubleshoot when the server can run the connection test, and Check against PG&E when it has a
- * PG&E sign-in (Sign out shows by itself when sign-in is on).
+ * PG&E sign-in (Sign out shows by itself when sign-in is on). Live readings start when the server has them.
  */
 async function showSessionControls() {
   try {
@@ -62,6 +67,7 @@ async function showSessionControls() {
     $("check-open").hidden = !session.check;
     $("pge-open").hidden = !session.pge;
     $("footer-tools").hidden = !(session.check || session.pge);
+    live.setAvailable(session.live);
   } catch (error) {
     console.warn(error);
   }
@@ -78,6 +84,7 @@ function onResize() {
 }
 
 initOverlays(refreshIfMissed);
+live.init(home.showLive);
 historyView.init();
 panels.init();
 panelDialog.init(refreshIfMissed);
@@ -86,6 +93,7 @@ pgeDialog.init(refreshIfMissed);
 window.addEventListener("hashchange", route);
 window.addEventListener("resize", onResize);
 document.addEventListener("visibilitychange", () => {
+  live.sync();
   if (!document.hidden) refresh();
 });
 route();

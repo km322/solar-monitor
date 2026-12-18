@@ -4,11 +4,14 @@ Routes:
 
 * ``/`` and ``/static/*``: the single-page dashboard (``solar_monitor/static``).
 * ``/api/now``: Home screen data.
+* ``/api/live``: the PVS's live solar, home and grid power, read every few seconds for an open
+  Home screen (``live.LiveFeed``, which ``run.py`` hands the server while the logger runs; ``404``
+  without one). It reaches the network, so it is not held behind the other API answers.
 * ``/api/history?range=day|week|month|year|lifetime&date=YYYY-MM-DD``: History charts.
 * ``/api/panels``: Panels screen.
 * ``/api/panels/<serial>``: one panel's 7-day history and today's power curve.
-* ``/api/session``: whether sign-in is on, whether the Troubleshoot window can run a check and
-  whether the "Check against PG&E" window is on.
+* ``/api/session``: whether sign-in is on, whether the Troubleshoot window can run a check,
+  whether the "Check against PG&E" window is on and whether ``/api/live`` is available.
 * ``/login`` (``GET`` the form, ``POST`` to sign in) and ``POST /logout``: see ``auth``.
 * ``POST /api/check``: run the connection test. The server is given the one function this
   runs (``run.py`` passes the connection test); the request cannot add to or change it.
@@ -25,8 +28,8 @@ browser sends from another website is refused (``same_origin``). Every other wri
 gets ``501``.
 
 Each request opens its own SQLite connection, so the server can run beside the logger.
-API answers are computed one at a time; static files, the connection test and PG&E pulls run
-alongside them.
+API answers are computed one at a time; static files, live readings, the connection test and
+PG&E pulls run alongside them.
 Only requests addressed to an IP address, ``localhost`` or a ``.local`` name are answered,
 so a web page that rebinds its own name to this computer cannot read the dashboard.
 Every response carries ``X-Dashboard-Version``, a hash of the static files, so an open page
@@ -193,7 +196,8 @@ class DashboardServer(ThreadingHTTPServer):
     """HTTP server holding what handlers need: database, time zone, clock, static version, sign-in and check.
 
     ``sessions`` is None when sign-in is off; ``check`` is None when no connection test is available;
-    ``pge`` is None when the PG&E check is off.
+    ``pge`` is None when the PG&E check is off; ``live`` (anything with a ``read()`` that returns a
+    JSON-able dict, in practice ``live.LiveFeed``) is None when there are no live readings.
     """
 
     daemon_threads = True
@@ -211,6 +215,7 @@ class DashboardServer(ThreadingHTTPServer):
         sessions: auth.Sessions | None = None,
         check: Callable[[], dict] | None = None,
         pge: PgeSync | None = None,
+        live=None,
     ):
         super().__init__(address, DashboardHandler)
         self.db_path = db_path
@@ -223,6 +228,7 @@ class DashboardServer(ThreadingHTTPServer):
         self.throttle = auth.Throttle(clock)
         self.check = SharedRun(check) if check else None
         self.pge = pge
+        self.live = live
         self.static_version = static_version()
 
     def handle_error(self, request, client_address):
@@ -265,6 +271,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._static("index.html")
             elif path.startswith("/static/"):
                 self._static(path[len("/static/") :])
+            elif path == "/api/live":
+                self._live()
             elif path.startswith("/api/"):
                 self._api(path, parse_qs(url.query))
             else:
@@ -426,6 +434,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         self._api("/api/pge", {})
 
+    def _live(self):
+        """The live reading, outside ``API_LOCK``: it may wait a few seconds for the PVS."""
+        if self.server.live is None:
+            self._json(404, {"error": "not found"})
+        else:
+            self._json(200, self.server.live.read())
+
     def _redirect(self, location: str, cookie: str | None = None):
         self.send_response(303)
         self.send_header("Location", location)
@@ -447,6 +462,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 "sign_in": self.server.sessions is not None,
                 "check": self.server.check is not None,
                 "pge": self.server.pge is not None,
+                "live": self.server.live is not None,
             }
         if path == "/api/pge" and self.server.pge is None:
             return 404, {"error": "not found"}
@@ -538,13 +554,15 @@ def make_server(
     login: tuple[str, str] | None = None,
     check: Callable[[], dict] | None = None,
     pge: PgeSync | None = None,
+    live=None,
 ) -> DashboardServer:
     """Create the dashboard server (call ``serve_forever()`` to run it).
 
     ``home_url`` is the address a request sent to another name is pointed to. ``login`` is the
     ``(username, password)`` that turns sign-in on; its cookie key is kept next to the database.
     ``check`` is the connection test ``POST /api/check`` runs, taking no arguments. ``pge`` turns
-    on the "Check against PG&E" routes.
+    on the "Check against PG&E" routes. ``live`` is the live feed ``GET /api/live`` reads (an
+    object with ``read()``, so this module never loads the PVS client itself).
     """
     store.connect(db_path).close()
     sessions = None
@@ -552,5 +570,5 @@ def make_server(
         secret = auth.load_secret(Path(db_path).resolve().parent / auth.SECRET_FILE)
         sessions = auth.Sessions(login, secret, clock)
     return DashboardServer(
-        (host, port), db_path, tz, site_name, clock, household, home_url, sessions, check, pge
+        (host, port), db_path, tz, site_name, clock, household, home_url, sessions, check, pge, live
     )

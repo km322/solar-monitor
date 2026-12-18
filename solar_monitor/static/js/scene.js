@@ -402,14 +402,48 @@ function sceneProblems(panelsData) {
   return new Map(panelIssues(panelsData).filter((issue) => issue.tone !== "neutral").map((issue) => [issue.panel.sn, { tone: issue.tone, iconName: issue.icon }]));
 }
 
+const sceneMode = (holder) => (holder.clientWidth >= WIDE_SCENE_PX ? "wide" : "compact");
+
+/** Everything about the scene but its numbers: when this is unchanged, new numbers can be written in place. */
+function sceneShape(now, mode) {
+  const phase = scenePhase(now);
+  return [mode, phase, now.has_consumption, madeTodayMode(now), now.grid_direction, solarFlowing(now, isLive(phase))].join("|");
+}
+
 /** Draw the scene for /api/now into holder (wide or compact by its width) and fill or hide the phone readout. */
 export function drawScene(holder, readout, now, panelsData) {
   if (!now) return;
-  const mode = holder.clientWidth >= WIDE_SCENE_PX ? "wide" : "compact";
+  const mode = sceneMode(holder);
   const panels = panelsData && panelsData.panels.length ? [...panelsData.panels].sort((a, b) => a.number - b.number) : null;
   const svg = buildScene(now, mode, sceneProblems(panelsData), panels);
   holder.replaceChildren(svg);
+  holder.dataset.shape = sceneShape(now, mode);
   fitChips(svg);
   readout.hidden = mode !== "compact";
   if (mode === "compact") buildReadout(readout, now);
+}
+
+/**
+ * Show new power numbers (a live reading). When only the numbers changed they are written into the
+ * drawn scene, so the flow animations keep running smoothly; otherwise the scene is drawn again.
+ */
+export function updateScene(holder, readout, now, panelsData) {
+  if (!now) return;
+  const mode = sceneMode(holder);
+  const svg = holder.querySelector("svg.scene");
+  if (!svg || holder.dataset.shape !== sceneShape(now, mode)) {
+    drawScene(holder, readout, now, panelsData);
+    return;
+  }
+  const phase = scenePhase(now);
+  svg.setAttribute("aria-label", sceneLabel(now, phase));
+  const values = { home: fmtKw(now.home_kw), grid: fmtKw(now.grid_kw) };
+  if (!madeTodayMode(now)) values.solar = fmtKw(now.solar_kw);
+  for (const [kind, text] of Object.entries(values)) {
+    const chipValue = svg.querySelector(`.chip-${kind} .chip-value`);
+    if (chipValue && chipValue.firstChild) chipValue.firstChild.nodeValue = text;
+    const readoutValue = readout.querySelector(`.ro-${kind} .ro-value`);
+    if (readoutValue && readoutValue.firstChild) readoutValue.firstChild.nodeValue = text;
+  }
+  fitChips(svg);
 }

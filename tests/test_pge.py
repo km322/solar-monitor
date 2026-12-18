@@ -8,10 +8,12 @@ import dataclasses
 import importlib.util
 import json
 import sqlite3
+import ssl
 import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -73,6 +75,34 @@ def write_pge(conn, start: int, nets: list[float | None], cost: float | None = N
 
 def idle_status() -> dict:
     return {"state": "idle"}
+
+
+def caused_by(error: BaseException, cause: BaseException) -> BaseException:
+    """``error`` as if raised with ``raise error from cause``."""
+    error.__cause__ = cause
+    return error
+
+
+def unverified_certificate() -> ssl.SSLCertVerificationError:
+    """The ``ssl`` module's error when Python has no certificate authorities to check a site against."""
+    return ssl.SSLCertVerificationError(
+        1,
+        "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: "
+        "unable to get local issuer certificate (_ssl.c:1032)",
+    )
+
+
+def certificate_error():
+    """aiohttp's error for it, as on a python.org Python whose Install Certificates.command never ran.
+
+    Its text is the one seen on a real Mac: "Cannot connect to host myaccount.pge.com:443 ssl:True
+    [SSLCertVerificationError: (1, '[SSL: CERTIFICATE_VERIFY_FAILED] ...')]".
+    """
+    import aiohttp
+
+    key = types.SimpleNamespace(host="myaccount.pge.com", port=443, is_ssl=True, ssl=True)
+    reason = unverified_certificate()
+    return caused_by(aiohttp.ClientConnectorCertificateError(key, reason), reason)
 
 
 class StoreTests(DatabaseTestCase):
@@ -908,6 +938,62 @@ class OpowerClientTests(unittest.TestCase):
                     self.run_client(steps)
                 self.assertEqual(str(caught.exception), message)
 
+    def test_a_certificate_python_cannot_check_is_a_setup_problem_that_says_what_to_run(self):
+        import aiohttp
+        from opower.exceptions import ApiException
+
+        def through_opower(wrapper, cause):
+            return caused_by(wrapper(cause), cause)
+
+        cert = certificate_error()
+        chains = {
+            "wrapped by opower's sign-in": through_opower(self.opower.CannotConnect, cert),
+            "wrapped by opower's data requests": caused_by(
+                ApiException(f"Client Error: {cert}", url="https://pge.opower.com/ei/x?token=t"), cert
+            ),
+            "wrapped by opower's code step": caused_by(
+                self.opower.CannotConnect(f"MFA option selection failed: {cert}"), cert
+            ),
+            "aiohttp's own": cert,
+            "only the ssl module's": through_opower(self.opower.CannotConnect, unverified_certificate()),
+        }
+        for name, error in chains.items():
+            with self.subTest(name):
+                self.login_error = error
+
+                async def steps(client):
+                    await client.login({"saved": True})
+
+                with self.assertRaises(PgeUnavailable) as caught:
+                    self.run_client(steps)
+                self.assertFalse(caught.exception.retryable)
+                self.assertEqual(str(caught.exception), pge.CERTIFICATE_HINT)
+        key = types.SimpleNamespace(host="myaccount.pge.com", port=443, is_ssl=True, ssl=True)
+        handshake = ssl.SSLError(1, "[SSL: SSLV3_ALERT_HANDSHAKE_FAILURE] handshake failure")
+        refused = aiohttp.ClientConnectorSSLError(key, handshake)
+        self.login_error = through_opower(self.opower.CannotConnect, refused)
+
+        async def steps(client):
+            await client.login({"saved": True})
+
+        with self.assertRaises(PgeUnavailable) as caught:
+            self.run_client(steps)
+        self.assertTrue(caught.exception.retryable, "other secure-connection trouble is worth trying again")
+        self.assertNotEqual(str(caught.exception), pge.CERTIFICATE_HINT)
+
+    def test_the_places_to_send_a_code_are_shown_without_stray_spaces(self):
+        self.handler.options = {"Email": "u***@example.com\n", "Phone": " (***)***-0721", "Text": "  "}
+
+        async def steps(client):
+            with self.assertRaises(NeedsCode) as caught:
+                await client.login(None)
+            await client.choose("Phone")
+            return caught.exception.options
+
+        options = self.run_client(steps)
+        self.assertEqual(options, {"Email": "u***@example.com", "Phone": "(***)***-0721", "Text": "Text"})
+        self.assertEqual(self.handler.calls, [("select", "Phone")], "the id goes back to PG&E as it came")
+
     def test_hourly_reads_of_the_electric_account_become_hours(self):
         tz = timezone(timedelta(hours=-8))
         start = datetime(2026, 11, 10, 8, tzinfo=tz)
@@ -1011,6 +1097,7 @@ class RealOpowerSignInTests(unittest.TestCase):
 
         self.aiohttp = aiohttp
         self.login_answer = self.answer(FRONTDOOR)
+        self.connect_error = None
         self.page_status = None
         self.aura_cookie = True
         self.page = "<html>maintenance</html>"
@@ -1037,6 +1124,8 @@ class RealOpowerSignInTests(unittest.TestCase):
             from multidict import CIMultiDict, CIMultiDictProxy
             from yarl import URL
 
+            if test.connect_error is not None:
+                raise test.connect_error
             if test.page_status is not None:
                 info = test.aiohttp.RequestInfo(URL(url), method, CIMultiDictProxy(CIMultiDict()), URL(url))
                 raise test.aiohttp.ClientResponseError(info, (), status=test.page_status, message="Error")
@@ -1110,6 +1199,37 @@ class RealOpowerSignInTests(unittest.TestCase):
         self.assertEqual(status["last_error"], expected)
         self.assertNotIn(SECRET_SID, "\n".join(logs.output) + json.dumps(status))
 
+    def test_a_python_without_certificates_is_told_how_to_install_them(self):
+        self.connect_error = certificate_error()
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "solar.db"
+            store.connect(db).close()
+            sync = PgeSync(db, LA, lambda: OpowerClient("user@example.com", "secret pw"), timeout=20)
+            try:
+                with self.assertLogs("solar_monitor.pge", "WARNING") as logs:
+                    status = sync.sync()
+            finally:
+                sync.close()
+        self.assertEqual(status["last_error"], pge.CERTIFICATE_HINT)
+        self.assertNotIn("CERTIFICATE_VERIFY_FAILED", "\n".join(logs.output) + json.dumps(status))
+        self.assertIn("Install Certificates.command", logs.output[-1])
+
+    def test_pg_e_s_places_to_send_a_code_come_without_stray_spaces(self):
+        # As seen on pge.com: the phone number came with a space in front of it.
+        mfa = {"retMessage": "verifymfa :", "EmailVal": "k***@example.com", "PhoneVal": " (***)***-0721"}
+        self.login_answer = {"state": "SUCCESS", "returnValue": {"returnValue": mfa}}
+
+        async def scenario():
+            client = OpowerClient("user@example.com", "secret pw")
+            try:
+                with self.assertRaises(NeedsCode) as caught:
+                    await client.login(None)
+                return caught.exception.options
+            finally:
+                await client.close()
+
+        self.assertEqual(asyncio.run(scenario()), {"Email": "k***@example.com", "Phone": "(***)***-0721"})
+
     def test_opower_s_own_warnings_are_kept_out_of_the_log(self):
         # They name full account numbers ("Could not get an Opower token for billing account ...") and can
         # carry PG&E's raw replies; the app logs its own summary of every failure instead.
@@ -1150,9 +1270,10 @@ class FakeHandler:
     def __init__(self):
         self.calls = []
         self.right_code = "123456"
+        self.options = {"Email": "u***@example.com"}
 
     async def async_get_mfa_options(self):
-        return {"Email": "u***@example.com"}
+        return dict(self.options)
 
     async def async_select_mfa_option(self, option_id):
         self.calls.append(("select", option_id))

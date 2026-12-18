@@ -16,7 +16,8 @@ Clients raise only this module's exceptions:
 * ``NeedsCode``: PG&E wants a one-time sign-in code; ``options`` says where it can send it.
 * ``LoginRejected``: a wrong username or password, or a wrong or expired code.
 * ``PgeUnavailable``: network trouble, PG&E site errors or replies that cannot be read
-  (worth trying again later), or, with ``retryable`` False, a setup problem to fix first.
+  (worth trying again later), or, with ``retryable`` False, a setup problem to fix first,
+  such as a Python that can't check website certificates (``CERTIFICATE_HINT``).
 
 Their messages end up in the log and in the dashboard, so they never carry more of an
 address than its host name (PG&E's sign-in redirect has a session token in its query
@@ -35,7 +36,7 @@ import random
 import re
 import sqlite3
 import time
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -60,6 +61,14 @@ INSTALL_HINT = (
     "The PG&E check needs the opower package, which is not installed. On the Mac that runs the "
     "dashboard, run python3 -m pip install opower in Terminal, then restart the service."
 )
+# python.org's Python for macOS comes without the list of certificate authorities it needs to trust
+# websites until its "Install Certificates.command" is run; until then every secure connection fails.
+CERTIFICATE_HINT = (
+    "Python on this Mac can't check PG&E's security certificate, so it won't connect. In Finder, open "
+    "Applications, then the Python folder (for example Python 3.14), and double-click Install "
+    "Certificates.command (once). Then restart the service."
+)
+SSL_CERTIFICATE_ERROR = ("ssl", "SSLCertVerificationError")
 
 DEMO_OPTIONS = {"Email": "d***@example.com", "Phone": "(***) ***-0123"}
 DEMO_CODE = "123456"
@@ -206,20 +215,43 @@ def aggregate_reads(reads: Iterable[Any]) -> list[UtilityHour]:
     return hours
 
 
-def _http_answer(error: BaseException | str, http_error: type | None) -> BaseException | None:
-    """The ``http_error`` (aiohttp's error answer) behind ``error``: opower wraps it in its own errors."""
-    if http_error is None:
-        return None
+def _chain(error: BaseException | str) -> Iterator[BaseException]:
+    """``error`` and the errors behind it: their causes and the errors they wrap.
+
+    opower wraps aiohttp's errors in its own (``CannotConnect(err) from err``), and aiohttp
+    wraps the ``ssl`` module's the same way, so the error that says what went wrong can be a
+    few levels down.
+    """
     pending, seen = [error], set()
     while pending:
         item = pending.pop()
         if not isinstance(item, BaseException) or id(item) in seen:
             continue
-        if isinstance(item, http_error):
-            return item
         seen.add(id(item))
+        yield item
         pending.extend([item.__cause__, *item.args])
-    return None
+
+
+def _http_answer(error: BaseException | str, http_error: type | None) -> BaseException | None:
+    """The ``http_error`` (aiohttp's error answer) behind ``error``: opower wraps it in its own errors."""
+    if http_error is None:
+        return None
+    return next((item for item in _chain(error) if isinstance(item, http_error)), None)
+
+
+def _certificate_failure(error: BaseException, certificate_error: type) -> bool:
+    """Whether ``error`` comes from this Python failing to verify a website's certificate.
+
+    aiohttp raises ``certificate_error`` (its ``ClientConnectorCertificateError``) for that.
+    The ``ssl`` module's own error counts too, in case aiohttp ever wraps it differently; it
+    is recognized by name because the dashboard's code may not import network modules such
+    as ``ssl`` (``tests/test_web.py`` checks).
+    """
+    return any(
+        isinstance(item, certificate_error)
+        or any((kind.__module__, kind.__name__) == SSL_CERTIFICATE_ERROR for kind in type(item).__mro__)
+        for item in _chain(error)
+    )
 
 
 def _reason(error: BaseException | str, http_error: type | None = None) -> str:
@@ -253,6 +285,15 @@ def _turned_down(error: BaseException, http_error: type) -> bool:
     trouble, worth trying again, and no reason to say the password is wrong.
     """
     return str(error).startswith(REJECTION_PREFIXES) and _http_answer(error, http_error) is None
+
+
+def _option_labels(options: dict | None) -> dict[str, str]:
+    """PG&E's places to send a code, as shown on the buttons: labels without stray spaces.
+
+    PG&E's labels can come with spaces around them (`` (***)***-0721``). The ids go back to
+    PG&E as they came; a label that is only spaces shows its id ("Phone") instead.
+    """
+    return {str(key): str(label).strip() or str(key) for key, label in (options or {}).items()}
 
 
 def _modules():
@@ -299,20 +340,28 @@ class OpowerClient:
         return self._session
 
     async def _guarded(self, call: Callable[[], Awaitable]):
-        """Await ``call()``, turning opower's and aiohttp's errors into this module's exceptions."""
+        """Await ``call()``, turning opower's and aiohttp's errors into this module's exceptions.
+
+        A certificate that can't be checked is a setup problem on this Mac, not PG&E being
+        down, so it is not retryable and says how to fix it, whatever opower wrapped it in.
+        """
         aiohttp, opower, api_exception = _modules()
         http_error = aiohttp.ClientResponseError
         try:
             return await call()
-        except opower.InvalidAuth as exc:
-            if _turned_down(exc, http_error):
-                raise LoginRejected(_reason(exc)) from exc
-            raise PgeUnavailable(_reason(exc, http_error)) from exc
-        except (api_exception, opower.CannotConnect, aiohttp.ClientError, TimeoutError) as exc:
-            # An ApiException's first line is its message; the address and PG&E's reply follow it.
-            raise PgeUnavailable(_reason(exc, http_error)) from exc
-        except (KeyError, TypeError, ValueError) as exc:
-            raise PgeUnavailable(f"an unexpected reply from PG&E ({type(exc).__name__})") from exc
+        except Exception as exc:
+            if _certificate_failure(exc, aiohttp.ClientConnectorCertificateError):
+                raise PgeUnavailable(CERTIFICATE_HINT, retryable=False) from exc
+            if isinstance(exc, opower.InvalidAuth):
+                if _turned_down(exc, http_error):
+                    raise LoginRejected(_reason(exc)) from exc
+                raise PgeUnavailable(_reason(exc, http_error)) from exc
+            if isinstance(exc, (api_exception, opower.CannotConnect, aiohttp.ClientError, TimeoutError)):
+                # An ApiException's first line is its message; the address and PG&E's reply follow it.
+                raise PgeUnavailable(_reason(exc, http_error)) from exc
+            if isinstance(exc, (KeyError, TypeError, ValueError)):
+                raise PgeUnavailable(f"an unexpected reply from PG&E ({type(exc).__name__})") from exc
+            raise
 
     async def login(self, login_data: dict | None) -> None:
         """Sign in; ``login_data`` from an earlier ``submit_code`` skips the one-time code."""
@@ -325,7 +374,7 @@ class OpowerClient:
         except opower.MfaChallenge as challenge:
             self._handler = challenge.handler
             options = await self._guarded(self._handler.async_get_mfa_options)
-            raise NeedsCode({str(key): str(label) for key, label in (options or {}).items()}) from None
+            raise NeedsCode(_option_labels(options)) from None
         self._opower = client
 
     async def choose(self, option_id: str) -> None:

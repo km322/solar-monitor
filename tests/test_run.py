@@ -474,9 +474,10 @@ class ServiceSmokeTests(unittest.TestCase):
         self.assertEqual(returncode, 0, stderr)
         self.assertNotIn("Traceback", stderr)
         self.assertEqual(key_mode, 0o600)
-        signed_out, session, result = replies
+        signed_out, session, result, live = replies
         self.assertEqual(signed_out, 401)
-        self.assertEqual(session, {"sign_in": True, "check": True, "pge": True})
+        self.assertEqual(live, 404)
+        self.assertEqual(session, {"sign_in": True, "check": True, "pge": True, "live": False})
         self.assertTrue(result["practice"])
         self.assertEqual((result["failures"], result["finished"]), (0, True))
         self.assertFalse(result["logger"]["running"])
@@ -487,15 +488,22 @@ class ServiceSmokeTests(unittest.TestCase):
             data = Path(tmp) / "data"
             replies, returncode, stderr = self.start_and_stop(data, "--mock", env, self.sign_in_and_check)
         self.assertEqual(returncode, 0, stderr)
-        _, session, result = replies
-        self.assertEqual(session, {"sign_in": True, "check": True, "pge": False})
+        _, session, result, live = replies
+        self.assertEqual(session, {"sign_in": True, "check": True, "pge": False, "live": True})
+        self.assertTrue(live["ok"], live)
+        self.assertEqual(
+            set(live),
+            {"ok", "ts", "solar_kw", "home_kw", "grid_kw", "grid_direction", "state", "message"}
+            | {"home_below_zero"},
+        )
         self.assertFalse(result["practice"])
         self.assertEqual((result["failures"], result["finished"]), (0, True))
         self.assertTrue(result["logger"]["running"])
         self.assertTrue(result["logger"]["address"].startswith("127.0.0.1:"), result["logger"])
 
     def sign_in_and_check(self, base: str) -> tuple:
-        """Signed out, the API refuses; signed in, it says what it can do and runs the check."""
+        """Signed out, the API refuses; signed in, it says what it can do, runs the check and
+        answers ``/api/live`` (its JSON, or the status when there is no live feed)."""
         opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
         try:
             opener.open(f"{base}/api/now", timeout=10)
@@ -512,7 +520,13 @@ class ServiceSmokeTests(unittest.TestCase):
         check_request = urllib.request.Request(f"{base}/api/check", data=b"", headers={"Origin": base})
         with opener.open(check_request, timeout=START_TIMEOUT) as response:
             result = json.loads(response.read())
-        return signed_out, session, result
+        try:
+            with opener.open(f"{base}/api/live", timeout=10) as response:
+                live = json.loads(response.read())
+        except urllib.error.HTTPError as error:
+            error.close()
+            live = error.code
+        return signed_out, session, result, live
 
     def schema(self, conn: sqlite3.Connection) -> list:
         return [
