@@ -1,4 +1,4 @@
-"""Shared reads and helpers for the dashboard queries: site counters, energy totals, rounding."""
+"""Shared reads and helpers for the dashboard queries: site counters, energy totals, number precision."""
 
 from __future__ import annotations
 
@@ -27,9 +27,34 @@ SITE_SERIES = ("production", "consumption", "net")
 log = logging.getLogger("solar_monitor.api")
 
 
-def rounded(value: float | None, digits: int = 2) -> float | None:
-    """``value`` rounded to ``digits`` places, keeping None (unknown) as None."""
-    return None if value is None else round(value, digits)
+PRECISION = 6
+"""Decimal places of every kW and kWh number the dashboard sends and shows: the PVS's own resolution.
+
+The PVS reports power and energy to the millionth (``6.856726``), so nothing is rounded away: a value
+the PVS sent comes back unchanged, and one made by adding or subtracting readings loses only the
+floating-point noise past that (``34.241000000000014`` becomes ``34.241``). Watts, a thousand times
+the kW, carry ``WATT_DECIMALS`` places for the same resolution.
+"""
+WATT_DECIMALS = PRECISION - 3
+
+
+def precise(value: float | None) -> float | None:
+    """A kW or kWh value at the full ``PRECISION``, only float noise removed; None (unknown) stays None."""
+    return None if value is None else _no_negative_zero(round(value, PRECISION))
+
+
+def precise_watts(watts: float | None) -> float | None:
+    """A power in watts at the same resolution (``WATT_DECIMALS`` places), only float noise removed."""
+    return None if watts is None else _no_negative_zero(round(watts, WATT_DECIMALS))
+
+
+def fmt_precise(value: float, decimals: int = PRECISION) -> str:
+    """Text for a kW or kWh value at the full ``PRECISION``: ``1,234.567890``, never ``-0.000000``."""
+    return f"{_no_negative_zero(round(value, decimals)):,.{decimals}f}"
+
+
+def _no_negative_zero(value: float) -> float:
+    return value + 0.0 if value == 0 else value
 
 
 def first_site_ts(conn: sqlite3.Connection) -> int | None:
@@ -133,7 +158,7 @@ def energy_totals(buckets: list[Bucket]) -> dict:
     totals = {}
     for series in SITE_SERIES:
         values = [b.values[series] for b in buckets if series in b.values]
-        totals[series] = rounded(sum(values)) if values else None
+        totals[series] = precise(sum(values)) if values else None
     totals["energy_mix"] = _energy_mix(totals["production"], totals["consumption"])
     return totals
 

@@ -24,7 +24,7 @@ from ..energy import (
     local_date,
     midnight,
 )
-from .common import PRODUCING_KW, STALE_SITE_SECONDS, panel_numbers, producing_since, rounded
+from .common import PRODUCING_KW, STALE_SITE_SECONDS, panel_numbers, precise, precise_watts, producing_since
 from .scales import panel_scale
 
 PANEL_FRESH_SECONDS = 15 * 60
@@ -133,8 +133,8 @@ def panels(conn: sqlite3.Connection, tz: ZoneInfo, now_ts: int) -> dict:
     return {
         "state": "offline" if not fleet.site_fresh else "producing" if fleet.producing else "resting",
         "panels": cards,
-        "total_power_w": sum(c["power_w"] for c in cards) if fleet.site_fresh else None,
-        "today_kwh": rounded(sum(c["today_kwh"] or 0.0 for c in cards)),
+        "total_power_w": precise_watts(sum(c["power_w"] for c in cards)) if fleet.site_fresh else None,
+        "today_kwh": precise(sum(c["today_kwh"] or 0.0 for c in cards)),
         "updated": fleet.newest_msmt,
         "last_site_update": last_site_update,
         "scale": {"power_w_max": scale["power_w_max"], "today_kwh_max": scale["daily_kwh_max"]},
@@ -197,8 +197,8 @@ def _card(
     return {
         "sn": row["sn"],
         "number": number,
-        "power_w": round((row["p_kw"] or 0.0) * 1000) if reporting_now else 0,
-        "today_kwh": rounded(today_kwh),
+        "power_w": precise_watts((row["p_kw"] or 0.0) * 1000) if reporting_now else 0,
+        "today_kwh": precise(today_kwh),
         "status": status,
     }
 
@@ -230,7 +230,7 @@ def panel_detail(conn: sqlite3.Connection, sn: str, tz: ZoneInfo, now_ts: int, d
         "SELECT msmt, p_kw FROM panel_readings WHERE sn = ? AND msmt >= ? ORDER BY msmt",
         (sn, midnight(today, tz)),
     ).fetchall()
-    curve = [{"t": r["msmt"], "w": round((r["p_kw"] or 0.0) * 1000)} for r in readings]
+    curve = [{"t": r["msmt"], "w": precise_watts((r["p_kw"] or 0.0) * 1000)} for r in readings]
     latest = conn.execute(
         "SELECT * FROM panel_readings WHERE sn = ? ORDER BY msmt DESC LIMIT 1", (sn,)
     ).fetchone()
@@ -239,16 +239,16 @@ def panel_detail(conn: sqlite3.Connection, sn: str, tz: ZoneInfo, now_ts: int, d
         "model": panel["model"],
         "last_report": latest["msmt"] if latest else None,
         "daily": [_day_json(day, *energy[day]) for day in recent_days],
-        "seven_day_average_kwh": rounded(sum(known) / len(counted)) if counted else None,
+        "seven_day_average_kwh": precise(sum(known) / len(counted)) if counted else None,
         "scale": panel_scale(conn, tz, now_ts),
         "today_curve": curve,
         "peak_w_today": max((point["w"] for point in curve), default=None),
         "details": None
         if latest is None
         else {
-            "lifetime_kwh": rounded(latest["lifetime_kwh"], 1),
+            "lifetime_kwh": precise(latest["lifetime_kwh"]),
             "temp_c": latest["temp_c"],
-            "dc_volts": rounded(latest["v_dc"], 1),
+            "dc_volts": None if latest["v_dc"] is None else round(latest["v_dc"], 1),
         },
     }
 
@@ -285,7 +285,7 @@ def _counts(
 
 
 def _day_json(day: date, kwh: float | None, estimated: bool) -> dict:
-    return {"date": day.isoformat(), "label": day.strftime("%a"), "kwh": rounded(kwh), "estimated": estimated}
+    return {"date": day.isoformat(), "label": day.strftime("%a"), "kwh": precise(kwh), "estimated": estimated}
 
 
 def _panel_latest(conn: sqlite3.Connection) -> list[sqlite3.Row]:

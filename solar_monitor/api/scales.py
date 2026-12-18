@@ -13,7 +13,7 @@ from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
 from ..energy import GAP_SECONDS, PANEL_MAX_KW, counter_deltas, local_date, span_buckets
-from .common import fill_site_buckets, first_site_ts, panel_numbers, rounded
+from .common import fill_site_buckets, first_site_ts, panel_numbers, precise, precise_watts
 
 SCALE_CACHE_SECONDS = 15 * 60
 SCALE_HISTORY_DAYS = 730
@@ -84,7 +84,7 @@ def history_extent(conn: sqlite3.Connection, range_kind: str, tz: ZoneInfo, toda
         ]
         if not values:
             return None
-        return rounded(max(max(values), system_floor_kwh(conn, granularity)))
+        return precise(max(max(values), system_floor_kwh(conn, granularity)))
 
     return _cached(conn, ("history", range_kind, str(tz), today.isoformat()), compute)
 
@@ -131,8 +131,8 @@ def panel_scale(conn: sqlite3.Connection, tz: ZoneInfo, now_ts: int) -> dict:
             if per_day:
                 best = max(best, max(per_day.values()))
         return {
-            "power_w_max": round(max(power or 0.0, PANEL_RATED_KW) * 1000),
-            "daily_kwh_max": rounded(max(best, PANEL_RATED_KW * SUNNY_DAY_HOURS)),
+            "power_w_max": precise_watts(max(power or 0.0, PANEL_RATED_KW) * 1000),
+            "daily_kwh_max": precise(max(best, PANEL_RATED_KW * SUNNY_DAY_HOURS)),
         }
 
     return _cached(conn, ("panels", str(tz), now_ts // SCALE_CACHE_SECONDS), compute)

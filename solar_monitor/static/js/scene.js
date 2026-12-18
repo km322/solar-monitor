@@ -55,6 +55,10 @@ const DUSK_KW = 0.15;
 const FLOWING_KW = 0.01;
 /** The chip label's color key and the gap after it. */
 const CHIP_KEY_W = 22;
+/** A chip's value text (number and unit) at full size, and the widest it may get before it shrinks to fit. */
+const CHIP_VALUE_SIZE = 34;
+const CHIP_UNIT_SIZE = 20;
+const CHIP_VALUE_MAX_W = 170;
 
 export function scenePhase(now) {
   if (now.state === "offline") return "offline";
@@ -325,10 +329,13 @@ function sceneChip(L, kind, word, value, unit, glyph = null) {
   const [cx, top] = L.chips[kind];
   const h = L.chips.h;
   const labelSize = 20;
-  const valueSize = 34;
-  const unitSize = 20;
+  const fullW = value.length * CHIP_VALUE_SIZE * 0.58 + (unit ? 6 + unit.length * CHIP_UNIT_SIZE * 0.62 : 0);
+  // Full-precision numbers ("6.856726") are long: the value shrinks rather than run into the house.
+  const shrink = Math.min(1, CHIP_VALUE_MAX_W / fullW);
+  const valueSize = CHIP_VALUE_SIZE * shrink;
+  const unitSize = CHIP_UNIT_SIZE * shrink;
   const labelW = word.length * labelSize * 0.56;
-  const valueW = value.length * valueSize * 0.58 + (unit ? 6 + unit.length * unitSize * 0.62 : 0);
+  const valueW = fullW * shrink;
   const w = Math.round(Math.max(labelW + CHIP_KEY_W, valueW) + 40);
   const g = svgEl("g", { class: `chip chip-${kind}`, "data-cx": cx });
   g.append(svgEl("rect", { x: cx - w / 2, y: top, width: w, height: h, rx: 20, class: "chip-bg" }));
@@ -349,13 +356,26 @@ function sceneChip(L, kind, word, value, unit, glyph = null) {
   return g;
 }
 
+/** Shrink a chip's value text to CHIP_VALUE_MAX_W if it is wider at full size; returns its width. */
+function fitChipValue(value) {
+  const unit = value.querySelector(".chip-unit");
+  value.setAttribute("font-size", CHIP_VALUE_SIZE);
+  if (unit) unit.setAttribute("font-size", CHIP_UNIT_SIZE);
+  const fullW = value.getComputedTextLength();
+  if (fullW <= CHIP_VALUE_MAX_W) return fullW;
+  const shrink = CHIP_VALUE_MAX_W / fullW;
+  value.setAttribute("font-size", CHIP_VALUE_SIZE * shrink);
+  if (unit) unit.setAttribute("font-size", CHIP_UNIT_SIZE * shrink);
+  return value.getComputedTextLength();
+}
+
 /** Size each chip to its measured text once the scene is in the document. */
 function fitChips(svg) {
   for (const chip of svg.querySelectorAll(".chip")) {
     const label = chip.querySelector(".chip-label");
     const value = chip.querySelector(".chip-value");
     const labelW = label.getComputedTextLength();
-    const valueW = value.getComputedTextLength();
+    const valueW = labelW ? fitChipValue(value) : 0;
     if (!labelW || !valueW) continue;
     const cx = Number(chip.dataset.cx);
     const w = Math.max(labelW + CHIP_KEY_W, valueW) + 40;

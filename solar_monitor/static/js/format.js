@@ -4,24 +4,33 @@ export const LOCALE = "en-US";
 
 export const isNum = (value) => typeof value === "number" && Number.isFinite(value);
 
-export function fmtKw(value) {
+/**
+ * Decimal places of every kW and kWh number shown: the PVS's own resolution (it reports 6.856726). A value
+ * made by adding readings loses only the floating-point noise past that (34.241000000000014 shows as
+ * 34.241000). Watts, a thousand times the kW, show WATT_DECIMALS places for the same resolution.
+ */
+export const PRECISION = 6;
+export const WATT_DECIMALS = PRECISION - 3;
+
+/** A number at exactly `decimals` places with thousands separators; never "-0.000000". */
+export function fmtPrecise(value, decimals = PRECISION) {
   if (!isNum(value)) return "--";
-  if (value === 0) return "0";
-  return Math.abs(value) < 1 ? value.toFixed(2) : value.toFixed(1);
+  const clean = Number(value.toFixed(decimals)) || 0;
+  return clean.toLocaleString(LOCALE, { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
 }
 
-export function fmtKwh(value) {
-  if (!isNum(value)) return "--";
-  const abs = Math.abs(value);
-  if (abs >= 1000) return Math.round(value).toLocaleString(LOCALE);
-  if (value === 0) return "0";
-  return value.toFixed(abs < 10 ? 2 : 1);
-}
+/** True when a kW or kWh value shows as zero at full precision. */
+export const isZeroPrecise = (value) => isNum(value) && Number(value.toFixed(PRECISION)) === 0;
 
+export const fmtKw = (value) => fmtPrecise(value);
+
+export const fmtKwh = (value) => fmtPrecise(value);
+
+/** Watts below 1,000 as "312.456 W", from 1,000 as "1.234567 kW": the same resolution either way. */
 export function fmtWatts(watts) {
   if (!isNum(watts)) return { value: "--", unit: "" };
-  if (watts >= 1000) return { value: (watts / 1000).toFixed(2), unit: "kW" };
-  return { value: Math.round(watts).toLocaleString(LOCALE), unit: "W" };
+  if (Math.abs(watts) >= 1000) return { value: fmtPrecise(watts / 1000), unit: "kW" };
+  return { value: fmtPrecise(watts, WATT_DECIMALS), unit: "W" };
 }
 
 export function fmtMoney(value, currency = "USD") {

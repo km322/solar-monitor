@@ -312,7 +312,7 @@ main { max-width: var(--page-width); margin: 0 auto; padding: 22px max(24px, env
 .tiles.tiles-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .tiles.tiles-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .tile {
-  padding: 16px 18px 18px; min-width: 0;
+  padding: 16px 18px 18px; min-width: 0; container-type: inline-size;
   display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 12px; row-gap: 8px;
   align-items: center; align-content: start;
 }
@@ -326,8 +326,9 @@ main { max-width: var(--page-width); margin: 0 auto; padding: 22px max(24px, env
 .tile-night .tile-icon { background: var(--night-tint); color: var(--night-ink); }
 .tile-mix .tile-icon { background: none; }
 .tile-label { color: var(--ink-2); line-height: 1.25; grid-row: 1; grid-column: 2; }
-.tile-value { grid-column: 1 / -1; font-size: 2rem; font-weight: 700; line-height: 1.1; white-space: nowrap; }
-.tiles-5 .tile-value { font-size: 1.75rem; }
+/* Full-precision numbers ("1,234.567890") are long: the value shrinks with a narrow tile (cqi: the tile's width). */
+.tile-value { grid-column: 1 / -1; font-size: min(2rem, 13cqi); font-weight: 700; line-height: 1.1; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tiles-5 .tile-value { font-size: min(1.75rem, 13cqi); }
 .tile-extra { grid-column: 1 / -1; margin-top: -2px; }
 .tile-value .unit { font-size: 1rem; font-weight: 600; color: var(--ink-2); margin-left: 4px; }
 .tile-sub { color: var(--ink-2); }
@@ -358,7 +359,7 @@ main { max-width: var(--page-width); margin: 0 auto; padding: 22px max(24px, env
   .tile-icon, .mix-ring { width: 40px; height: 40px; }
   .tile-icon .icon { width: 23px; height: 23px; }
   .tile-label { grid-column: 2; grid-row: 1; }
-  .tile-value, .tiles-5 .tile-value { grid-column: 3; grid-row: 1; font-size: 1.5rem; text-align: right; }
+  .tile-value, .tiles-5 .tile-value { grid-column: 3; grid-row: 1; font-size: min(1.5rem, 6.5cqi); text-align: right; }
   .tile-extra { grid-column: 2 / -1; grid-row: 2; margin: 0; }
   .tile-grid .tile-extra { grid-column: 3; justify-self: end; }
 }
@@ -657,13 +658,17 @@ tbody th { font-weight: 500; }
   padding: 12px 6px 14px; text-align: center; border-top: 1px solid var(--hair);
 }
 .readout-solo { grid-template-columns: 1fr; }
-.ro { display: flex; flex-direction: column; align-items: center; gap: 1px; min-width: 0; }
+.ro { display: flex; flex-direction: column; align-items: center; gap: 1px; min-width: 0; container-type: inline-size; }
 .ro-name { display: inline-flex; align-items: center; gap: 7px; font-weight: 650; color: var(--ink-2); }
 .key { display: inline-block; width: 12px; height: 12px; border-radius: 50%; flex: none; }
 .key.key-solar { background: var(--solar); }
 .key.key-home { background: var(--home); }
 .key.key-grid { background: var(--grid); }
-.ro-value { font-size: 1.65rem; font-weight: 700; line-height: 1.15; white-space: nowrap; }
+/* Shrinks with the column (cqi) so "6.856726" fits; the unit drops under the number when it can't. */
+.ro-value {
+  display: inline-flex; flex-wrap: wrap; justify-content: center; align-items: baseline; max-width: 100%;
+  font-size: min(1.65rem, 17cqi); font-weight: 700; line-height: 1.15; white-space: nowrap; font-variant-numeric: tabular-nums;
+}
 .ro-value .unit { font-size: 1rem; font-weight: 600; color: var(--ink-2); margin-left: 3px; }
 .ro-word { color: var(--ink-2); }
 .ro-arrow { position: absolute; top: 13px; transform: translateX(-50%); color: var(--ink-2); line-height: 0; }
@@ -671,7 +676,7 @@ tbody th { font-weight: 500; }
 .ro-arrow-2 { left: 66.666%; }
 .ro-arrow .icon { width: 22px; height: 22px; stroke-width: 2.4; }
 @media (max-width: 360px) {
-  .ro-value { font-size: 1.4rem; }
+  .ro-value { font-size: min(1.4rem, 17cqi); }
   .ro-value .unit { font-size: 0.9rem; margin-left: 2px; }
 }
 
@@ -795,7 +800,7 @@ tbody th { font-weight: 500; }
 }
 
 /* ---- home: lifetime ---- */
-.lifetime { display: flex; align-items: center; justify-content: center; gap: 10px; margin-top: 26px; color: var(--ink-2); }
+.lifetime { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 10px; margin-top: 26px; color: var(--ink-2); }
 .lifetime > .icon { color: var(--solar); }
 .lifetime strong { color: var(--ink); }
 
@@ -866,7 +871,7 @@ tbody th { font-weight: 500; }
 .panel-icon .pi-frame { fill: none; stroke: var(--panel-frame); stroke-width: 2.6; }
 .panel-icon .pi-glare { fill: #ffffff; opacity: 0.2; }
 .pt-name { color: var(--roof-ink-2); line-height: 1.2; white-space: nowrap; }
-.pt-value { display: inline-flex; align-items: baseline; gap: 4px; font-weight: 700; line-height: 1.25; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pt-value { display: inline-flex; flex-wrap: wrap; justify-content: center; align-items: baseline; gap: 0 4px; max-width: 100%; font-weight: 700; line-height: 1.25; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .pt-value .low-glyph { align-self: center; }
 .pt-unit { font-weight: 600; color: var(--roof-ink-2); }
 .pt-status {
@@ -915,7 +920,7 @@ dialog::backdrop { background: rgba(10, 10, 10, 0.5); }
 .pd-tiles .tile { padding: 12px 14px; gap: 10px; }
 .pd-tiles .tile-icon { width: 42px; height: 42px; }
 .pd-tiles .tile-icon .icon { width: 24px; height: 24px; }
-.pd-tiles .tile-value { font-size: 1.5rem; }
+.pd-tiles .tile-value { font-size: min(1.5rem, 13cqi); }
 .pd-section { display: flex; align-items: center; gap: 6px; margin: 18px 0 2px; }
 .pd-section h3 { font-size: 1.15rem; }
 .pd-more { margin-top: 14px; }

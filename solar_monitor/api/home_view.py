@@ -13,7 +13,7 @@ from .common import (
     energy_totals,
     fill_site_buckets,
     has_consumption,
-    rounded,
+    precise,
     safe_money,
 )
 
@@ -74,15 +74,15 @@ def power_now(pv: float | None, net: float | None, load: float | None) -> dict:
     """The Home screen's right-now numbers from PVS power readings (kW; net positive = import).
 
     Shared by ``/api/now`` (the stored 5-minute reading) and the live feed (``live.LiveFeed``),
-    so both round and word them the same way. Home usage is passed through as read, even
+    so both send them at full precision and word them the same way. Home usage is passed through as read, even
     below zero, so a sensor fault stays visible (see ``home_alert``).
     """
     return {
         "state": "producing" if pv is not None and pv > PRODUCING_KW else "resting",
         "message": status_sentence(pv, net, load),
-        "solar_kw": rounded(max(pv, 0.0) if pv is not None else None),
-        "home_kw": rounded(load),
-        "grid_kw": rounded(abs(net)) if net is not None else None,
+        "solar_kw": precise(max(pv, 0.0) if pv is not None else None),
+        "home_kw": precise(load),
+        "grid_kw": precise(abs(net)) if net is not None else None,
         "grid_direction": grid_direction(net),
     }
 
@@ -100,7 +100,7 @@ def home_alert(conn: sqlite3.Connection, now_ts: int, latest_below: bool) -> dic
     return {
         "now": latest_below,
         "count": found["count"],
-        "lowest_kw": rounded(found["lowest"]),
+        "lowest_kw": precise(found["lowest"]),
         "last_ts": found["last_ts"],
         "days": HOME_ALERT_DAYS,
     }
@@ -150,7 +150,7 @@ def now(
             result["state"] = "offline"
         return result
 
-    result["lifetime_production"] = rounded(latest["pv_en"], 1)
+    result["lifetime_production"] = precise(latest["pv_en"])
     result["reading_ts"] = latest["pvs_time"] if latest["pvs_time"] is not None else latest["ts"]
     current = now_ts - latest["ts"] <= STALE_SITE_SECONDS
     if not current:

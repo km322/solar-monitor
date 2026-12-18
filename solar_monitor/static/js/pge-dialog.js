@@ -5,7 +5,7 @@
  */
 
 import { $, el, icon, setChildren } from "./dom.js";
-import { LOCALE, fmtKwh, fmtMoney, fmtWhen, hourRange, isNum, minutesOfDay, parseLocalDate, plural } from "./format.js";
+import { LOCALE, fmtKwh, fmtMoney, fmtWhen, hourRange, isNum, isZeroPrecise, minutesOfDay, parseLocalDate, plural } from "./format.js";
 import { getJSON, postJSON, serverNow } from "./state.js";
 
 const dialog = $("pge-dialog");
@@ -262,14 +262,14 @@ function renderCode(status, problem = status.last_error, top = null) {
 
 // ---- the comparison ----
 
-/** Below half a watt-hour shows as 0, so rounding never prints "-0.00". */
-const kwh = (value) => (!isNum(value) ? "--" : Math.abs(value) < 0.005 ? "0" : fmtKwh(value));
-const signedKwh = (value) => (isNum(value) && value >= 0.005 ? `+${kwh(value)}` : kwh(value));
+/** kWh at full precision ("2.123456"); fmtKwh never prints "-0.000000". */
+const kwh = (value) => fmtKwh(value);
+const signedKwh = (value) => (isNum(value) && value > 0 && !isZeroPrecise(value) ? `+${kwh(value)}` : kwh(value));
 
-/** "3.20 kWh from the grid", "1.05 kWh to the grid" or "0 kWh". */
+/** "3.204518 kWh from the grid", "1.050000 kWh to the grid" or "0.000000 kWh". */
 function gridWords(value, net = "") {
   if (!isNum(value)) return "--";
-  if (Math.abs(value) < 0.005) return "0 kWh";
+  if (isZeroPrecise(value)) return `${kwh(0)} kWh`;
   return `${kwh(Math.abs(value))} kWh ${net}${value > 0 ? "from" : "to"} the grid`;
 }
 
@@ -391,7 +391,7 @@ function explanation(report) {
       { className: "cd-tips" },
       [
         "PG&E's meter records how much power your home takes from the grid or sends to it, hour by hour. This compares each hour with what the PVS measured.",
-        `An hour counts as off when the two differ by more than ${tolKwh} kWh or ${tolPct}%, whichever is bigger.`,
+        `An hour counts as off when the two differ by more than ${fmtKwh(tolKwh)} kWh or ${tolPct}%, whichever is bigger.`,
         "PG&E's data is 1 to 2 days behind, so the last day or two aren't here yet.",
         "PG&E's meter is the one on the bill, so when they disagree, the PVS reading is the one that's off.",
       ].map((text) => el("li", { text }))

@@ -25,7 +25,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from . import discover, store
-from .api.common import PRODUCING_KW
+from .api.common import PRODUCING_KW, WATT_DECIMALS, fmt_precise, precise, precise_watts
 from .api.home_view import HOME_ALERT_DAYS
 from .config import DEFAULT_CONFIG, PROJECT_ROOT, Settings, load_settings
 from .pvs import (
@@ -164,11 +164,18 @@ class Report:
 
 
 def fmt_kw(value: float | None) -> str:
-    return "n/a" if value is None else f"{value:.2f} kW"
+    """``6.856726 kW``: the full precision the PVS reports (see ``api.common.PRECISION``)."""
+    return "n/a" if value is None else f"{fmt_precise(value)} kW"
 
 
 def fmt_kwh(value: float | None) -> str:
-    return "n/a" if value is None else f"{value:,.1f} kWh"
+    """``12,345.678901 kWh``: the full precision the PVS reports."""
+    return "n/a" if value is None else f"{fmt_precise(value)} kWh"
+
+
+def fmt_watts(watts: float | None) -> str:
+    """``312.456 W``: watts at the same resolution as ``fmt_kw``."""
+    return "n/a" if watts is None else f"{fmt_precise(watts, WATT_DECIMALS)} W"
 
 
 def fmt_age(seconds: float) -> str:
@@ -196,10 +203,10 @@ def grid_phrase(net_kw: float | None) -> str:
     """Describe grid flow the way the app does: a positive number plus a direction."""
     if net_kw is None:
         return "n/a"
-    if abs(net_kw) < 0.005:
-        return "0.00 kW (not buying or sending)"
+    if precise(net_kw) == 0:
+        return f"{fmt_kw(0.0)} (not buying or sending)"
     direction = "buying from the grid" if net_kw > 0 else "sending to the grid"
-    return f"{abs(net_kw):.2f} kW {direction}"
+    return f"{fmt_kw(abs(net_kw))} {direction}"
 
 
 def run_checks(host: str, serial: str | None, report: Report, mac: str | None = None) -> dict:
@@ -406,7 +413,7 @@ def show_live(live: dict[str, str], report: Report) -> None:
     if abs(gap) <= BALANCE_TOLERANCE_KW:
         report.ok("Numbers add up (solar + grid = home usage)")
     else:
-        report.warn(f"Solar + grid differs from home usage by {gap:.2f} kW (meter setup may be unusual)")
+        report.warn(f"Solar + grid differs from home usage by {fmt_kw(gap)} (meter setup may be unusual)")
 
 
 def show_meters(meters: list[dict[str, str]], report: Report) -> None:
@@ -443,19 +450,19 @@ def show_panels(inverters: list[dict[str, str]], live: dict[str, str], report: R
                 f"The panel data is from {fmt_age(age)}, so it is not current. This is normal "
                 "after sunset; run again in daylight."
             )
-    lines = ["", f"{'#':>3}  {'Panel serial':<18}{'Power now':>10}{'Lifetime':>14}{'Temp':>7}  Last report"]
+    lines = ["", f"{'#':>3}  {'Panel serial':<18}{'Power now':>12}{'Lifetime':>18}{'Temp':>7}  Last report"]
     rows = []
     total_w = 0.0
     for number, inverter in enumerate(inverters, 1):
         watts = to_float(inverter.get("p3phsumKw"))
-        watts = None if watts is None else watts * 1000
+        watts = None if watts is None else precise_watts(watts * 1000)
         total_w += watts or 0.0
         temp = to_float(inverter.get("tHtsnkDegc"))
         lifetime = to_float(inverter.get("ltea3phsumKwh"))
         lines.append(
             f"{number:>3}  {inverter.get('sn', '?'):<18}"
-            f"{'n/a' if watts is None else f'{watts:,.0f} W':>10}"
-            f"{fmt_kwh(lifetime):>14}"
+            f"{fmt_watts(watts):>12}"
+            f"{fmt_kwh(lifetime):>18}"
             f"{'n/a' if temp is None else f'{temp:.0f} C':>7}"
             f"  {local_time(inverter.get('msmtEps'))}"
         )
@@ -470,7 +477,8 @@ def show_panels(inverters: list[dict[str, str]], live: dict[str, str], report: R
                 "older": inverter.get("msmtEps", "") != newest,
             }
         )
-    lines.append(f"{'':>3}  {'TOTAL POWER':<18}{total_w:>8,.0f} W")
+    total_w = precise_watts(total_w)
+    lines.append(f"{'':>3}  {'TOTAL POWER':<18}{fmt_watts(total_w):>12}")
     report.panels(rows, total_w, lines)
     stale = [i.get("sn", "?") for i in inverters if i.get("msmtEps", "") != newest]
     if stale:
@@ -559,7 +567,7 @@ def _home_below_zero(conn: sqlite3.Connection, now: int) -> dict | None:
         return None
     return {
         "count": found["count"],
-        "lowest_kw": round(found["lowest"], 2),
+        "lowest_kw": precise(found["lowest"]),
         "last_ts": found["last_ts"],
         "days": HOME_ALERT_DAYS,
         "explanation": HOME_BELOW_ZERO_EXPLANATION,

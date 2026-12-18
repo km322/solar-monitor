@@ -26,7 +26,7 @@ from zoneinfo import ZoneInfo
 from .. import billing
 from ..energy import SITE_MAX_KW, counter_deltas, distribute, local_date, span_buckets
 from ..store import window_samples
-from .common import rounded, safe_money
+from .common import precise, safe_money
 
 TOLERANCE_KWH = 0.5
 TOLERANCE_PCT = 10
@@ -157,8 +157,8 @@ class _Group:
             "flagged": self.flagged,
             "no_pvs": self.no_pvs,
             "estimated": self.estimated,
-            "pge_net": round(self.pge_net, 3) if compared else None,
-            "pvs_net": round(self.pvs_net, 3) if compared else None,
+            "pge_net": precise(self.pge_net) if compared else None,
+            "pvs_net": precise(self.pvs_net) if compared else None,
             "pge_cost": self._total(self.pge_costs),
             "app_cost": self._total(self.app_costs),
         }
@@ -239,7 +239,7 @@ def _day(day: str, group: _Group) -> dict:
         "date": day,
         "hours": group.hours,
         **numbers,
-        "diff": round(group.pvs_net - group.pge_net, 3) if group.compared else None,
+        "diff": precise(group.pvs_net - group.pge_net) if group.compared else None,
     }
 
 
@@ -247,12 +247,12 @@ def _flagged_hour(row: sqlite3.Row, hour: dict) -> dict:
     pge_net, pvs_net = row["net_kwh"], hour["net"]
     return {
         "start": row["start"],
-        "pge_net": round(pge_net, 3),
-        "pvs_net": round(pvs_net, 3),
-        "diff": round(pvs_net - pge_net, 3),
-        "pge_imported": rounded(row["imported_kwh"], 3),
-        "pge_exported": rounded(row["exported_kwh"], 3),
-        "pvs_imported": round(hour["imported"], 3),
-        "pvs_exported": round(hour["exported"], 3),
+        "pge_net": precise(pge_net),
+        "pvs_net": precise(pvs_net),
+        "diff": precise(pvs_net - pge_net),
+        "pge_imported": precise(row["imported_kwh"]),
+        "pge_exported": precise(row["exported_kwh"]),
+        "pvs_imported": precise(hour["imported"]),
+        "pvs_exported": precise(hour["exported"]),
         "kind": mismatch_kind(pge_net, pvs_net),
     }

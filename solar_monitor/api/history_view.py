@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 from .. import billing
 from ..energy import RANGES, Bucket, end_of_day, local_date, make_buckets, shift_anchor
-from .common import energy_totals, fill_site_buckets, first_site_ts, has_consumption, rounded, safe_money
+from .common import energy_totals, fill_site_buckets, first_site_ts, has_consumption, precise, safe_money
 from .scales import history_extent
 
 
@@ -55,9 +55,9 @@ def _bucket_json(bucket: Bucket, covered_seconds: int) -> dict:
         "label": bucket.label,
         "start": bucket.start,
         "end": bucket.end,
-        "production": rounded(bucket.values.get("production")),
-        "consumption": rounded(bucket.values.get("consumption")),
-        "net": rounded(bucket.values.get("net")),
+        "production": precise(bucket.values.get("production")),
+        "consumption": precise(bucket.values.get("consumption")),
+        "net": precise(bucket.values.get("net")),
         "estimated": bucket.estimated,
         "has_data": bucket.has_data,
         "complete": covered_seconds >= bucket.end - bucket.start,

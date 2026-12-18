@@ -1,7 +1,7 @@
 /** Fixed-axis SVG charts (grouped columns and a power curve) and their legends. */
 
 import { el, icon, svgEl, svgText, uid } from "./dom.js";
-import { fmtHourTs, fmtKwh, fmtTime, isNum, LOCALE } from "./format.js";
+import { fmtHourTs, fmtKwh, fmtTime, fmtWatts, isNum, LOCALE } from "./format.js";
 import { hideTooltip, showTooltip } from "./ui.js";
 
 export const SERIES = {
@@ -394,6 +394,10 @@ export function lineChart(container, points, opts = {}) {
   const cross = svgEl("line", { class: "crosshair", y1: margin.top, y2: baseY, visibility: "hidden" });
   const dot = svgEl("circle", { class: "dot", r: 5, visibility: "hidden" });
   const peak = points.reduce((a, b) => (b.w > a.w ? b : a));
+  const watts = (w) => {
+    const text = fmtWatts(w);
+    return `${text.value} ${text.unit}`;
+  };
   const overlay = svgEl("rect", {
     class: "overlay",
     x: margin.left,
@@ -403,7 +407,7 @@ export function lineChart(container, points, opts = {}) {
     fill: "transparent",
     tabindex: 0,
     role: "img",
-    "aria-label": `${opts.label || "Power today"}: peak ${peak.w} watts at ${fmtTime(peak.t)}. Use the arrow keys to step through the day.`,
+    "aria-label": `${opts.label || "Power today"}: peak ${watts(peak.w)} at ${fmtTime(peak.t)}. Use the arrow keys to step through the day.`,
   });
   svg.append(cross, dot, overlay);
   let current = points.indexOf(peak);
@@ -416,7 +420,7 @@ export function lineChart(container, points, opts = {}) {
     dot.setAttribute("cx", x(p.t));
     dot.setAttribute("cy", y(p.w));
     dot.setAttribute("visibility", "visible");
-    showTooltip(event, fmtTime(p.t), [{ label: "Power", value: `${p.w} W`, color: "var(--solar)" }]);
+    showTooltip(event, fmtTime(p.t), [{ label: "Power", value: watts(p.w), color: "var(--solar)" }]);
   };
   overlay.addEventListener("pointermove", (event) => {
     const rect = svg.getBoundingClientRect();
