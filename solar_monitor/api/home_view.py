@@ -1,8 +1,9 @@
-"""GET /api/now: right-now power, the status line, today's totals and money for the Home screen."""
+"""GET /api/now: right-now power, the status line, today's totals, money and warnings for the Home screen."""
 
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Callable
 from zoneinfo import ZoneInfo
 
 from .. import billing, store
@@ -13,9 +14,11 @@ from .common import (
     energy_totals,
     fill_site_buckets,
     has_consumption,
+    log,
     precise,
     safe_money,
 )
+from .pge_view import pge_check
 
 FLOW_KW = 0.05
 HOME_ALERT_DAYS = 7
@@ -106,6 +109,24 @@ def home_alert(conn: sqlite3.Connection, now_ts: int, latest_below: bool) -> dic
     }
 
 
+def home_pge_check(
+    conn: sqlite3.Connection, tz: ZoneInfo, now_ts: int, read_pge_status: Callable[[], dict] | None
+) -> dict | None:
+    """The check against PG&E's warnings for the past ``HOME_ALERT_DAYS`` days (``pge_view.pge_check``).
+
+    ``read_pge_status`` reads the PG&E pulls' status (``PgeSync.status``); without one the check
+    is off. None when the check is off or can't run. An error, reading the status or checking
+    the hours, is logged and also gives None, so the rest of Home still works.
+    """
+    if read_pge_status is None:
+        return None
+    try:
+        return pge_check(conn, tz, now_ts, read_pge_status(), HOME_ALERT_DAYS)
+    except Exception:
+        log.exception("PG&E check for Home failed")
+        return None
+
+
 def today_totals(conn: sqlite3.Connection, tz: ZoneInfo, now_ts: int) -> dict:
     """Energy totals from local midnight up to ``now_ts``."""
     bucket = Bucket(midnight(local_date(now_ts, tz), tz), now_ts + 1, "Today")
@@ -119,13 +140,17 @@ def now(
     now_ts: int,
     site_name: str = "",
     household: billing.Household | None = None,
+    read_pge_status: Callable[[], dict] | None = None,
 ) -> dict:
-    """Everything the Home screen needs: right-now power, status, today's totals and money.
+    """Everything the Home screen needs: right-now power, status, today's totals, money and warnings.
 
     ``message`` is the status sentence while live, a power-cycle hint after a day
     offline, and otherwise None. ``reading_ts`` is the reading's time by the PVS's own clock,
     which the page compares with a live reading's (``/api/live``) to show the newer one.
     ``home_alert`` is set when home usage read below zero this past week (``home_alert``).
+    ``read_pge_status`` reads the PG&E pulls' status (``PgeSync.status``) when the check against
+    PG&E is on; ``pge_check`` then sums up that check's warnings for the past week
+    (``home_pge_check``), and is None when the check is off, can't run or fails.
     """
     latest = conn.execute("SELECT * FROM site ORDER BY ts DESC LIMIT 1").fetchone()
     result = {
@@ -143,6 +168,7 @@ def now(
         "today": None,
         "lifetime_production": None,
         "home_alert": None,
+        "pge_check": home_pge_check(conn, tz, now_ts, read_pge_status),
     }
     if latest is None:
         last_poll = conn.execute("SELECT ok FROM polls ORDER BY ts DESC LIMIT 1").fetchone()

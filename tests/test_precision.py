@@ -2,10 +2,8 @@
 two places, watts whole.
 """
 
-import subprocess
 import unittest
 from datetime import date
-from pathlib import Path
 
 from solar_monitor import api, check
 from solar_monitor.api import pge_view
@@ -18,7 +16,7 @@ from solar_monitor.api.common import (
     precise,
     precise_watts,
 )
-from tests.helpers import LA, DatabaseTestCase, local_ts
+from tests.helpers import LA, DatabaseTestCase, local_ts, needs_jsc, run_page_checks
 from tests.test_pge import idle_status, write_grid, write_pge
 
 DAY = date(2026, 6, 10)
@@ -141,16 +139,10 @@ class PgePrecisionTests(DatabaseTestCase):
         self.assertEqual(first_hour["diff"], -0.530865)
 
 
-JSC = Path("/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc")
-JS_CHECKS = Path(__file__).parent / "js" / "format_precision.mjs"
-
-
-@unittest.skipUnless(JSC.exists(), "needs macOS JavaScriptCore to run the page's own formatters")
+@needs_jsc
 class PageFormatterTests(unittest.TestCase):
     def test_the_pages_formatters_show_two_places(self):
-        done = subprocess.run([str(JSC), "-m", str(JS_CHECKS)], capture_output=True, text=True, timeout=60)
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(done.stdout.strip(), "ok")
+        run_page_checks(self, "format_precision.mjs")
 
 
 if __name__ == "__main__":

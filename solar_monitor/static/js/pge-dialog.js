@@ -6,6 +6,7 @@
 
 import { $, el, icon, setChildren } from "./dom.js";
 import { LOCALE, fmtKwh, fmtMoney, fmtWhen, hourRange, isNum, isZeroPrecise, minutesOfDay, parseLocalDate, plural } from "./format.js";
+import { statusWarnings } from "./pge-warnings.js";
 import { getJSON, postJSON, serverNow } from "./state.js";
 
 const dialog = $("pge-dialog");
@@ -27,10 +28,18 @@ let pgeRequest = 0;
 let pollTimer = null;
 /** The last answer shown, so a code the server turned down can be asked for again on the same screen. */
 let lastReport = null;
+/**
+ * Whether a pull or sign-in step was sent, or a pull started elsewhere was waited for, since the window
+ * opened: what Home shows about the check may have changed (init's onClose is told).
+ */
+let changed = false;
+/** What had focus when the window opened, so focus can find its redrawn twin on close (see init). */
+let opener = null;
 
 export const isOpen = () => dialog.open;
 
-const openDialog = () => send("open", () => getJSON("/api/pge"));
+/** Open the window (from the footer link or a Home warning) and load where the check stands. */
+export const open = () => send("open", () => getJSON("/api/pge"));
 const pull = () => send("pull", () => postJSON("/api/pge/sync"));
 const chooseOption = (id) => send("option", () => postJSON("/api/pge/mfa", { option: id }));
 const submitCode = (code) => send("code", () => postJSON("/api/pge/mfa", { code }));
@@ -41,7 +50,11 @@ async function send(kind, request) {
   clearTimeout(pollTimer);
   if (dialog.open && $("pg-body").contains(document.activeElement)) $("pg-close").focus();
   showLoading(kind);
-  if (!dialog.open) dialog.showModal();
+  if (kind !== "open") changed = true;
+  if (!dialog.open) {
+    opener = document.activeElement;
+    dialog.showModal();
+  }
   let report;
   try {
     report = await request();
@@ -93,6 +106,7 @@ function show(report, id, polls, notice = "") {
 
 /** A pull started elsewhere is running: say so, and look again shortly until it is done. */
 function waitForPull(id, polls) {
+  changed = true;
   if (polls === 0) showLoading("wait");
   pollTimer = setTimeout(async () => {
     if (id !== pgeRequest || !dialog.open) return;
@@ -150,7 +164,7 @@ function showError(error, kind) {
     title = "No answer from the solar computer";
     text = "The solar computer did not answer. Check that it is on and connected to the Wi-Fi, then try again.";
   }
-  const retry = kind === "pull" && !(status >= 400 && status < 500) ? pull : openDialog;
+  const retry = kind === "pull" && !(status >= 400 && status < 500) ? pull : open;
   setStatus(title);
   setChildren($("pg-body"), [
     card("fail", title, text),
@@ -364,26 +378,9 @@ function renderReport(report, top = null) {
   ]);
 }
 
-/** Problems with the PG&E sign-in or the last pull, each with what to do. */
+/** Problems with the PG&E sign-in or the last pull, each with what to do (pge-warnings.js decides which). */
 function warnings(status, nowTs) {
-  const list = [];
-  if (status.problem) list.push(warnBlock("The PG&E check can't run yet", status.problem));
-  const error = status.last_error && status.last_error !== status.problem ? status.last_error : null;
-  if (status.auth_failed) {
-    list.push(
-      warnBlock(
-        "PG&E didn't accept the sign-in",
-        error || "Check PGE_USERNAME and PGE_PASSWORD in .env, then restart the service.",
-        "The daily check is paused until a pull from here works or the service is restarted."
-      )
-    );
-  } else if (error) {
-    list.push(warnBlock("The last pull from PG&E didn't work", error, isNum(status.last_attempt) ? `Tried ${fmtWhen(status.last_attempt, nowTs)}.` : null));
-  }
-  if (status.needs_code && !status.auth_failed) {
-    list.push(warnBlock("The daily check needs a sign-in code", "Press Pull from PG&E now, then enter the code PG&E sends you."));
-  }
-  return list;
+  return statusWarnings(status, nowTs).map((warning) => warnBlock(warning.title, warning.text, warning.note));
 }
 
 function explanation(report) {
@@ -525,12 +522,26 @@ function foot(status, nowTs) {
 }
 
 /**
- * Wire the footer link and the window's close controls; onClose runs after it closes.
+ * The browser puts focus back on what opened the window when it closes. When a redraw replaced that
+ * control meanwhile (Home's warnings card redraws with live readings), focus goes to its twin: the
+ * control with the same data-warning.
+ */
+function refocusOpener() {
+  const key = opener && !opener.isConnected && opener.dataset ? opener.dataset.warning : null;
+  opener = null;
+  if (!key) return;
+  const twin = document.querySelector(`[data-warning="${CSS.escape(key)}"]`);
+  if (twin) twin.focus();
+}
+
+/**
+ * Wire the footer link and the window's close controls. onClose(changed) runs after it closes; changed
+ * says a pull or sign-in step ran while it was open, so Home's PG&E warnings may be out of date.
  * A click outside the box closes it only as a single click pressed and released there, not the second
  * click of a double-click.
  */
 export function init(onClose) {
-  $("pge-open").addEventListener("click", () => openDialog());
+  $("pge-open").addEventListener("click", () => open());
   $("pg-close").addEventListener("click", () => dialog.close());
   let pressedOutside = false;
   dialog.addEventListener("pointerdown", (event) => {
@@ -543,6 +554,9 @@ export function init(onClose) {
   dialog.addEventListener("close", () => {
     pgeRequest++;
     clearTimeout(pollTimer);
-    onClose();
+    refocusOpener();
+    const wasChanged = changed;
+    changed = false;
+    onClose(wasChanged);
   });
 }

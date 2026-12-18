@@ -4,7 +4,7 @@
 
 Reads the SunPower PVS (the solar monitoring box) directly over the home network, logs every panel 24/7, and serves a simple dashboard for the family. It needs no SunStrong cloud and no Premium subscription.
 
-- **Home:** a picture of what the system is doing right now (Solar, Home and Grid power), a panel health summary, today's totals (Solar, Home use, Grid and Energy Mix), the Money card and today's chart by hour.
+- **Home:** a picture of what the system is doing right now (Solar, Home and Grid power), a warnings card (panel health, plus the PG&E check's warnings when that check is on), today's totals (Solar, Home use, Grid and Energy Mix), the Money card and today's chart by hour.
 - **History:** Day, Week, Month, Year and Lifetime charts of Solar Production and Home Consumption, with Net Grid Usage in the totals and the table. With money estimates on, a **$** button shows the same periods in dollars.
 - **Panels:** each panel's energy today and power now, with status colors. Tap a panel to see its last 7 days.
 - **Troubleshoot** (at the bottom of every screen): runs the connection test on the Mac and shows what the logger last recorded, with what to try for each problem.
@@ -164,6 +164,8 @@ python3 -m solar_monitor.service install
 Python from python.org also needs its **Install Certificates.command** run once. Until then it can't check pge.com's security certificate, so it can't connect, and the PG&E window says "Python on this Mac can't check PG&E's security certificate". In Finder, open Applications, then the Python folder (for example Python 3.14), and double-click **Install Certificates.command**; then restart the service as above.
 
 Then press **Check against PG&E** at the bottom of the dashboard and **Pull from PG&E now**. The first time, PG&E asks to confirm it's you: choose email or text, and type in the code PG&E sends. After that, PG&E asks again only about every 6 months. The service also pulls once a day by itself (after 6 AM); it never asks PG&E for a code by itself, so when a new code is needed the window says so and waits for you to press the button. If PG&E rejects the username or password twice in a row, the daily pull stops, so it can't get your pge.com account locked; it starts again once you fix `.env` and restart the service, or when a pull from the button works.
+
+When the check is on, Home's warnings card lists its warnings too: hours this past week that don't match PG&E's meter, and a sign-in or pull that needs attention. Tap one to open the **Check against PG&E** window. Without a PG&E sign-in in `.env` (or until `opower` is installed), Home shows no PG&E warnings at all.
 
 PG&E publishes its hourly data 1-2 days late, so the newest hours are always missing. An hour is flagged when the two differ by more than 0.5 kWh or 10% of the larger one, whichever is more. Hours the PVS has no reading of its own for (before its first reading, while the logger is down, or shared out after an outage and marked estimated) are counted but not compared, and the kWh totals leave them out. **Reversed** means PG&E saw power coming in while the PVS counted it as going out (or the other way round): a current sensor that reads backwards does this. When the two disagree, PG&E's meter is right and the PVS reading is the one that's off; the window says which hours and by how much. When PG&E publishes its own hourly cost, the window shows it next to the app's estimate, for information only.
 

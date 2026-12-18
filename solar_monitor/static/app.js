@@ -58,6 +58,15 @@ function refreshIfMissed() {
 }
 
 /**
+ * After the PG&E window closes. When a pull or sign-in step ran in it (changed), Home's PG&E warnings may be
+ * out of date, so the view refreshes now, or as soon as no other overlay is open; else only a skipped refresh runs.
+ */
+function afterPgeWindow(changed) {
+  if (changed) missedRefresh = true;
+  refreshIfMissed();
+}
+
+/**
  * Show Troubleshoot when the server can run the connection test, and Check against PG&E when it has a
  * PG&E sign-in (Sign out shows by itself when sign-in is on). Live readings start when the server has them.
  */
@@ -92,7 +101,7 @@ historyView.init();
 panels.init();
 panelDialog.init(refreshIfMissed);
 checkDialog.init(refreshIfMissed);
-pgeDialog.init(refreshIfMissed);
+pgeDialog.init(afterPgeWindow);
 window.addEventListener("hashchange", route);
 window.addEventListener("resize", onResize);
 document.addEventListener("visibilitychange", () => {

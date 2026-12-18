@@ -1,7 +1,8 @@
-"""Shared test helpers: PVS-shaped readings, local times, clocks, a clean environment, databases."""
+"""Shared test helpers: PVS-shaped readings, local times, clocks, a clean environment, databases, jsc."""
 
 import os
 import socket
+import subprocess
 import tempfile
 import unittest
 from contextlib import contextmanager
@@ -15,6 +16,9 @@ from solar_monitor.energy import midnight
 
 LA = ZoneInfo("America/Los_Angeles")
 LEDGER_DAY = date(2026, 11, 10)
+JSC = Path("/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc")
+JS_CHECKS = Path(__file__).parent / "js"
+needs_jsc = unittest.skipUnless(JSC.exists(), "needs macOS JavaScriptCore to run the page's own modules")
 ENVIRONMENT_SETTINGS = (
     "PVS_SERIAL",
     "PVS_HOST",
@@ -153,3 +157,20 @@ class DatabaseTestCase(unittest.TestCase):
 
     def poll(self, ts, **kwargs):
         store.record_poll(self.conn, ts, "h", readings(ts, **kwargs))
+
+
+def run_page_checks(test: unittest.TestCase, script: str) -> None:
+    """Run ``tests/js/<script>`` with macOS JavaScriptCore (``jsc -m``), in Los Angeles time.
+
+    The script imports the page's own DOM-free modules, prints ``ok`` when every check passes,
+    and otherwise prints what failed and throws. Decorate the test case with ``needs_jsc``.
+    """
+    done = subprocess.run(
+        [str(JSC), "-m", str(JS_CHECKS / script)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env={**os.environ, "TZ": "America/Los_Angeles"},
+    )
+    test.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+    test.assertEqual(done.stdout.strip(), "ok")

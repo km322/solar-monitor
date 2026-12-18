@@ -437,8 +437,10 @@ class JsonContractTests(unittest.TestCase):
                 "money",
                 "reading_ts",
                 "home_alert",
+                "pge_check",
             },
         )
+        self.assertIsNone(data["pge_check"], "the check against PG&E is off")
         self.assertKeys(data["home_alert"], {"now", "count", "lowest_kw", "last_ts", "days"})
         self.assertKeys(data["today"], {"production", "consumption", "net", "energy_mix"})
         money = data["money"]
@@ -1188,6 +1190,7 @@ class PgeTests(unittest.TestCase):
         "needs_code",
         "auth_failed",
     )
+    HOME_STATUS_KEYS = ("last_sync", "last_attempt", "last_error", "needs_code", "auth_failed")
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -1201,6 +1204,12 @@ class PgeTests(unittest.TestCase):
     def serve(self, pge="on", **kwargs) -> str:
         pge = self.pge if pge == "on" else pge
         return start_server(self.db, self.addCleanup, clock=self.clock, pge=pge, **kwargs)
+
+    def home_check(self, base):
+        """``/api/now``'s ``pge_check``: the check's warnings for Home's warnings card."""
+        status, _, body = get(base, "/api/now")
+        self.assertEqual(status, 200)
+        return json.loads(body)["pge_check"]
 
     def post(self, base, path, fields=(), headers=None):
         """POST form ``fields`` (pairs) as the dashboard's page does; returns ``(status, JSON)``."""
@@ -1216,6 +1225,7 @@ class PgeTests(unittest.TestCase):
     def test_without_a_pge_sign_in_there_is_no_button_and_no_route(self):
         base = self.serve(pge=None)
         self.assertEqual(json.loads(get(base, "/api/session")[2])["pge"], False)
+        self.assertIsNone(self.home_check(base), "Home has no PG&E warnings")
         self.assertEqual(get(base, "/api/pge")[0], 404)
         for path, fields in (("/api/pge/sync", ()), ("/api/pge/mfa", (("code", "123456"),))):
             with self.subTest(path=path):
@@ -1250,6 +1260,48 @@ class PgeTests(unittest.TestCase):
         self.assertIn("PG&E pull requested from the dashboard by 127.0.0.1", text)
         self.assertNotIn("123 456", text)
         self.assertNotIn("000000", text)
+
+    def test_home_lists_the_hours_that_dont_match_after_a_pull(self):
+        base = self.serve()
+        check = self.home_check(base)
+        self.assertEqual(sorted(check), ["days", "flagged", "last_ts", "status"])
+        self.assertEqual((check["days"], check["flagged"], check["last_ts"]), (7, 0, None))
+        self.assertEqual(sorted(check["status"]), sorted(self.HOME_STATUS_KEYS))
+        self.post(base, "/api/pge/sync")
+        self.post(base, "/api/pge/mfa", [("option", "Email")])
+        self.post(base, "/api/pge/mfa", [("code", "000000")])
+        self.assertIn("didn't work", self.home_check(base)["status"]["last_error"])
+        _, report = self.post(base, "/api/pge/mfa", [("code", "123456")])
+        check = self.home_check(base)
+        self.assertGreaterEqual(check["flagged"], 1)
+        newest = report["flagged"][0]["start"]
+        self.assertEqual((check["flagged"], check["last_ts"]), (report["flagged_total"], newest))
+        self.assertEqual((check["status"]["last_sync"], check["status"]["last_error"]), (NOW + 60, None))
+        self.assertNotIn(report["status"]["account"], json.dumps(check))
+
+    def test_home_leaves_out_a_check_that_cant_run(self):
+        problem = "Install opower, then restart the service."
+        pge = PgeSync(
+            self.db, LA, lambda: DemoClient(self.db, LA, self.clock), clock=self.clock, problem=problem
+        )
+        self.addCleanup(pge.close)
+        base = self.serve(pge=pge)
+        self.assertEqual(json.loads(get(base, "/api/session")[2])["pge"], True)
+        self.assertIsNone(self.home_check(base))
+
+    def test_home_still_loads_when_the_pge_status_cant_be_read(self):
+        base = self.serve()
+        broken = sqlite3.OperationalError("disk I/O error")
+        with (
+            mock.patch.object(self.pge, "_saved", side_effect=broken),
+            self.assertLogs("solar_monitor.api", "ERROR"),
+        ):
+            status, _, body = get(base, "/api/now")
+        self.assertEqual(status, 200)
+        now = json.loads(body)
+        self.assertIsNone(now["pge_check"])
+        self.assertIsNotNone(now["last_update"])
+        self.assertIsInstance(self.home_check(base), dict)
 
     def test_the_report_and_status_keep_their_shape(self):
         base = self.serve()

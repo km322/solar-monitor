@@ -108,9 +108,10 @@ function calmLook(groups, n) {
 }
 
 /**
- * The one place for warnings: a card listing what needs a look (sensor warnings first, then panel problems),
- * or one calm line when nothing does. warnings: ready-made <li> rows from the caller (Home's sensor warning).
- * linkToPanels: the calm line links to the Panels view. onOpenPanel(panel): a panel row was chosen.
+ * The one place for warnings: a card listing what needs a look (the caller's warnings first, then panel problems),
+ * or one calm line when nothing does. warnings: ready-made <li> rows from the caller (Home's sensor warning and
+ * the check against PG&E's). linkToPanels: the calm line links to the Panels view. onOpenPanel(panel): a panel row
+ * was chosen. A panel row's button carries data-warning "panel-" and the serial, so a redraw can find it again.
  */
 export function renderHealth(container, data, { linkToPanels, onOpenPanel, nowTs, warnings = [] }) {
   const panels = data && data.panels && data.panels.length ? data.panels : null;
@@ -132,7 +133,13 @@ export function renderHealth(container, data, { linkToPanels, onOpenPanel, nowTs
     return el("li", {}, [
       el(
         "button",
-        { type: "button", className: "health-row", "aria-label": `Panel ${issue.panel.number}: ${label}. Open details.`, onclick: () => onOpenPanel(issue.panel) },
+        {
+          type: "button",
+          className: "health-row",
+          "data-warning": `panel-${issue.panel.sn}`,
+          "aria-label": `Panel ${issue.panel.number}: ${label}. Open details.`,
+          onclick: () => onOpenPanel(issue.panel),
+        },
         [
           badge(issue.key),
           el("span", { className: "hr-text" }, [

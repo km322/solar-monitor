@@ -33,7 +33,7 @@ from solar_monitor.pge import (
     aggregate_reads,
 )
 from solar_monitor.pge_sync import Conflict, PgeSync
-from tests.helpers import LA, Clock, DatabaseTestCase, local_ts, write_ledger_day
+from tests.helpers import LA, Clock, DatabaseTestCase, local_ts, needs_jsc, run_page_checks, write_ledger_day
 
 HAS_OPOWER = importlib.util.find_spec("opower") is not None
 DAY = date(2026, 11, 10)
@@ -387,6 +387,120 @@ class ReportTests(DatabaseTestCase):
         write_pge(self.conn, start, [3.0], cost=0.3)
         report = self.report(billing.Household())
         self.assertEqual(json.loads(json.dumps(report)), report)
+
+
+class HomeCheckTests(DatabaseTestCase):
+    """``pge_check``: the check's warnings for Home's warnings card (``/api/now``)."""
+
+    WEEK = 7 * 86400
+
+    def check(self, status=None, days=7):
+        return pge_view.pge_check(self.conn, LA, NOW, status or idle_status(), days)
+
+    def test_nothing_pulled_yet(self):
+        status = dict.fromkeys(("last_sync", "last_attempt", "last_error", "needs_code", "auth_failed"))
+        self.assertEqual(self.check(), {"days": 7, "flagged": 0, "last_ts": None, "status": status})
+
+    def test_an_hour_eight_days_old_is_left_out(self):
+        eight_days_ago, recent = local_ts(2026, 11, 12, 8), local_ts(2026, 11, 18, 8)
+        write_grid(self.conn, eight_days_ago, [(0.0, 0.0)])
+        write_grid(self.conn, recent, [(0.0, 0.0), (0.0, 0.0), (2.0, 0.0)])
+        write_pge(self.conn, eight_days_ago, [3.0])
+        write_pge(self.conn, recent, [3.0, 3.0, 2.0])
+        check = self.check()
+        self.assertEqual((check["days"], check["flagged"], check["last_ts"]), (7, 2, recent + 3600))
+        self.assertEqual(pge_view.pge_report(self.conn, LA, NOW, idle_status())["flagged_total"], 3)
+
+    def test_the_days_end_now_and_start_that_many_days_before(self):
+        start = NOW - self.WEEK - 2 * 3600
+        write_grid(self.conn, start, [(0.0, 0.0)] * 4)
+        write_pge(self.conn, start, [3.0] * 4)
+        check = self.check()
+        self.assertEqual((check["flagged"], check["last_ts"]), (2, NOW - self.WEEK + 3600))
+        self.assertEqual(self.check(days=1)["flagged"], 0)
+        self.assertEqual(self.check(days=8)["flagged"], 4)
+
+    def test_every_hour_is_sorted_as_the_report_sorts_it(self):
+        start = local_ts(2026, 11, 17, 8)
+        hours = [(2.0, 0.0), (0.0, 0.0), (10.0, 0.0), (10.0, 0.0), (0.0, 3.0), (0.0, 0.5)]
+        hours += [(1.0, 0.0), (1.0, 0.0)]
+        write_grid(self.conn, start, hours, skip=range(start + 6 * 3600 + 1, start + 8 * 3600))
+        write_pge(self.conn, start - 3600, [9.0, 2.45, 0.45, 10.9, 8.8, 4.0, 4.0, 5.0, 5.0, 9.0])
+        report = pge_view.pge_report(self.conn, LA, NOW, idle_status())
+        summary = report["summary"]
+        counts = tuple(summary[name] for name in ("matched", "flagged", "no_pvs", "estimated"))
+        self.assertEqual(counts, (3, 3, 2, 2))
+        with mock.patch.object(pge_view, "_app_costs") as costs:
+            check = self.check()
+        costs.assert_not_called()
+        self.assertEqual((check["flagged"], check["last_ts"]), (3, report["flagged"][0]["start"]))
+
+    def test_bad_reads_across_the_start_of_the_days_are_sorted_as_the_report_sorts_them(self):
+        """Counters that read 0 from just before the midnight Home's days start to past 3 AM.
+
+        The 2 AM hour is EV charging. The PVS shares the run's energy out over its hours, so the
+        report marks them ``estimated``; Home must not compare one as if the PVS read nothing.
+        """
+        day = local_ts(2026, 11, 13)
+        now = day + 7 * 86400 + 1800
+        imported = 1000.0
+        for ts in range(day - 2 * 86400, day + 2 * 86400 + 1, 300):
+            imported += (3.0 if day + 2 * 3600 <= ts < day + 3 * 3600 else 0.3) / 12
+            bad = day - 1800 <= ts <= day + 3 * 3600 + 600
+            self.conn.execute(
+                "INSERT INTO meter_readings (sn, msmt, role, p_kw, pos_kwh, neg_kwh, net_kwh)"
+                " VALUES ('Mc', ?, 'consumption', 0.0, ?, ?, NULL)",
+                (ts, 0.0 if bad else imported, 0.0 if bad else 500.0),
+            )
+        write_pge(self.conn, day - 2 * 86400, [0.3] * 48 + [3.0 if hour == 2 else 0.3 for hour in range(24)])
+        report = pge_view.pge_report(self.conn, LA, now, idle_status())
+        self.assertEqual((report["days"][0]["date"], report["days"][0]["estimated"]), ("2026-11-13", 4))
+        self.assertEqual(report["flagged_total"], 0)
+        check = pge_view.pge_check(self.conn, LA, now, idle_status(), 7)
+        self.assertEqual((check["flagged"], check["last_ts"]), (0, None))
+
+    def test_without_a_grid_meter_nothing_is_flagged(self):
+        write_pge(self.conn, local_ts(2026, 11, 18, 8), [3.0, 4.0])
+        self.assertEqual((self.check()["flagged"], self.check()["last_ts"]), (0, None))
+
+    def test_nothing_for_home_while_the_check_cant_run(self):
+        start = local_ts(2026, 11, 18, 8)
+        write_grid(self.conn, start, [(0.0, 0.0)])
+        write_pge(self.conn, start, [3.0])
+        self.assertIsNone(self.check({"state": "idle", "problem": "Install opower, then restart."}))
+        self.assertEqual(self.check({"state": "idle", "problem": None})["flagged"], 1)
+
+    def test_only_the_status_home_warns_about(self):
+        status = {
+            "state": "choose",
+            "options": [{"id": "Email", "label": "k***@example.com"}],
+            "problem": None,
+            "last_sync": NOW - 3600,
+            "last_attempt": NOW - 60,
+            "last_error": "PG&E is down.",
+            "account": "1234567890",
+            "needs_code": False,
+            "auth_failed": True,
+        }
+        check = self.check(status)
+        self.assertEqual(
+            check["status"],
+            {
+                "last_sync": NOW - 3600,
+                "last_attempt": NOW - 60,
+                "last_error": "PG&E is down.",
+                "needs_code": False,
+                "auth_failed": True,
+            },
+        )
+        self.assertNotIn("1234567890", json.dumps(check))
+        self.assertNotIn("example.com", json.dumps(check))
+
+
+@needs_jsc
+class PageWarningTests(unittest.TestCase):
+    def test_home_rows_and_the_windows_warnings(self):
+        run_page_checks(self, "pge_warnings.mjs")
 
 
 @dataclasses.dataclass

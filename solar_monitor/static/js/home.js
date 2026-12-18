@@ -1,8 +1,9 @@
 /**
- * The Home view: status line, energy-flow scene, warnings (one card: sensor warning and panel health),
- * today's totals and chart, money, lifetime. The power numbers (and what follows from them: the status line,
- * the scene's flows and the sensor warning) also move with live readings between refreshes (showLive), and go back to the 5-minute
- * numbers when live readings stop (live.js decides when a reading is too old to show).
+ * The Home view: status line, energy-flow scene, warnings (one card: sensor warning, the check against PG&E's
+ * warnings while that check is on, and panel health), today's totals and chart, money, lifetime. The power
+ * numbers (and what follows from them: the status line, the scene's flows and the sensor warning) also move with
+ * live readings between refreshes (showLive), and go back to the 5-minute numbers when live readings stop
+ * (live.js decides when a reading is too old to show).
  */
 
 import { chartLegend, columnChart, energySeries, legend, NARROW_CHART_PX } from "./charts.js";
@@ -14,6 +15,8 @@ import { freshReading } from "./live.js";
 import { renderMoney } from "./money.js";
 import { openPanel } from "./panel-dialog.js";
 import { renderHealth } from "./panel-status.js";
+import { open as openPgeWindow } from "./pge-dialog.js";
+import { homeRows } from "./pge-warnings.js";
 import { drawScene, scenePhase, updateScene } from "./scene.js";
 import { getJSON, offlineCutoffTs, serverNow, state } from "./state.js";
 import { closePopoverIn, infoButton, scalePill, setBanner, setSiteName, wirePopover } from "./ui.js";
@@ -114,8 +117,37 @@ function belowZeroText(now) {
 let warningsKey = null;
 
 /**
- * The one warnings card under the picture: the sensor warning (tap for why) and panel problems, or one calm
- * panel line. Live readings redraw it only when the sensor warning's text changes (force: always).
+ * A warning row's button: badge, name, label and time (when there is one), then the trailing icon. key goes in
+ * data-warning, so a redraw can find the same row again; said is its spoken label; attrs are added as given.
+ */
+function warningButton({ key, name, label, asOf, said, trailing, ...attrs }) {
+  return el("button", { type: "button", className: "health-row", "data-warning": key, "aria-label": said, ...attrs }, [
+    el("span", { className: "badge tone-serious", "aria-hidden": "true" }, [icon("exclaim")]),
+    el("span", { className: "hr-text" }, [
+      el("span", { className: "hr-name", text: name }),
+      el("span", { className: "hr-label", text: label }),
+      asOf ? el("span", { className: "hr-asof", text: asOf }) : null,
+    ]),
+    icon(trailing, "icon chev"),
+  ]);
+}
+
+/** A row for one of the check against PG&E's warnings (pge-warnings.js homeRows); it opens the PG&E window. */
+function pgeRow(row) {
+  const said = `${row.name}: ${row.label}${row.asOf ? `, ${row.asOf}` : ""}. Open Check against PG&E.`;
+  return el("li", {}, [warningButton({ ...row, said, trailing: "chevron", "aria-haspopup": "dialog", onclick: () => openPgeWindow() })]);
+}
+
+/** After the card is redrawn, put focus on the row with the same data-warning, else on its first control, never the page. */
+function refocus(box, key) {
+  const target = (key && box.querySelector(`[data-warning="${CSS.escape(key)}"]`)) || box.querySelector("button, a[href]");
+  if (target) target.focus({ preventScroll: true });
+}
+
+/**
+ * The one warnings card under the picture: the sensor warning (tap for why), the check against PG&E's warnings
+ * (tap to open its window; only while that check is on) and panel problems, or one calm panel line. Live
+ * readings redraw it only when the sensor warning's text changes (force: always). Focus on the card stays on it.
  */
 function renderWarnings(now, force = false) {
   const text = belowZeroText(now);
@@ -124,20 +156,16 @@ function renderWarnings(now, force = false) {
   warningsKey = key;
   const box = $("home-health");
   closePopoverIn(box);
+  const focused = box.contains(document.activeElement) ? document.activeElement : null;
   const warnings = [];
   if (text) {
-    const button = el("button", { type: "button", className: "health-row", "aria-label": `Home use below zero: ${text.label}${text.asOf ? `, ${text.asOf}` : ""}. Why?` }, [
-      el("span", { className: "badge tone-serious", "aria-hidden": "true" }, [icon("exclaim")]),
-      el("span", { className: "hr-text" }, [
-        el("span", { className: "hr-name", text: "Home use below zero" }),
-        el("span", { className: "hr-label", text: text.label }),
-        text.asOf ? el("span", { className: "hr-asof", text: text.asOf }) : null,
-      ]),
-      icon("info", "icon chev"),
-    ]);
+    const said = `Home use below zero: ${text.label}${text.asOf ? `, ${text.asOf}` : ""}. Why?`;
+    const button = warningButton({ key: "below-zero", name: "Home use below zero", label: text.label, asOf: text.asOf, said, trailing: "info" });
     warnings.push(el("li", {}, [wirePopover(button, "Home use below zero", () => BELOW_ZERO_WHY.map((line) => el("p", { text: line })))]));
   }
+  warnings.push(...homeRows(now.pge_check, serverNow()).map(pgeRow));
   renderHealth(box, now.state === "waiting" ? null : state.panels, { linkToPanels: true, onOpenPanel: openPanel, nowTs: serverNow(), warnings });
+  if (focused) refocus(box, focused.dataset.warning);
 }
 
 function renderLifetime(now) {

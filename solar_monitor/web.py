@@ -3,7 +3,8 @@
 Routes:
 
 * ``/`` and ``/static/*``: the single-page dashboard (``solar_monitor/static``).
-* ``/api/now``: Home screen data.
+* ``/api/now``: Home screen data. With the "Check against PG&E" window on, it also sums up that
+  check's warnings for Home (``pge_check``, see ``api.pge_view.pge_check``).
 * ``/api/live``: the PVS's live solar, home and grid power, read every few seconds for an open
   Home screen (``live.LiveFeed``, which ``run.py`` hands the server while the logger runs; ``404``
   without one). It reaches the network, so it is not held behind the other API answers.
@@ -480,7 +481,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
         conn = self._open_readonly()
         try:
             if path == "/api/now":
-                return 200, api.now(conn, tz, now_ts, self.server.site_name, self.server.household)
+                pge = self.server.pge
+                return 200, api.now(
+                    conn,
+                    tz,
+                    now_ts,
+                    self.server.site_name,
+                    self.server.household,
+                    pge.status if pge is not None else None,
+                )
             if path == "/api/history":
                 today = datetime.fromtimestamp(now_ts, tz).date()
                 try:

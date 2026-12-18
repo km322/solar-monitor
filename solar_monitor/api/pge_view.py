@@ -15,12 +15,18 @@ is more. Costs are shown for information only; nothing is flagged on cost.
 The kWh and cost totals of the summary and of each day cover only the hours compared
 (``matched`` plus ``flagged``), so both sides add up the same hours; with none compared
 they are null rather than 0, which would read as a perfect match.
+
+``pge_check`` is Home's short version for ``/api/now``: how many hours of the past few days
+don't match, and the parts of the pull status Home warns about. Both sort every hour with
+``_outcomes``, which reads the PVS's counters from a day before the first hour, so Home and
+the window sort an hour the same way unless the counters read wrong for more than a day
+running just before Home's days start.
 """
 
 from __future__ import annotations
 
 import sqlite3
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from .. import billing
@@ -33,6 +39,7 @@ TOLERANCE_PCT = 10
 REVERSED_MIN_KWH = 1.0
 REPORT_DAYS = 60
 MAX_FLAGGED = 200
+HOME_STATUS_FIELDS = ("last_sync", "last_attempt", "last_error", "needs_code", "auth_failed")
 GRID_SERIES = tuple(
     (series, column) for series, role, column in billing.METER_SERIES if role == "consumption"
 )
@@ -164,6 +171,52 @@ class _Group:
         }
 
 
+def _utility_rows(conn: sqlite3.Connection, since: int, until: int) -> list[sqlite3.Row]:
+    """PG&E's hours with a net reading that start from ``since`` to ``until`` (inclusive), oldest first."""
+    return conn.execute(
+        'SELECT start, "end", net_kwh, imported_kwh, exported_kwh, cost FROM utility_hours'
+        " WHERE start >= ? AND start <= ? AND net_kwh IS NOT NULL ORDER BY start",
+        (since, until),
+    ).fetchall()
+
+
+def _outcomes(
+    conn: sqlite3.Connection, tz: ZoneInfo, rows: list[sqlite3.Row], has_meter: bool
+) -> list[tuple[sqlite3.Row, str, dict | None]]:
+    """Each PG&E hour of ``rows`` (oldest first) with its outcome and the PVS hour it was compared with.
+
+    The outcome is ``matched``, ``flagged``, ``no_pvs`` or ``estimated``; the PVS hour is None
+    for ``no_pvs``. An hour that starts before the PVS's first grid reading, or ends after its
+    last one (the logger or the meter stopped and has not come back), is ``no_pvs``, because the
+    PVS only measured part of it.
+
+    The PVS hours are built over the days ``rows`` cover plus the day before. That day gives the
+    counters' bad-read filter real readings to start from, so the first hours are measured the
+    same however far back ``rows`` begins: a 7-day span and a 60-day one agree on every hour
+    they share, unless the counters read wrong for more than a day running.
+    """
+    if not rows:
+        return []
+    first_day, last_day = local_date(rows[0]["start"], tz), local_date(rows[-1]["start"], tz)
+    pvs = pvs_hours(conn, tz, first_day - timedelta(days=1), last_day) if has_meter else {}
+    first_reading, last_reading = grid_reading_span(conn) if has_meter else (None, None)
+    outcomes = []
+    for row in rows:
+        start, pge_net = row["start"], row["net_kwh"]
+        measured = first_reading is not None and first_reading <= start and row["end"] <= last_reading
+        hour = pvs.get(start) if measured else None
+        if hour is None:
+            outcome = "no_pvs"
+        elif hour["estimated"]:
+            outcome = "estimated"
+        elif abs(hour["net"] - pge_net) > tolerance(pge_net, hour["net"]):
+            outcome = "flagged"
+        else:
+            outcome = "matched"
+        outcomes.append((row, outcome, hour))
+    return outcomes
+
+
 def pge_report(
     conn: sqlite3.Connection,
     tz: ZoneInfo,
@@ -175,16 +228,10 @@ def pge_report(
 
     Only the hours PG&E has published in the last ``REPORT_DAYS`` days are compared. ``days``
     and ``flagged`` are newest first; ``flagged`` holds at most ``MAX_FLAGGED`` hours of
-    ``flagged_total``. An hour that starts before the PVS's first grid reading, or ends after
-    its last one (the logger or the meter stopped and has not come back), counts as
-    ``no_pvs``, because the PVS only measured part of it.
+    ``flagged_total``. Each hour's outcome comes from ``_outcomes``.
     """
     has_meter = billing.has_grid_meter(conn)
-    rows = conn.execute(
-        'SELECT start, "end", net_kwh, imported_kwh, exported_kwh, cost FROM utility_hours'
-        " WHERE start >= ? AND start <= ? AND net_kwh IS NOT NULL ORDER BY start",
-        (now_ts - REPORT_DAYS * 86400, now_ts),
-    ).fetchall()
+    rows = _utility_rows(conn, now_ts - REPORT_DAYS * 86400, now_ts)
     report = {
         "status": status,
         "has_grid_meter": has_meter,
@@ -197,30 +244,21 @@ def pge_report(
     }
     if not rows:
         return report
+    outcomes = _outcomes(conn, tz, rows, has_meter)
+    compared = any(outcome in _Group.COMPARED for _, outcome, _ in outcomes)
     first_day, last_day = local_date(rows[0]["start"], tz), local_date(rows[-1]["start"], tz)
-    pvs = pvs_hours(conn, tz, first_day, last_day) if has_meter else {}
-    first_reading, last_reading = grid_reading_span(conn) if has_meter else (None, None)
-    app_costs = _app_costs(conn, household, tz, first_day, last_day) if pvs else {}
+    app_costs = _app_costs(conn, household, tz, first_day, last_day) if compared else {}
     total, days, flagged = _Group(), {}, []
-    for row in rows:
-        start, pge_net = row["start"], row["net_kwh"]
-        measured = first_reading is not None and first_reading <= start and row["end"] <= last_reading
-        hour = pvs.get(start) if measured else None
-        pvs_net = hour["net"] if hour else None
-        if hour is None:
-            outcome = "no_pvs"
-        elif hour["estimated"]:
-            outcome = "estimated"
-        elif abs(pvs_net - pge_net) > tolerance(pge_net, pvs_net):
-            outcome = "flagged"
+    for row, outcome, hour in outcomes:
+        start = row["start"]
+        if outcome == "flagged":
             flagged.append(_flagged_hour(row, hour))
-        else:
-            outcome = "matched"
         day = datetime.fromtimestamp(start, tz).date().isoformat()
         if day not in days:
             days[day] = _Group()
+        pvs_net = hour["net"] if hour else None
         for group in (total, days[day]):
-            group.add(outcome, pge_net, pvs_net, row["cost"], app_costs.get(start))
+            group.add(outcome, row["net_kwh"], pvs_net, row["cost"], app_costs.get(start))
     report["summary"] = {
         "first": rows[0]["start"],
         "last": rows[-1]["start"],
@@ -231,6 +269,30 @@ def pge_report(
     report["flagged"] = flagged[::-1][:MAX_FLAGGED]
     report["flagged_total"] = len(flagged)
     return report
+
+
+def pge_check(conn: sqlite3.Connection, tz: ZoneInfo, now_ts: int, status: dict, days: int) -> dict | None:
+    """Home's short version of the check against PG&E, or None when the check can't run at all.
+
+    The check can't run while ``status["problem"]`` is set (opower isn't installed); Home then
+    leaves the check out, as if it were off. Otherwise ``flagged`` counts the PG&E hours that
+    started in the last ``days`` days and don't match the PVS (sorted by ``_outcomes``, as
+    ``pge_report`` sorts them), ``last_ts`` is the start of the newest of them (None without
+    one), and ``status`` holds only the parts of the pull status Home warns about: never the
+    account or the places PG&E sends a code. It reads only those days (and the PVS's day before
+    them), and leaves costs out.
+    """
+    if status.get("problem"):
+        return None
+    rows = _utility_rows(conn, now_ts - days * 86400, now_ts)
+    outcomes = _outcomes(conn, tz, rows, billing.has_grid_meter(conn) if rows else False)
+    flagged = [row["start"] for row, outcome, _ in outcomes if outcome == "flagged"]
+    return {
+        "days": days,
+        "flagged": len(flagged),
+        "last_ts": flagged[-1] if flagged else None,
+        "status": {name: status.get(name) for name in HOME_STATUS_FIELDS},
+    }
 
 
 def _day(day: str, group: _Group) -> dict:

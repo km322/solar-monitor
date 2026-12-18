@@ -1,11 +1,13 @@
 """Dashboard queries against a database filled through the real storage path."""
 
+import contextlib
+import sqlite3
 import unittest
 from datetime import date, datetime, timedelta
 from unittest import mock
 
 from solar_monitor import api, billing, store
-from solar_monitor.api import scales
+from solar_monitor.api import home_view, scales
 from solar_monitor.api.home_view import POWER_CYCLE_HINT, READINGS_LOOK_WRONG, power_now, status_sentence
 from tests.helpers import LA, LEDGER_DAY, DatabaseTestCase, local_ts, readings, write_ledger_day
 
@@ -99,6 +101,31 @@ class NowTests(ApiTestCase):
         self.assertIsNone(api.now(self.conn, LA, NOON)["home_alert"])
         self.poll(NOON - 7 * 86400, pv_kw=0.0, load_kw=-0.11, pv_en=100, load_en=50, net_en=-50)
         self.assertEqual(api.now(self.conn, LA, NOON)["home_alert"]["count"], 1)
+
+    def test_the_check_against_pge_only_while_it_is_on(self):
+        self.poll(NOON, pv_kw=3.0, load_kw=1.0, pv_en=100, load_en=50, net_en=-50)
+        self.assertIsNone(api.now(self.conn, LA, NOON + 60)["pge_check"])
+        idle = {"state": "idle", "problem": None}
+        check = api.now(self.conn, LA, NOON + 60, read_pge_status=lambda: idle)["pge_check"]
+        self.assertEqual((check["days"], check["flagged"], check["last_ts"]), (7, 0, None))
+        problem = {"state": "idle", "problem": "Install opower, then restart."}
+        self.assertIsNone(api.now(self.conn, LA, NOON + 60, read_pge_status=lambda: problem)["pge_check"])
+        without_problem = api.now(self.conn, LA, NOON, read_pge_status=lambda: {"state": "idle"})
+        self.assertEqual(without_problem["pge_check"]["flagged"], 0)
+
+    def test_a_failing_check_against_pge_leaves_the_rest_of_home_alone(self):
+        self.poll(NOON, pv_kw=3.0, load_kw=1.0, pv_en=100, load_en=50, net_en=-50)
+        failing_check = mock.patch.object(home_view, "pge_check", side_effect=RuntimeError("boom"))
+        failing_status = mock.Mock(side_effect=sqlite3.OperationalError("disk I/O error"))
+        for name, failing, read_status in (
+            ("checking the hours", failing_check, lambda: {"state": "idle"}),
+            ("reading the status", contextlib.nullcontext(), failing_status),
+        ):
+            with self.subTest(name), failing, self.assertLogs("solar_monitor.api", "ERROR"):
+                result = api.now(self.conn, LA, NOON + 60, read_pge_status=read_status)
+            self.assertIsNone(result["pge_check"])
+            self.assertEqual((result["state"], result["solar_kw"]), ("producing", 3.0))
+        failing_status.assert_called_once_with()
 
     def test_status_names_no_direction_while_home_usage_reads_below_zero(self):
         self.poll(NOON, pv_kw=0.0, load_kw=-6.86, pv_en=100, load_en=50, net_en=-50)

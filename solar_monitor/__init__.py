@@ -8,7 +8,7 @@ Python it found and says to use a newer one. The ruff rule UP036 calls that vers
 outdated, but it has to stay: it runs on exactly those old Pythons to explain the problem.
 """
 
-__version__ = "0.5.0"
+__version__ = "0.5.1"
 
 import sys
 
