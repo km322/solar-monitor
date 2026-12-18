@@ -17,7 +17,6 @@ from concurrent.futures import ThreadPoolExecutor
 from .pvs import PVSClient, PVSError, serial_matches, tcp_open
 
 MAX_SCAN_HOSTS = 4096
-# Spacing between sweep packets: sent all at once, some ARP requests go unanswered.
 ARP_SWEEP_GAP_SECONDS = 0.001
 ARP_REPLY_WAIT_SECONDS = 2.0
 MAC_PATTERN = re.compile(r"[0-9a-f]{1,2}(?:[:-][0-9a-f]{1,2}){5}", re.IGNORECASE)
@@ -62,6 +61,8 @@ def sweep_arp(network: ipaddress.IPv4Network | None = None) -> None:
     20 minutes, so a PVS that moved to a new address is not in it. Sending one empty
     UDP packet to each address makes the system ask "who has this address?", and
     every device on the network answers with its MAC, whatever it does with the packet.
+    The packets go out ``ARP_SWEEP_GAP_SECONDS`` apart: sent all at once, some ARP
+    requests go unanswered.
     """
     network = network or local_network()
     if network is None:

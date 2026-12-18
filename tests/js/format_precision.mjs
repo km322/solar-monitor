@@ -1,4 +1,5 @@
-// Run by tests/test_precision.py with JavaScriptCore (jsc -m): kW and kWh show two decimal places, watts whole.
+/** Run by tests/test_precision.py with JavaScriptCore (jsc -m): kW and kWh show two decimal places, watts whole. */
+
 import { fmtKw, fmtKwh, fmtMoney, fmtPrecise, fmtWatts, isZeroPrecise, PRECISION, WATT_DECIMALS } from "../../solar_monitor/static/js/format.js";
 import { panelMetricText } from "../../solar_monitor/static/js/panel-status.js";
 

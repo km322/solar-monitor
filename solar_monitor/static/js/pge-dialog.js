@@ -125,7 +125,11 @@ function showLoading(kind) {
   ]);
 }
 
-/** The request failed: the server said why, answered with an error, or did not answer at all. */
+/**
+ * The request failed: the server said why, answered with an error, or did not answer at all. Try again
+ * repeats a pull that got no answer or a server error; anything else starts over from the current state,
+ * so a code is never sent twice.
+ */
 function showError(error, kind) {
   $("pg-body").removeAttribute("aria-busy");
   const said = serverMessage(error);
@@ -146,7 +150,6 @@ function showError(error, kind) {
     title = "No answer from the solar computer";
     text = "The solar computer did not answer. Check that it is on and connected to the Wi-Fi, then try again.";
   }
-  // Repeat a pull that got no answer; anything else starts over from the current state, so a code is never sent twice.
   const retry = kind === "pull" && !(status >= 400 && status < 500) ? pull : openDialog;
   setStatus(title);
   setChildren($("pg-body"), [
@@ -184,8 +187,6 @@ function readings(facts) {
   return el("dl", { className: "cd-readings" }, facts.flatMap(([term, text]) => [el("dt", { text: term }), el("dd", { text })]));
 }
 
-// ---- sign-in code screens ----
-
 /** Where PG&E should send the code; top is a notice to show first, or null. */
 function renderChoose(status, top = null) {
   const options = status.options || [];
@@ -215,7 +216,11 @@ function renderChoose(status, top = null) {
   ]);
 }
 
-/** The code form; problem is why the last code was turned down (the server's last_error unless given), top a notice. */
+/**
+ * The code form; problem is why the last code was turned down (the server's last_error unless given), top a notice.
+ * Its Pull from PG&E now button starts the sign-in over, and PG&E sends a new code; the server's messages name
+ * this button.
+ */
 function renderCode(status, problem = status.last_error, top = null) {
   setStatus("Waiting for the code from PG&E");
   const input = el("input", {
@@ -251,7 +256,6 @@ function renderCode(status, problem = status.last_error, top = null) {
     problem ? warnBlock("Code not accepted", problem) : null,
     form,
     el("p", { className: "cd-note pg-later", text: "You won't need a code again for about 6 months." }),
-    // Pulling again starts the sign-in over, and PG&E sends a new code (the server's messages name this button).
     el("div", { className: "cd-foot" }, [
       el("p", { className: "cd-took", text: "No code after a few minutes? Get a new one." }),
       el("button", { type: "button", className: "btn btn-quiet", onclick: () => pull() }, [icon("refresh"), el("span", { text: "Pull from PG&E now" })]),
@@ -260,13 +264,11 @@ function renderCode(status, problem = status.last_error, top = null) {
   input.focus();
 }
 
-// ---- the comparison ----
-
-/** kWh at full precision ("2.123456"); fmtKwh never prints "-0.000000". */
+/** kWh at 2 decimals ("2.12"); fmtKwh never prints "-0.00". */
 const kwh = (value) => fmtKwh(value);
 const signedKwh = (value) => (isNum(value) && value > 0 && !isZeroPrecise(value) ? `+${kwh(value)}` : kwh(value));
 
-/** "3.204518 kWh from the grid", "1.050000 kWh to the grid" or "0.000000 kWh". */
+/** "3.20 kWh from the grid", "1.05 kWh to the grid" or "0.00 kWh". */
 function gridWords(value, net = "") {
   if (!isNum(value)) return "--";
   if (isZeroPrecise(value)) return `${kwh(0)} kWh`;
@@ -305,7 +307,10 @@ function checkedWhen(days) {
   return span.includes(" to ") ? ` from ${span}` : ` on ${span}`;
 }
 
-/** The headline: [kind, title, text]. */
+/**
+ * The headline: [kind, title, text]. When every hour checked matches, it also counts the PG&E hours the PVS
+ * has no reading of its own for: they were not checked, and the headline would otherwise seem to cover them.
+ */
 function verdict(report) {
   const summary = report.summary;
   const status = report.status || {};
@@ -333,7 +338,6 @@ function verdict(report) {
   }
   const when = checkedWhen(report.days || []);
   let text = checked === 1 ? `The one hour checked${when} matches.` : `All ${checked} hours checked${when} match.`;
-  // Hours PG&E has but the PVS has no reading of its own for were not checked; say so, or the headline would cover them.
   const unchecked = (summary.no_pvs || 0) + (summary.estimated || 0);
   if (unchecked) {
     text += ` ${unchecked} more ${plural(unchecked, "hour", "hours")} from PG&E couldn't be checked, because the PVS has no reading of its own for ${plural(unchecked, "it", "them")}.`;
@@ -399,6 +403,10 @@ function explanation(report) {
   ]);
 }
 
+/**
+ * The Summary readings. The kWh add up only the hours checked; with none checked the server sends null
+ * rather than a misleading 0, and those rows are left out.
+ */
 function summarySection(report) {
   const summary = report.summary;
   const status = report.status || {};
@@ -411,7 +419,6 @@ function summarySection(report) {
     summary.estimated ? ["Skipped, gap in PVS data", count(summary.estimated)] : null,
     isNum(summary.first) && isNum(summary.last) ? ["Dates", dayRange(summary.first, summary.last)] : null,
     isNum(summary.last) ? ["Latest PG&E hour", hourLabel(summary.last)] : null,
-    // The kWh add up only the hours checked; with none checked the server sends null rather than a misleading 0.
     isNum(summary.pge_net) ? ["PG&E's meter, hours checked", gridWords(summary.pge_net, "net ")] : null,
     isNum(summary.pvs_net) ? ["The PVS, hours checked", gridWords(summary.pvs_net, "net ")] : null,
     isNum(summary.pge_cost) ? ["PG&E's cost", fmtMoney(summary.pge_cost)] : null,
@@ -460,7 +467,10 @@ function daysSection(days) {
   ]);
 }
 
-/** Why an hour is off, in words. */
+/**
+ * Why an hour is off, in words. The words follow the direction the power went: with power going out,
+ * a higher PVS net (pvs_high) is less going out.
+ */
 function why(hour) {
   if (hour.kind === "reversed") {
     const pgeIn = hour.pge_net > 0;
@@ -468,7 +478,6 @@ function why(hour) {
     const pvs = pgeIn ? "going out" : "coming in";
     return `PG&E's meter shows power ${pge} the grid, but the PVS counted it as ${pvs}. A current sensor that reads backwards does this.`;
   }
-  // Word it in the direction the power went: with power going out, a higher net (pvs_high) is less going out.
   const amount = `${kwh(Math.abs(hour.diff))} kWh`;
   if (hour.pge_net >= 0 && hour.pvs_net >= 0) {
     return `The PVS counted ${amount} ${hour.diff > 0 ? "more" : "less"} coming in from the grid than PG&E's meter did.`;
@@ -515,11 +524,14 @@ function foot(status, nowTs) {
   ]);
 }
 
-/** Wire the footer link and the window's close controls; onClose runs after it closes. */
+/**
+ * Wire the footer link and the window's close controls; onClose runs after it closes.
+ * A click outside the box closes it only as a single click pressed and released there, not the second
+ * click of a double-click.
+ */
 export function init(onClose) {
   $("pge-open").addEventListener("click", () => openDialog());
   $("pg-close").addEventListener("click", () => dialog.close());
-  // Close on a single click outside the box, pressed and released there (not the second click of a double-click).
   let pressedOutside = false;
   dialog.addEventListener("pointerdown", (event) => {
     pressedOutside = event.target === dialog && event.detail <= 1;

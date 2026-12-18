@@ -1,4 +1,7 @@
-"""Logger behavior: storing polls, protecting credentials, outages, rediscovery, events."""
+"""Logger behavior: storing polls, protecting credentials, outages, rediscovery, events.
+
+MAC, OTHER_MAC and NEW_ADDRESS are documentation values (RFC 7042 MACs, RFC 5737 TEST-NET-1 address).
+"""
 
 import sqlite3
 import tempfile
@@ -16,7 +19,6 @@ from solar_monitor.logger import Logger, in_reboot_window, next_poll_time
 from tests.helpers import Clock, closed_port, readings
 
 NOON_UTC = int(datetime(2026, 6, 10, 19, 0, tzinfo=UTC).timestamp())
-# Documentation values (RFC 7042 MACs, RFC 5737 TEST-NET-1 address).
 MAC = "00:00:5e:00:53:01"
 OTHER_MAC = "00:00:5e:00:53:02"
 NEW_ADDRESS = "192.0.2.10"

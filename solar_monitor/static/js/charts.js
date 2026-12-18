@@ -185,7 +185,10 @@ function drawXLabels(frame, layout, shown) {
   }
 }
 
-/** Value bars per bucket; partial buckets are outlined, estimated ones striped (only the top with estCap). */
+/**
+ * Value bars per bucket; partial buckets are outlined, estimated ones striped (only the top with estCap).
+ * A partial bar is a light fill inside a full-strength outline, so it shows on light and dark cards.
+ */
 function drawBars(frame, layout, buckets, keys, partial, opts) {
   const { y, baseY, margin } = frame;
   const { band, barW, groupW, gap, patternId } = layout;
@@ -203,7 +206,6 @@ function drawBars(frame, layout, buckets, keys, partial, opts) {
       const w = front ? Math.max(2, Math.round(barW * 0.5)) : barW;
       const bx = opts.overlap ? gx + (barW - w) / 2 : gx + s * (barW + gap);
       const cls = SERIES[key].cls;
-      // Partial: a light fill inside a full-strength outline, visible on light and dark cards.
       const inset = isPartial && w >= 6 && h >= 2 ? 1 : 0;
       bars.append(svgEl("path", { d: valueBar(bx, baseY, end, w, inset), class: `bar bar-${cls}${isPartial ? " bar-partial" : ""}${front ? " bar-front" : ""}` }));
       if (bucket.estimated) {
@@ -295,7 +297,8 @@ function drawHitAreas(frame, layout, buckets, keys, partial, nowIndex, low, opts
 }
 
 /**
- * Grouped column chart on a fixed y-axis.
+ * Grouped column chart on a fixed y-axis. Estimated bars are striped; the stripe spacing follows the
+ * bar width, so thin bars still read as striped.
  * opts.fixedMax: the API's shared maximum (the axis never shrinks below it).
  * opts.low: Set of buckets far below normal. opts.nowTs marks the bucket still filling up;
  * opts.cutoffTs (offline) marks the bucket the last reading cut short.
@@ -330,7 +333,6 @@ export function columnChart(container, buckets, keys, opts = {}) {
   const nowIndex = buckets.findIndex((b) => isCurrent(b, nowTs));
   const partial = partialBuckets(buckets, nowTs, opts.cutoffTs);
 
-  // Estimated: stripes cut into the bar (spacing follows the bar width, so thin bars still read as striped).
   const hs = Math.max(4, Math.min(7, Math.round(barW * 0.6)));
   const pattern = svgEl("pattern", { id: patternId, width: hs, height: hs, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" });
   pattern.append(svgEl("line", { x1: hs / 2, y1: 0, x2: hs / 2, y2: hs, class: "est-line", "stroke-width": (hs * 0.42).toFixed(2) }));

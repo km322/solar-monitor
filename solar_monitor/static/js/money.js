@@ -31,8 +31,8 @@ export function moneyInfo(kind) {
 /** Money mode needs dollars from the API (a grid meter and PG&E plan details). */
 export const hasMoney = (data) => Boolean(data && data.totals && isNum(data.totals.net_cost));
 
+/** History's money tiles. Credits show as minus amounts; "|| 0" turns -0 into 0, which Intl would print as "-$0.00". */
 export function renderMoneyTotals(container, totals) {
-  // "|| 0" turns -0 into 0, which Intl would print as "-$0.00".
   const credits = isNum(totals.solar_credit) ? -totals.solar_credit || 0 : null;
   const baseline = isNum(totals.baseline_credit) ? -totals.baseline_credit || 0 : null;
   const tiles = [
@@ -178,7 +178,10 @@ function missingDays(trueUp) {
   return from === to ? `Missing day: ${from}` : `Missing days: ${from} to ${to}`;
 }
 
-/** The running true-up balance, what may expire or be paid out, and any fees still due; null without a balance. */
+/**
+ * The running true-up balance, what may expire or be paid out, and any fees still due; null without a balance.
+ * Fees due get their own box, apart from the balance: even with credit, some fees can't be paid with it.
+ */
 function trueUpItem(trueUp, cur) {
   if (!trueUp || !isNum(trueUp.balance)) return null;
   const credit = trueUp.balance <= 0;
@@ -198,7 +201,6 @@ function trueUpItem(trueUp, cur) {
     missing ? el("p", { className: "m-sub", text: missing }) : null,
     expires ? el("p", { className: "m-sub", text: `Unused credit expires ${when}` }) : null,
     paidOut ? el("p", { className: "m-sub", text: `PG&E pays about ${fmtMoney(paidOut, cur)} for extra power${trueUp.surplus_rate_estimated ? " (estimated rate)" : ""}` }) : null,
-    // Kept apart from the balance: even with credit, some fees can't be paid with it.
     due
       ? el("div", { className: "m-due" }, [
           el("span", { className: "m-due-icon", "aria-hidden": "true" }, [icon("receipt")]),
@@ -212,7 +214,10 @@ function trueUpItem(trueUp, cur) {
   ]);
 }
 
-/** The Home money card; hidden when the API sends no money (no grid meter or no plan details). */
+/**
+ * The Home money card; hidden when the API sends no money (no grid meter or no plan details).
+ * With "Cost today", the price strip goes last, on its own full-width row under the three amounts.
+ */
 export function renderMoney(m, nowTs) {
   const box = $("money");
   if (!m || typeof m !== "object") {
@@ -227,7 +232,6 @@ export function renderMoney(m, nowTs) {
   const cost = costItem(m, cur);
   const price = priceItem(m, cur, periods, nowTs);
   const balance = trueUpItem(trueUp, cur);
-  // With "Cost today", the price strip gets its own full-width row under the three amounts.
   const items = (cost ? [savedItem(m, cur), cost, balance, price] : [savedItem(m, cur), price, balance]).filter(Boolean);
   const caveats = Array.isArray(m.caveats) ? m.caveats : [];
   box.replaceChildren(

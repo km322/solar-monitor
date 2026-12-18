@@ -37,6 +37,10 @@ export async function load() {
   render();
 }
 
+/**
+ * The Power now and Energy today tiles. The panel total adds up only panels that reported, so the
+ * Energy today tile says so when some are missing.
+ */
 function summaryTiles(data) {
   const power = fmtWatts(data.total_power_w);
   const n = data.panels.length;
@@ -51,7 +55,6 @@ function summaryTiles(data) {
       label: "Energy today",
       value: fmtKwh(data.today_kwh),
       unit: "kWh",
-      // The panel total only adds up panels that reported, so say so when some are missing.
       extra: known < n ? el("p", { className: "tile-sub", text: `From ${known} of ${n} panels` }) : null,
     }),
   ];
@@ -88,7 +91,11 @@ function rampLegend(metric, fullScale) {
   ];
 }
 
-/** One roof tile: the panel icon with its badge and caption, name and value; it opens the dialog. */
+/**
+ * One roof tile: the panel icon with its badge and caption, name and value; it opens the dialog.
+ * The badge agrees with the ring and the health card: a peer flag replaces a calm status icon.
+ * The caption sits on the panel icon like a tag, so every tile keeps the same height.
+ */
 function panelTile(data, panel, metric, fullScale, asOf) {
   const info = STATUS[panel.status] || STATUS.unknown;
   const value = panelValue(panel, metric);
@@ -97,7 +104,6 @@ function panelTile(data, panel, metric, fullScale, asOf) {
   const problem = PROBLEM_STATUSES.has(panel.status);
   const statusText = problem ? info.label : flag ? FLAGS[flag].short : null;
   const alert = info.tone === "critical" || info.tone === "serious" ? ` alert-${info.tone}` : flag ? " alert-serious" : "";
-  // The badge agrees with the ring and the health card: a peer flag replaces a calm status icon.
   const badgeKey = problem || !flag ? panel.status : flag;
   const text = value === null ? null : panelMetricText(value, metric);
   const valueText = text === null ? "no reading" : metric === "today" ? `${text.num} kilowatt hours today` : `${text.num} ${text.unit === "kW" ? "kilowatts" : "watts"} now`;
@@ -110,7 +116,6 @@ function panelTile(data, panel, metric, fullScale, asOf) {
       onclick: () => openPanel(panel),
     },
     [
-      // The caption sits on the panel like a tag, so every tile keeps the same height.
       el("span", { className: "pt-icon" }, [
         panelIcon(kind, fill),
         badge(badgeKey, badgeKey === "green" || badgeKey === "resting" ? "badge-sm" : ""),
@@ -125,6 +130,10 @@ function panelTile(data, panel, metric, fullScale, asOf) {
   );
 }
 
+/**
+ * Render the Panels view: health card, summary tiles, color legend and the roof. A short last row
+ * on the roof is centered (the grid has two tracks per tile).
+ */
 function render() {
   const data = state.panels;
   if (!data) return;
@@ -151,7 +160,6 @@ function render() {
   grid.replaceChildren(
     ...order.map((panel, index) => {
       const node = panelTile(data, panel, metric, fullScale, asOf);
-      // Center a short last row (the grid has two tracks per tile).
       if (lastRow && index === order.length - lastRow) node.style.gridColumnStart = String(cols - lastRow + 1);
       return node;
     })

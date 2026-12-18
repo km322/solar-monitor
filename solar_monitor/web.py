@@ -313,11 +313,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._json(500, {"error": "internal error"})
 
     def _signed_in(self) -> bool:
-        """Whether sign-in is off or the request carries a valid session cookie."""
+        """Whether sign-in is off or the request carries a valid session cookie.
+
+        An HTTP/0.9 request has no header object, only an empty dict without ``get_all``, so it
+        carries no cookie.
+        """
         sessions = self.server.sessions
         if sessions is None:
             return True
-        get_all = getattr(self.headers, "get_all", None)  # an HTTP/0.9 request has no header object
+        get_all = getattr(self.headers, "get_all", None)
         return sessions.signed_in("; ".join(get_all("Cookie") or []) if get_all else None)
 
     @staticmethod

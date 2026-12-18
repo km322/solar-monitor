@@ -119,7 +119,7 @@ class StoreTests(DatabaseTestCase):
         )
 
     def test_a_pull_without_the_cost_or_the_split_keeps_the_stored_ones_while_the_net_holds(self):
-        # opower leaves the cost out when PG&E's cost endpoint fails, and the split when another one does.
+        """opower leaves the cost out when PG&E's cost endpoint fails, and the split when another one does."""
         first = {"start": 3600, "end": 7200, "net_kwh": 1.5, "imported_kwh": 2.0, "exported_kwh": 0.5}
         store.upsert_utility_hours(self.conn, [{**first, "cost": 0.6}], fetched=10)
         store.upsert_utility_hours(self.conn, [{**first, "cost": None}], fetched=20)
@@ -247,7 +247,7 @@ class ReportTests(DatabaseTestCase):
         self.assertEqual((summary["no_pvs"], summary["flagged"]), (1, 0))
 
     def test_an_hour_the_pvs_stopped_measuring_in_is_not_compared(self):
-        # The logger (or the meter's readings) stopped at 10:20 and has not come back.
+        """The logger (or the meter's readings) stopped at 10:20 and has not come back."""
         start = local_ts(2026, 11, 10, 8)
         stopped = range(start + 2 * 3600 + 20 * 60 + 1, start + 3 * 3600 + 1)
         write_grid(self.conn, start, [(2.0, 0.0)] * 3, skip=stopped)
@@ -687,7 +687,9 @@ class PgeSyncTests(unittest.TestCase):
         self.assertEqual(status["last_error"], pge_sync.AUTH_FAILED)
 
     def test_restarting_the_service_lifts_the_pause(self):
-        # The message says to fix .env and restart the service, so a restart lets the daily pull try again.
+        """The message says to fix .env and restart the service, so a restart lets the daily
+        pull try again.
+        """
         self.script.login_error = LoginRejected("Login failed: bad password")
         sync = self.make(auto=True)
         sync.sync()
@@ -1215,7 +1217,7 @@ class RealOpowerSignInTests(unittest.TestCase):
         self.assertIn("Install Certificates.command", logs.output[-1])
 
     def test_pg_e_s_places_to_send_a_code_come_without_stray_spaces(self):
-        # As seen on pge.com: the phone number came with a space in front of it.
+        """As seen on pge.com: the phone number came with a space in front of it."""
         mfa = {"retMessage": "verifymfa :", "EmailVal": "k***@example.com", "PhoneVal": " (***)***-0721"}
         self.login_answer = {"state": "SUCCESS", "returnValue": {"returnValue": mfa}}
 
@@ -1231,8 +1233,10 @@ class RealOpowerSignInTests(unittest.TestCase):
         self.assertEqual(asyncio.run(scenario()), {"Email": "k***@example.com", "Phone": "(***)***-0721"})
 
     def test_opower_s_own_warnings_are_kept_out_of_the_log(self):
-        # They name full account numbers ("Could not get an Opower token for billing account ...") and can
-        # carry PG&E's raw replies; the app logs its own summary of every failure instead.
+        """opower's warnings can carry PG&E's raw replies and name full account numbers
+        ("Could not get an Opower token for billing account ..."); the app logs its own summary of
+        every failure instead.
+        """
         import opower.utilities.pge as opower_pge
 
         OpowerClient("user@example.com", "secret pw")

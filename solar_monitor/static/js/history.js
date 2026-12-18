@@ -171,11 +171,14 @@ function drawMoneyHistory(data) {
   });
 }
 
+/**
+ * The energy chart. On a phone a month of paired bars gets too thin to read, so only solar is drawn
+ * and home use moves into the tooltip.
+ */
 function drawEnergyHistory(data) {
   const all = energySeries(data);
   const opts = historyChartOptions(data);
   const chartW = $("hist-chart").clientWidth;
-  // A month of paired bars on a phone gets too thin to read: draw solar only, keep home use in the tooltip.
   const tight = data.range === "month" && all.length > 1 && isTight(chartW, data.buckets.length);
   const keys = tight ? ["production"] : all;
   const homeRow = (b) => ({ label: SERIES.consumption.label, value: isNum(b.consumption) ? `${fmtKwh(b.consumption)} kWh` : "--", color: SERIES.consumption.color });

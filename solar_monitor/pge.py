@@ -54,15 +54,12 @@ PGE_TIMEZONE = ZoneInfo("America/Los_Angeles")
 REQUEST_TIMEOUT_SECONDS = 60
 HOUR_SECONDS = 3600
 REASON_LENGTH = 120
-# opower raises InvalidAuth with these when PG&E turns down the password or the code itself.
 REJECTION_PREFIXES = ("Login failed:", "Invalid MFA code:")
 URL_PATTERN = re.compile(r"""https?://([^/\s'"?#)]+)[^\s'")]*""")
 INSTALL_HINT = (
     "The PG&E check needs the opower package, which is not installed. On the Mac that runs the "
     "dashboard, run python3 -m pip install opower in Terminal, then restart the service."
 )
-# python.org's Python for macOS comes without the list of certificate authorities it needs to trust
-# websites until its "Install Certificates.command" is run; until then every secure connection fails.
 CERTIFICATE_HINT = (
     "Python on this Mac can't check PG&E's security certificate, so it won't connect. In Finder, open "
     "Applications, then the Python folder (for example Python 3.14), and double-click Install "
@@ -120,11 +117,15 @@ class UtilityHour:
 
 
 def opower_problem() -> str | None:
-    """What stops the real PG&E check from working (``opower`` missing or broken), or None."""
+    """What stops the real PG&E check from working (``opower`` missing or broken), or None.
+
+    Any error while importing counts, not only ``ImportError``: a dependency of opower can
+    fail to load in other ways.
+    """
     try:
         import aiohttp  # noqa: F401
         import opower  # noqa: F401
-    except Exception:  # ImportError, or a dependency of opower that fails to load
+    except Exception:
         return INSTALL_HINT
     return None
 
@@ -259,6 +260,10 @@ def _reason(error: BaseException | str, http_error: type | None = None) -> str:
 
     An error answer from a web server (``http_error``, wherever opower wrapped it) becomes
     "<host> answered with error <status>"; its own text would repeat the whole address.
+    One without an error status, such as a page where JSON was expected, becomes
+    "an unexpected reply from <host>". Any other error gives its first line, with addresses
+    cut to their host names: an opower ``ApiException`` has its message there and the
+    address and PG&E's reply on the lines after it.
     """
     answer = _http_answer(error, http_error)
     if answer is not None:
@@ -267,7 +272,7 @@ def _reason(error: BaseException | str, http_error: type | None = None) -> str:
         status = getattr(answer, "status", None)
         if isinstance(status, int) and status >= 400:
             text = f"{host} answered with error {status}"
-        else:  # e.g. a page where JSON was expected
+        else:
             text = f"an unexpected reply from {host}"
     else:
         text = str(error).strip().splitlines()[0] if str(error).strip() else ""
@@ -280,6 +285,7 @@ def _reason(error: BaseException | str, http_error: type | None = None) -> str:
 def _turned_down(error: BaseException, http_error: type) -> bool:
     """Whether opower's ``InvalidAuth`` is PG&E's own answer to the password or the code.
 
+    When PG&E turns either down, opower's message starts with one of ``REJECTION_PREFIXES``.
     opower also raises ``InvalidAuth`` when pge.com fails after taking the password: an
     HTTP 401 or 403 while loading a page, or a token missing from a page. That is PG&E's
     trouble, worth trying again, and no reason to say the password is wrong.
@@ -323,8 +329,6 @@ class OpowerClient:
         self._handler = None
         self._account = None
         self.account_label: str | None = None
-        # opower's warnings name full account numbers and can carry PG&E's raw replies; this
-        # module logs a plain summary of every failure itself, so only opower's errors are kept.
         logging.getLogger("opower").setLevel(logging.ERROR)
 
     def __repr__(self) -> str:
@@ -344,6 +348,8 @@ class OpowerClient:
 
         A certificate that can't be checked is a setup problem on this Mac, not PG&E being
         down, so it is not retryable and says how to fix it, whatever opower wrapped it in.
+        A python.org Python for macOS has no list of certificate authorities to trust until
+        its "Install Certificates.command" is run; until then every secure connection fails.
         """
         aiohttp, opower, api_exception = _modules()
         http_error = aiohttp.ClientResponseError
@@ -357,7 +363,6 @@ class OpowerClient:
                     raise LoginRejected(_reason(exc)) from exc
                 raise PgeUnavailable(_reason(exc, http_error)) from exc
             if isinstance(exc, (api_exception, opower.CannotConnect, aiohttp.ClientError, TimeoutError)):
-                # An ApiException's first line is its message; the address and PG&E's reply follow it.
                 raise PgeUnavailable(_reason(exc, http_error)) from exc
             if isinstance(exc, (KeyError, TypeError, ValueError)):
                 raise PgeUnavailable(f"an unexpected reply from PG&E ({type(exc).__name__})") from exc

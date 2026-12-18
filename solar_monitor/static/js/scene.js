@@ -173,6 +173,7 @@ function drawStatusBadge(svg, L, phase, shift) {
 /**
  * The whole scene for one layout. problems: panel sn to {tone, iconName} for problem cells;
  * panels: the panels sorted by number (one array cell each), or null when unknown.
+ * Without a consumption meter there is no grid, so the array and the house are centered instead.
  */
 function buildScene(now, mode, problems, panels) {
   const L = LAYOUTS[mode];
@@ -184,7 +185,6 @@ function buildScene(now, mode, problems, panels) {
   svg.append(svgEl("rect", { x: 0, y: L.ground, width: L.w, height: L.h - L.ground, class: "ground" }));
   svg.append(svgEl("rect", { x: 0, y: L.ground, width: L.w, height: 4, class: "ground-edge" }));
 
-  // Without a consumption meter there is no grid: center the array and the house instead.
   const stage = svgEl("g", { class: "stage" });
   const left = Math.min(...L.array.face.map((p) => p[0]));
   const right = Math.max(...L.house.roof.map((p) => p[0]));
@@ -208,7 +208,10 @@ function buildScene(now, mode, problems, panels) {
   return svg;
 }
 
-/** The array in the scene: one cell per real panel (when known), problem panels tinted. */
+/**
+ * The array in the scene: one cell per real panel (when known). Problem cells are dark (not lit), with
+ * the tile badge's outline color and glyph.
+ */
 function drawArray(svg, L, phase, problems, panels) {
   const A = L.array;
   const [tl, tr, br, bl] = A.face;
@@ -251,7 +254,6 @@ function drawArray(svg, L, phase, problems, panels) {
     g.append(svgEl("polygon", { class: "pv-glare", points: `${tl[0] + w * 0.1},${tl[1] + 2} ${tl[0] + w * 0.3},${tl[1] + 2} ${tl[0] + w * 0.12},${br[1] - 2} ${bl[0] + w * 0.02},${br[1] - 2}` }));
   }
   g.append(svgEl("polygon", { points: face, class: "pv-frame" }));
-  // Problem cells: dark (not lit) with the tile badge's outline color and glyph.
   for (const { quad, tone, iconName } of alerts) {
     const inset = L.flowW > 6 ? 2.5 : 1.5;
     const [p0, p1, p2, p3] = quad;
@@ -324,13 +326,15 @@ function drawFlow(svg, L, [x1, x2, y], kind, active, reverse, kw) {
   svg.append(g);
 }
 
-/** A value chip in the wide scene. glyph: an icon name drawn in place of the color key (no live numbers). */
+/**
+ * A value chip in the wide scene. glyph: an icon name drawn in place of the color key (no live numbers).
+ * A long value shrinks rather than run into the house.
+ */
 function sceneChip(L, kind, word, value, unit, glyph = null) {
   const [cx, top] = L.chips[kind];
   const h = L.chips.h;
   const labelSize = 20;
   const fullW = value.length * CHIP_VALUE_SIZE * 0.58 + (unit ? 6 + unit.length * CHIP_UNIT_SIZE * 0.62 : 0);
-  // Full-precision numbers ("6.856726") are long: the value shrinks rather than run into the house.
   const shrink = Math.min(1, CHIP_VALUE_MAX_W / fullW);
   const valueSize = CHIP_VALUE_SIZE * shrink;
   const unitSize = CHIP_UNIT_SIZE * shrink;

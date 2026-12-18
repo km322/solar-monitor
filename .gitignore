@@ -7,11 +7,9 @@ captures/
 data/
 logs/
 
-# Python and tooling
 __pycache__/
 *.pyc
 .venv/
 .ruff_cache/
 
-# macOS
 .DS_Store

@@ -1,13 +1,23 @@
-"""The data keeps the PVS's full precision (six places); the text shows kW and kWh at two places, watts whole."""
+"""The data keeps the PVS's full precision (six places); the text shows kW and kWh at
+two places, watts whole.
+"""
 
 import subprocess
 import unittest
 from datetime import date
 from pathlib import Path
 
-from solar_monitor import api, check, store
+from solar_monitor import api, check
 from solar_monitor.api import pge_view
-from solar_monitor.api.common import PRECISION, SHOWN_DECIMALS, SHOWN_WATT_DECIMALS, WATT_DECIMALS, fmt_precise, precise, precise_watts
+from solar_monitor.api.common import (
+    PRECISION,
+    SHOWN_DECIMALS,
+    SHOWN_WATT_DECIMALS,
+    WATT_DECIMALS,
+    fmt_precise,
+    precise,
+    precise_watts,
+)
 from tests.helpers import LA, DatabaseTestCase, local_ts
 from tests.test_pge import idle_status, write_grid, write_pge
 
@@ -85,9 +95,7 @@ class ApiPrecisionTests(DatabaseTestCase):
 
     def test_today_totals_and_history_add_up_without_rounding(self):
         self.poll(NOON, pv_kw=1.0, load_kw=1.0, pv_en=100.0, load_en=50.0, net_en=-50.0)
-        self.poll(
-            NOON + 300, pv_kw=1.0, load_kw=1.0, pv_en=103.123457, load_en=51.000001, net_en=-52.123456
-        )
+        self.poll(NOON + 300, pv_kw=1.0, load_kw=1.0, pv_en=103.123457, load_en=51.000001, net_en=-52.123456)
         today = api.now(self.conn, LA, NOON + 360)["today"]
         expected = (3.123457, 1.000001, -2.123456)
         self.assertEqual((today["production"], today["consumption"], today["net"]), expected)

@@ -1,6 +1,5 @@
-# NEM 2.0 (Net Energy Metering successor tariff) rules. Source research: docs/pge-billing-spec.md (1.3, 3.4).
 retrieved = 2026-11-27
-review_by = 2026-12-26          # next Net Surplus Compensation month is posted in late December
+review_by = 2026-12-26
 
 [sources]
 NEM2 = "https://www.pge.com/tariffs/assets/pdf/tariffbook/ELEC_SCHEDS_NEM2.pdf"
@@ -8,17 +7,15 @@ AL5257 = "https://www.pge.com/tariffs/assets/pdf/adviceletter/ELEC_5257-E.pdf"
 AL7351 = "https://www.pge.com/tariffs/assets/pdf/adviceletter/ELEC_7351-E.pdf"
 NSC = "https://www.pge.com/assets/pge/docs/clean-energy/solar/AB920-RateTable.pdf"
 
-# Reference only: billing.py hard-codes these rules (NSC goes to bundled customers only).
 [program]
 id = "NEM2"
-nbc_interval_minutes = 60        # AL 5257-E: NBCs on "positive net hourly consumption"
-settlement = "annual"            # charges and credits accrue and settle at the true-up
-annual_rule = "max_net_charges_nbc"   # true-up due = max(YTD net charges, YTD NBCs); AL 7351-E (medium confidence)
+nbc_interval_minutes = 60
+settlement = "annual"
+annual_rule = "max_net_charges_nbc"
 leftover_credit = "zeroed"
 nsc_eligibility = "bundled_only"
 src = ["NEM2", "AL5257", "AL7351"]
 
-# Net Surplus Compensation ($/kWh of net annual surplus) by true-up month.
 [nsc]
 status = "verified"
 src = ["NSC"]

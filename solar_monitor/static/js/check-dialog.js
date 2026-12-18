@@ -251,12 +251,14 @@ function foot(result) {
   ]);
 }
 
-/** Wire the footer link and the window's close controls; onClose runs after it closes. */
+/**
+ * Wire the footer link and the window's close controls; onClose runs after it closes.
+ * A click outside the box closes it only as a single click pressed and released there: the second
+ * click of a double-click on Troubleshoot or Run again would otherwise land outside the box and close it.
+ */
 export function init(onClose) {
   $("check-open").addEventListener("click", runCheck);
   $("cd-close").addEventListener("click", () => dialog.close());
-  // Close on a single click outside the box, pressed and released there. The second click of a
-  // double-click on Troubleshoot or Run again would otherwise land outside the box and close it.
   let pressedOutside = false;
   dialog.addEventListener("pointerdown", (event) => {
     pressedOutside = event.target === dialog && event.detail <= 1;

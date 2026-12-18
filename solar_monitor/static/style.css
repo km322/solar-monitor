@@ -1,8 +1,3 @@
-/* ================================================================
-   Base: tokens, reset, utilities, shell, footer
-   ================================================================ */
-
-/* ---- tokens ---- */
 :root {
   color-scheme: light dark;
   --page: #f2f1ec;
@@ -43,7 +38,6 @@
   --tooltip-bg: #ffffff;
   --radius: 20px;
   --page-width: 1120px;
-  /* The roof stays dark in both modes so a brighter panel always means more output. */
   --roof: #1c1f24;
   --roof-line: #23272d;
   --ridge: #3a3f47;
@@ -96,7 +90,6 @@
   }
 }
 
-/* ---- reset ---- */
 * { box-sizing: border-box; }
 html { font-size: 18px; -webkit-text-size-adjust: 100%; }
 body {
@@ -116,7 +109,6 @@ a { color: inherit; }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; border-radius: 8px; }
 [hidden] { display: none !important; }
 
-/* ---- utilities ---- */
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .muted { color: var(--muted); }
 .nowrap { white-space: nowrap; }
@@ -124,7 +116,6 @@ a { color: inherit; }
 .icon-lg { width: 40px; height: 40px; stroke-width: 1.6; }
 .icon.chev { margin-left: auto; color: var(--ink-2); }
 
-/* ---- header ---- */
 .topbar { background: var(--card); border-bottom: 1px solid var(--hair); }
 .topbar-inner {
   max-width: var(--page-width); margin: 0 auto; padding: 12px max(24px, env(safe-area-inset-left));
@@ -154,7 +145,6 @@ a { color: inherit; }
 }
 .signout-btn:hover { background: var(--wash); color: var(--ink); }
 .signout-btn .icon { width: 22px; height: 22px; }
-/* With Sign out there is no room for the site name beside the tabs below about 900px: tabs go to their own row. */
 @media (max-width: 900px) {
   .signin-on .topbar-inner { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 16px; }
   .signin-on .tabs { grid-column: 1 / -1; margin-left: 0; }
@@ -178,7 +168,6 @@ a { color: inherit; }
   .tabs a .icon { display: none; }
 }
 
-/* ---- layout ---- */
 main { max-width: var(--page-width); margin: 0 auto; padding: 22px max(24px, env(safe-area-inset-right)) 56px max(24px, env(safe-area-inset-left)); }
 .banner {
   max-width: calc(var(--page-width) - 48px); margin: 16px auto 0; padding: 14px 18px;
@@ -188,7 +177,6 @@ main { max-width: var(--page-width); margin: 0 auto; padding: 22px max(24px, env
 .section-head { display: flex; align-items: center; gap: 4px; margin: 30px 0 12px; }
 .section-head h2 { font-size: 1.4rem; }
 .empty-line { padding: 12px 0; color: var(--ink-2); }
-/* Loading: dim after a short delay, so quick answers do not flicker. */
 .view[aria-busy="true"] :is(.card, .tiles, .pager-title) { opacity: 0.55; transition: opacity 0.2s 0.15s; }
 @media (max-width: 1120px) {
   .banner { margin: 16px max(24px, env(safe-area-inset-right)) 0 max(24px, env(safe-area-inset-left)); }
@@ -198,7 +186,6 @@ main { max-width: var(--page-width); margin: 0 auto; padding: 22px max(24px, env
   .banner { margin: 12px max(14px, env(safe-area-inset-right)) 0 max(14px, env(safe-area-inset-left)); }
 }
 
-/* ---- footer ---- */
 .site-footer { max-width: var(--page-width); margin: -24px auto 0; padding: 12px 16px calc(22px + env(safe-area-inset-bottom)); text-align: center; color: var(--ink-2); }
 .site-footer a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 4px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
 .site-footer a:hover { color: var(--ink); }
@@ -210,15 +197,8 @@ main { max-width: var(--page-width); margin: 0 auto; padding: 22px max(24px, env
 .footer-link .icon { width: 20px; height: 20px; }
 .footer-link:hover { color: var(--ink); background: var(--wash); }
 
-/* ================================================================
-   Components: surfaces, buttons, popover and tooltip, badges, tiles,
-   health card, charts, tables
-   ================================================================ */
-
-/* ---- surfaces ---- */
 .card, .health, .tile { background: var(--card); border: 1px solid var(--hair); border-radius: var(--radius); box-shadow: var(--shadow); }
 
-/* ---- buttons ---- */
 .icon-btn {
   width: 48px; height: 48px; flex: none; border-radius: 50%; border: 1px solid var(--hair);
   background: var(--card); color: var(--ink); display: inline-grid; place-items: center; cursor: pointer;
@@ -253,7 +233,6 @@ main { max-width: var(--page-width); margin: 0 auto; padding: 22px max(24px, env
 .segmented button:hover { color: var(--ink); }
 .segmented button[aria-pressed="true"] { background: var(--ink); color: var(--card); }
 
-/* ---- popover and tooltip ---- */
 .popover {
   position: fixed; z-index: 50; width: min(380px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow-y: auto;
   background: var(--card); color: var(--ink); border: 1px solid var(--hair); border-radius: 16px;
@@ -283,7 +262,6 @@ main { max-width: var(--page-width); margin: 0 auto; padding: 22px max(24px, env
 .tt-key { width: 14px; height: 3px; border-radius: 2px; flex: none; }
 .tt-note { margin-top: 6px; color: var(--ink-2); }
 
-/* ---- badges, pills and tones ---- */
 .badge {
   width: 30px; height: 30px; flex: none; border-radius: 50%; display: inline-grid; place-items: center;
   color: var(--on-tone); box-shadow: 0 0 0 2px var(--card);
@@ -304,7 +282,6 @@ main { max-width: var(--page-width); margin: 0 auto; padding: 22px max(24px, env
 .pill-good .icon { color: var(--good); }
 .pill-serious .icon { color: var(--serious); }
 
-/* ---- tiles ---- */
 .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
 .tiles:empty { display: none; }
 .tiles.tiles-1 { grid-template-columns: minmax(0, 360px); justify-content: center; }
@@ -326,7 +303,6 @@ main { max-width: var(--page-width); margin: 0 auto; padding: 22px max(24px, env
 .tile-night .tile-icon { background: var(--night-tint); color: var(--night-ink); }
 .tile-mix .tile-icon { background: none; }
 .tile-label { color: var(--ink-2); line-height: 1.25; grid-row: 1; grid-column: 2; }
-/* Full-precision numbers ("1,234.567890") are long: the value shrinks with a narrow tile (cqi: the tile's width). */
 .tile-value { grid-column: 1 / -1; font-size: min(2rem, 13cqi); font-weight: 700; line-height: 1.1; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .tiles-5 .tile-value { font-size: min(1.75rem, 13cqi); }
 .tile-extra { grid-column: 1 / -1; margin-top: -2px; }
@@ -344,7 +320,6 @@ main { max-width: var(--page-width); margin: 0 auto; padding: 22px max(24px, env
   .tiles, .tiles.tiles-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 640px) {
-  /* Totals become compact icon-label-value rows inside one card. */
   .tiles {
     grid-template-columns: minmax(0, 1fr); gap: 0;
     background: var(--card); border: 1px solid var(--hair); border-radius: var(--radius); box-shadow: var(--shadow);
@@ -364,7 +339,6 @@ main { max-width: var(--page-width); margin: 0 auto; padding: 22px max(24px, env
   .tile-grid .tile-extra { grid-column: 3; justify-self: end; }
 }
 
-/* ---- panel health card ---- */
 .health { margin-top: 16px; padding: 6px 8px; }
 .health-head { display: flex; align-items: center; gap: 14px; min-height: 56px; padding: 4px 12px; text-decoration: none; border-radius: 14px; }
 .health-link:hover { background: var(--wash); }
@@ -399,7 +373,6 @@ main { max-width: var(--page-width); margin: 0 auto; padding: 22px max(24px, env
   .health-foot { padding: 8px 8px 6px 12px; }
 }
 
-/* ---- chart cards ---- */
 .chart-card { margin-top: 18px; padding: 14px 20px 6px; }
 .card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-bottom: 6px; }
 .card-title { font-size: 1.2rem; margin-right: 4px; }
@@ -430,7 +403,6 @@ main { max-width: var(--page-width); margin: 0 auto; padding: 22px max(24px, env
 .chart-svg .bar-home { fill: var(--home); }
 .chart-svg .bar-nosolar { fill: var(--nosolar); }
 .chart-svg .bar-cost { fill: var(--grid); }
-/* Partial ("So far"): a light fill inside a full-strength outline, so it stays visible on dark cards too. */
 .bar-partial { fill-opacity: 0.32; stroke-width: 2; stroke-linejoin: round; }
 .bar-partial.bar-solar { fill: var(--solar); stroke: var(--solar); }
 .bar-partial.bar-home { fill: var(--home); stroke: var(--home); }
@@ -438,7 +410,6 @@ main { max-width: var(--page-width); margin: 0 auto; padding: 22px max(24px, env
 .bar-partial.bar-cost { fill: var(--grid); stroke: var(--grid); }
 .chart-svg .bar-front { stroke-width: 2; paint-order: stroke; }
 .chart-svg .bar-front:not(.bar-partial.bar-nosolar, .bar-partial.bar-cost) { stroke: var(--card); }
-/* Estimated: stripes in the card color cut into the bar. */
 .chart-svg .est-line { stroke: var(--card); }
 .chart-svg .band { fill: transparent; cursor: default; }
 .chart-svg .band.active { fill: var(--wash); }
@@ -460,7 +431,6 @@ main { max-width: var(--page-width); margin: 0 auto; padding: 22px max(24px, env
   .chart-sm { height: 210px; }
 }
 
-/* ---- tables ---- */
 .table-view { border-top: 1px solid var(--hair); margin-top: 8px; }
 .table-view summary {
   min-height: 48px; display: flex; align-items: center; gap: 8px; cursor: pointer;
@@ -479,11 +449,6 @@ th:first-child { text-align: left; }
 thead th { color: var(--ink-2); font-weight: 650; white-space: normal; }
 tbody th { font-weight: 500; }
 
-/* ================================================================
-   Scene: scene rules, palettes, motion, readout
-   ================================================================ */
-
-/* ---- scene ---- */
 .scene-card { overflow: hidden; padding: 0; }
 #scene-holder { line-height: 0; }
 .scene { display: block; width: 100%; height: auto; }
@@ -507,7 +472,6 @@ tbody th { font-weight: 500; }
 .scene .pv-cells { stroke: var(--pv-line); stroke-width: 2; fill: none; }
 .scene .pv-frame { fill: none; stroke: var(--pv-frame); stroke-width: 3; stroke-linejoin: round; }
 .scene .pv-glare { fill: var(--glare); opacity: 0.16; }
-/* A problem panel in the array: dark (not lit), outlined and marked like its tile badge. */
 .scene .pv-dead { fill: var(--pv-dead); }
 .scene .pv-alert, .scene .pv-glyph { fill: none; stroke-linecap: round; stroke-linejoin: round; }
 .scene .pv-alert { stroke-width: 2.5; }
@@ -551,7 +515,6 @@ tbody th { font-weight: 500; }
 .scene-compact .pylon { stroke-width: 2.6; }
 .scene-compact .wire { stroke-width: 1.4; }
 
-/* ---- palettes ---- */
 .scene {
   --sun: #f7b437;
   --moon: #f4eed6;
@@ -642,7 +605,6 @@ tbody th { font-weight: 500; }
   }
 }
 
-/* ---- motion ---- */
 @keyframes flow { to { stroke-dashoffset: -20; } }
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes twinkle { 50% { opacity: 0.3; } }
@@ -652,7 +614,6 @@ tbody th { font-weight: 500; }
   .spinner { animation-duration: 3s; }
 }
 
-/* ---- readout: compact numbers under the scene (phones) ---- */
 .readout {
   position: relative; display: grid; grid-template-columns: repeat(3, 1fr);
   padding: 12px 6px 14px; text-align: center; border-top: 1px solid var(--hair);
@@ -664,7 +625,6 @@ tbody th { font-weight: 500; }
 .key.key-solar { background: var(--solar); }
 .key.key-home { background: var(--home); }
 .key.key-grid { background: var(--grid); }
-/* Shrinks with the column (cqi) so "6.856726" fits; the unit drops under the number when it can't. */
 .ro-value {
   display: inline-flex; flex-wrap: wrap; justify-content: center; align-items: baseline; max-width: 100%;
   font-size: min(1.65rem, 17cqi); font-weight: 700; line-height: 1.15; white-space: nowrap; font-variant-numeric: tabular-nums;
@@ -680,11 +640,6 @@ tbody th { font-weight: 500; }
   .ro-value .unit { font-size: 0.9rem; margin-left: 2px; }
 }
 
-/* ================================================================
-   Views: Home, History, Panels, Dialog
-   ================================================================ */
-
-/* ---- home: status line ---- */
 .status-line { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; min-height: 52px; }
 .status-icon { width: 52px; height: 52px; border-radius: 50%; flex: none; display: grid; place-items: center; }
 .status-icon .icon { width: 30px; height: 30px; }
@@ -697,12 +652,10 @@ tbody th { font-weight: 500; }
 .status-sub { color: var(--ink-2); margin-top: 2px; }
 .status-time { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-2); white-space: nowrap; }
 .status-time .icon { width: 20px; height: 20px; }
-/* Live numbers: a small dot that breathes slowly, in place of the clock. */
 .live-dot { width: 10px; height: 10px; margin: 0 5px; border-radius: 50%; background: var(--good); animation: live-breathe 2.4s ease-in-out infinite; }
 @keyframes live-breathe { 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) { .live-dot { animation: none; } }
 
-/* ---- home: sensor warning (home usage below zero) ---- */
 @media (max-width: 640px) {
   .status-line { flex-wrap: wrap; align-items: center; gap: 4px 12px; }
   .status-icon { width: 46px; height: 46px; }
@@ -712,7 +665,6 @@ tbody th { font-weight: 500; }
   .status-time { margin-left: 58px; }
 }
 
-/* ---- home: money ---- */
 .money { margin-top: 18px; padding: 14px 20px 18px; }
 .money-title { display: inline-flex; align-items: center; gap: 10px; }
 .money-title .icon { color: var(--ink-2); }
@@ -746,7 +698,6 @@ tbody th { font-weight: 500; }
 .m-sub-text { display: flex; flex-direction: column; line-height: 1.3; }
 .m-sub-icon { display: inline-grid; place-items: center; flex: none; width: 26px; height: 26px; border-radius: 50%; background: var(--grid-tint); color: var(--good-text); }
 .m-sub-icon .icon { width: 17px; height: 17px; stroke-width: 2.4; }
-/* What is still owed at true-up, kept visually apart from the credit balance. */
 .m-due { display: flex; align-items: flex-start; gap: 10px; margin-top: 12px; padding: 10px 12px; border-radius: 14px; background: var(--card-2); border: 1px solid var(--hair); }
 .m-due-icon { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--card); color: var(--ink-2); }
 .m-due-icon .icon { width: 20px; height: 20px; }
@@ -795,15 +746,12 @@ tbody th { font-weight: 500; }
   .tile .cost-lines { max-width: none; }
 }
 
-/* ---- home: lifetime ---- */
 .lifetime { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 10px; margin-top: 26px; color: var(--ink-2); }
 .lifetime > .icon { color: var(--solar); }
 .lifetime strong { color: var(--ink); }
 
-/* ---- history ---- */
 .hist-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 18px; }
 .pager { display: flex; align-items: center; gap: 12px; }
-/* Fixed width (fits "Wednesday, September 30, 2026"): the arrows stay put while flipping through days. */
 .pager-title { flex: none; width: 15.5em; font-size: 1.25rem; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 1000px) {
   .pager { width: 100%; justify-content: space-between; }
@@ -822,7 +770,6 @@ tbody th { font-weight: 500; }
   .seg-range button { padding: 0 4px; font-size: 0.9rem; }
 }
 
-/* ---- panels ---- */
 #panels-health { margin-top: 0; margin-bottom: 16px; }
 .controls-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 18px; margin: 18px 0 18px; }
 .ramp-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; color: var(--ink-2); }
@@ -843,7 +790,6 @@ tbody th { font-weight: 500; }
   content: ""; position: absolute; left: 2%; right: 2%; top: -7px; height: 14px;
   background: var(--ridge); border-radius: 7px;
 }
-/* Two tracks per tile so a short last row can be centered; equal rows keep the rhythm when some tiles have captions. */
 .panel-grid { position: relative; display: grid; grid-template-columns: repeat(calc(var(--cols, 4) * 2), minmax(0, 1fr)); grid-auto-rows: 1fr; gap: 14px 10px; }
 .panel-grid > * { grid-column-end: span 2; }
 .ptile {
@@ -893,7 +839,6 @@ tbody th { font-weight: 500; }
   .pt-icon .badge-sm .icon { width: 14px; height: 14px; }
 }
 
-/* ---- dialog ---- */
 dialog {
   border: 0; padding: 0; width: min(720px, calc(100vw - 32px)); max-height: calc(100vh - 40px);
   border-radius: 22px; background: var(--card); color: var(--ink); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.3);
@@ -933,7 +878,6 @@ dialog::backdrop { background: rgba(10, 10, 10, 0.5); }
   .facts { grid-template-columns: 1fr; }
 }
 
-/* ---- troubleshoot dialog ---- */
 dialog.check-dialog { width: min(720px, calc(100vw - 32px)); }
 .cd-icon { width: 46px; height: 46px; flex: none; border-radius: 50%; display: grid; place-items: center; background: var(--card-2); }
 .cd-status { color: var(--ink-2); margin-top: 2px; }
@@ -991,7 +935,6 @@ dialog.check-dialog { width: min(720px, calc(100vw - 32px)); }
   .cd-readings dd + dt { margin-top: 6px; }
 }
 
-/* ---- PG&E check dialog: the troubleshoot dialog's classes, plus these ---- */
 .pg-alert { margin: 0 0 14px; border: 1px solid var(--serious); background: var(--serious-wash); }
 .pg-alert strong { display: flex; align-items: center; gap: 8px; }
 .pg-alert strong .icon { width: 20px; height: 20px; stroke-width: 2.8; color: var(--warning-edge); }
@@ -1025,7 +968,6 @@ dialog.check-dialog { width: min(720px, calc(100vw - 32px)); }
 .pg-flagged { margin-top: 22px; }
 .pg-flagged .cd-steps { margin-top: 4px; }
 
-/* ---- sign-in page ---- */
 .signin-body { display: grid; place-items: center; min-height: 100vh; min-height: 100dvh; padding: 24px max(16px, env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
 .signin { width: 100%; max-width: 420px; }
 .signin-card { display: grid; padding: 28px 28px 30px; }

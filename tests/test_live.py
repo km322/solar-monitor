@@ -236,8 +236,9 @@ class LiveFeedTests(unittest.TestCase):
         self.assertEqual((self.factory.identity_checks, self.factory.logins), (2, [SERIAL, SERIAL]))
 
     def test_a_device_that_takes_over_the_address_mid_session_never_gets_the_password(self):
-        # The session is minutes from its renewal, but the new device's refusal makes the client
-        # log in again by itself: that login must check the serial too.
+        """The session is minutes from its renewal, but the new device's refusal makes the client
+        log in again by itself: that login must check the serial too.
+        """
         takeovers = {
             "refuses everything": dict(identity_status=401, login_status=401, vars_status=401),
             "another serial, 403": dict(vars_status=403),

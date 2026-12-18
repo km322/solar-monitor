@@ -67,8 +67,12 @@ function drop() {
   onChange();
 }
 
+/**
+ * Ask /api/live for a newer reading. The age check runs on every tick, even while a request is still
+ * waiting, because a stuck request or a stopped PVS clock sends nothing that says so. A failed request
+ * only drops the live reading: the 5-minute refresh is what reports a server that stopped answering.
+ */
 async function poll() {
-  // A stuck request or a stopped PVS clock sends nothing that says so, so age is checked on every tick.
   if (state.live && !freshReading()) drop();
   if (waiting) return;
   waiting = true;
@@ -77,7 +81,6 @@ async function poll() {
     if (!(reading && reading.ok)) drop();
     else if (wanted()) take(reading);
   } catch (error) {
-    // The 5-minute refresh reports a server that stopped answering; here the numbers just stop being live.
     drop();
   } finally {
     waiting = false;

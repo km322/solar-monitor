@@ -1,7 +1,6 @@
-# PG&E E-TOU-C (bundled, non-CARE). Source research: docs/pge-billing-spec.md (3.5). Peak is 4-9 PM every day.
 retrieved = 2026-11-27
 review_by = 2026-12-31
-expected_change = 2027-01-01   # reference only; not read by billing.py
+expected_change = 2027-01-01
 
 [sources]
 ETOUC = "https://www.pge.com/tariffs/assets/pdf/tariffbook/ELEC_SCHEDS_E-TOU-C.pdf"
@@ -12,10 +11,9 @@ BASELINE = "https://www.pge.com/en/account/rate-plans/how-rates-work/baseline-al
 [schedule]
 id = "E-TOU-C"
 label = "PG&E E-TOU-C"
-summer = ["06-01", "09-30"]      # every other day is winter
-peak_hours = [16, 21]            # local time, every day including weekends and holidays
+summer = ["06-01", "09-30"]
+peak_hours = [16, 21]
 
-# Baseline allowance, kWh per day: [summer basic, winter basic, summer all-electric, winter all-electric].
 [baseline_quantities]
 effective = 2022-06-01
 status = "verified"
@@ -38,7 +36,7 @@ authority = "AL 7797-E"
 src = ["AL7797"]
 rates = { summer_peak = 0.58943, summer_off_peak = 0.46643, winter_peak = 0.46460, winter_off_peak = 0.43460 }
 baseline_credit = 0.09566
-minimum_delivery_per_day = 0.40317   # reference only; not read by billing.py
+minimum_delivery_per_day = 0.40317
 base_services_per_day = { tier1 = 0.0, tier2 = 0.0, tier3 = 0.0 }
 
 [[epochs]]
@@ -48,5 +46,5 @@ authority = "AL 7846-E (Sheet 2 reissued by AL 7921-E on 2026-06-01, values unch
 src = ["ETOUC", "AL7846"]
 rates = { summer_peak = 0.52240, summer_off_peak = 0.39940, winter_peak = 0.39757, winter_off_peak = 0.36757 }
 baseline_credit = 0.08140
-minimum_delivery_per_day = 0.0       # reference only; not read by billing.py
+minimum_delivery_per_day = 0.0
 base_services_per_day = { tier1 = 0.19713, tier2 = 0.39688, tier3 = 0.79343 }

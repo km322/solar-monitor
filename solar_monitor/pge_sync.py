@@ -119,8 +119,6 @@ class PgeSync:
         self._waiting_since = 0.0
         self._resume_after_restart()
 
-    # The dashboard's and the daily thread's entry points.
-
     def status(self) -> dict:
         """Where the pulls stand, for ``/api/pge``: never the password, the code or the login data."""
         self.expire()
@@ -221,8 +219,6 @@ class PgeSync:
         thread.join(CLOSE_TIMEOUT)
         if not thread.is_alive():
             loop.close()
-
-    # One operation at a time.
 
     def _sync(self, auto: bool) -> None:
         self.expire()
@@ -362,8 +358,6 @@ class PgeSync:
             if self.auto:
                 log.info("PG&E: the daily pull will try the username and password in .env again")
 
-    # The event loop thread.
-
     def _event_loop(self) -> asyncio.AbstractEventLoop:
         with self._loop_lock:
             if self._loop is None:
@@ -391,8 +385,6 @@ class PgeSync:
                 future.result(CLOSE_TIMEOUT)
         except Exception:
             log.debug("closing the PG&E connection failed", exc_info=True)
-
-    # The database and the login data file.
 
     def _window(self, now: float) -> tuple[datetime, datetime]:
         """From ``window_days`` ago (or the day the PVS's grid readings start, if later) to now."""

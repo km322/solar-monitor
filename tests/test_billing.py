@@ -16,7 +16,6 @@ BASELINE_CREDIT = 0.08140
 SURCHARGE = 0.00030
 LEDGER_SAVED = 12.0 * WINTER_OFF_PEAK - NBC * 10.0
 LEDGER_NET_COST = 2.0 * WINTER_PEAK - 10.0 * (WINTER_OFF_PEAK - NBC)
-# The ledger day nets -8 kWh against a one-day winter allowance of 7.5 kWh (territory T, code B).
 LEDGER_BASELINE = BASELINE_CREDIT * -7.5
 
 
@@ -231,6 +230,10 @@ class BaselineTests(unittest.TestCase):
         self.tariff = billing.Tariff(billing.Household(baseline_territory="T", heat_source="B"))
 
     def test_baseline_credit_follows_the_bill_rule_in_both_directions(self):
+        """September: 3 summer days x 6.5 = 19.5 kWh allowance, net -11 kWh: a $0.90 charge.
+
+        October: 24 winter days x 7.5 = 180 kWh allowance, net +3 kWh: a $0.24 credit.
+        """
         september = [
             hour_at(date(2026, 9, 28), 12, exported=15.0),
             hour_at(date(2026, 9, 29), 18, imported=4.0),
@@ -238,10 +241,8 @@ class BaselineTests(unittest.TestCase):
         ]
         october = [hour_at(date(2026, 10, day), 18, imported=0.125) for day in range(1, 25)]
         billing.apply_baseline(self.tariff, LA, september + october)
-        # September: 3 summer days x 6.5 = 19.5 kWh allowance, net -11 kWh: a $0.90 charge.
         self.assertAlmostEqual(sum(h.baseline for h in september), -0.08140 * 11.0)
         self.assertAlmostEqual(sum(h.baseline for h in september), -0.90, places=2)
-        # October: 24 winter days x 7.5 = 180 kWh allowance, net +3 kWh: a $0.24 credit.
         self.assertAlmostEqual(sum(h.baseline for h in october), 0.08140 * 3.0)
         self.assertAlmostEqual(sum(h.baseline for h in october), 0.24, places=2)
 
@@ -257,7 +258,11 @@ class BaselineTests(unittest.TestCase):
 
 
 class LedgerTests(DatabaseTestCase):
-    """One day (Nov 10, 2026, winter): 10 kWh exported (of 12 made) at noon, 2 kWh imported at 6 PM."""
+    """One day (Nov 10, 2026, winter): 10 kWh exported (of 12 made) at noon, 2 kWh imported at 6 PM.
+
+    The day nets -8 kWh against a one-day winter allowance of 7.5 kWh (territory T, code B), so
+    ``LEDGER_BASELINE`` is the baseline credit on -7.5 kWh: a charge.
+    """
 
     DAY = LEDGER_DAY
 
@@ -446,10 +451,12 @@ class ViewConsistencyTests(DatabaseTestCase):
             self.assertAlmostEqual(sum(t[key] for t in day_totals), week_totals[key], delta=0.015)
 
     def test_whole_month_saved_and_without_solar_include_the_baseline_correction(self):
+        """Home use L = made - sent + 2 per day: 4 + 5 + 4 = 13 kWh, under the 22.5 kWh allowance.
+
+        Net N = 6 - 20 = -14 kWh, so the actual credit is c * -14 (a charge).
+        """
         _, month = self.money("month")
         _, year = self.money("year")
-        # Home use L = made - sent + 2 per day: 4 + 5 + 4 = 13 kWh, under the 22.5 kWh allowance.
-        # Net N = 6 - 20 = -14 kWh, so the actual credit is c * -14 (a charge).
         without_solar = (2.0 + 3.0 + 2.0) * WINTER_OFF_PEAK + 6.0 * WINTER_PEAK - BASELINE_CREDIT * 13.0
         net_cost = 6.0 * WINTER_PEAK - 20.0 * (WINTER_OFF_PEAK - NBC)
         dbase = BASELINE_CREDIT * (13.0 - -14.0)
@@ -469,11 +476,11 @@ class ViewConsistencyTests(DatabaseTestCase):
         self.assertAlmostEqual(week["savings"], round(27.0 * WINTER_OFF_PEAK - NBC * 20.0, 2))
 
     def test_baseline_credit_appears_only_in_whole_month_totals(self):
+        """Nov: 3 days x 7.5 kWh allowance; net (2 - 10) + (2 - 3) + (2 - 7) = -14 kWh."""
         _, month = self.money("month")
         _, year = self.money("year")
         _, week = self.money("week")
         _, day = self.money("day")
-        # Nov: 3 days x 7.5 kWh allowance; net (2 - 10) + (2 - 3) + (2 - 7) = -14 kWh.
         self.assertAlmostEqual(month["baseline_credit"], round(-0.08140 * 14.0, 2))
         self.assertEqual(year["baseline_credit"], month["baseline_credit"])
         self.assertIsNone(week["baseline_credit"])

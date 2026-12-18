@@ -13,6 +13,11 @@ Every poll is stored three ways:
 PG&E", see ``pge_sync``), one row per local clock hour. PG&E revises recent hours,
 so a pulled hour replaces the stored one (``upsert_utility_hours``).
 
+Home usage below ``NEGATIVE_HOME_KW`` (kW) is impossible: a home cannot use less than
+nothing, so a reading under it means a current sensor reads backwards (seen while the car
+charger runs). Readings just under zero are rounding and meter noise, hence the margin. The
+logger, the Home screen, the live feed and the Troubleshoot window all use this one value.
+
 All times are unix seconds (UTC).
 """
 
@@ -30,10 +35,6 @@ from .pvs import livedata_time, meter_role, parse_msmt, to_float
 
 RAW_RETENTION_DAYS = 30
 LIVEDATA_MAX_AGE = 20 * 60
-# Home usage below this (kW) is impossible: a home cannot use less than nothing, so a reading
-# under it means a current sensor reads backwards (seen while the car charger runs). Readings
-# just under zero are rounding and meter noise, hence the margin. The logger, the Home screen,
-# the live feed and the Troubleshoot window all use this one value.
 NEGATIVE_HOME_KW = -0.1
 
 SCHEMA = """

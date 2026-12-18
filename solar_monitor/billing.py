@@ -198,6 +198,11 @@ class Tariff:
         return current
 
     def nbc(self, day: date) -> float:
+        """Non-bypassable charge ($/kWh) on ``day``, from the latest ``[[nbc]]`` entry in common.toml.
+
+        ``total_medical_baseline`` there is derived: ``total_non_care`` minus the Wildfire Fund Charge,
+        which Medical Baseline customers do not pay.
+        """
         value = 0.0
         key = "total_medical_baseline" if self.household.medical_baseline else "total_non_care"
         for entry in self.nbcs:
@@ -209,6 +214,7 @@ class Tariff:
         return "summer" if self.summer[0] <= day.strftime("%m-%d") <= self.summer[1] else "winter"
 
     def period(self, hour: int) -> str:
+        """``peak`` or ``off_peak`` for a local hour; peak applies every day, weekends and holidays too."""
         return "peak" if self.peak_start <= hour < self.peak_end else "off_peak"
 
     def rate(self, moment: datetime) -> float | None:
@@ -218,6 +224,11 @@ class Tariff:
         return epoch["rates"][f"{self.season(moment.date())}_{self.period(moment.hour)}"]
 
     def baseline_daily_kwh(self, day: date) -> float:
+        """Baseline allowance (kWh) for one day.
+
+        Each territory row in the schedule's ``baseline_quantities`` is [summer basic, winter basic,
+        summer all-electric, winter all-electric].
+        """
         table = self.schedule.get("baseline_quantities", {})
         row = table.get((self.household.baseline_territory or "X").upper())
         if not row:
