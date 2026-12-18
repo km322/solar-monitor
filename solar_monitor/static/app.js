@@ -68,6 +68,9 @@ async function showSessionControls() {
     $("pge-open").hidden = !session.pge;
     $("footer-tools").hidden = !(session.check || session.pge);
     live.setAvailable(session.live);
+    const version = $("app-version");
+    version.textContent = session.version ? `Version ${session.version}` : "";
+    version.hidden = !session.version;
   } catch (error) {
     console.warn(error);
   }

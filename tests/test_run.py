@@ -17,7 +17,7 @@ from pathlib import Path
 from unittest import mock
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from solar_monitor import auth, billing, config, pge, run, store
+from solar_monitor import __version__, auth, billing, config, pge, run, store
 from solar_monitor.dev import simulate
 from tests.helpers import Clock, clean_environment, closed_port
 
@@ -118,6 +118,19 @@ class StartupErrorTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("at least its last 5 characters", output)
         self.assertNotIn("0001", output)
+
+
+class VersionOptionTests(unittest.TestCase):
+    def test_version_prints_the_version_and_exits_0(self):
+        result = subprocess.run(
+            [sys.executable, "-m", "solar_monitor.run", "--version"],
+            cwd=config.PROJECT_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=START_TIMEOUT,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), f"Solar Monitor {__version__}")
 
 
 class DemoHouseholdTests(unittest.TestCase):
@@ -442,6 +455,7 @@ class ServiceSmokeTests(unittest.TestCase):
         self.assertEqual(reply["state"], "waiting")
         self.assertEqual(returncode, 0, stderr)
         self.assertNotIn("Traceback", stderr)
+        self.assertEqual(stderr.count(f"starting Solar Monitor {__version__}"), 1, stderr)
 
     def test_first_start_on_a_fresh_data_folder_creates_the_database(self):
         """When the first poll happens is covered with a fake clock in test_logger."""
@@ -477,7 +491,9 @@ class ServiceSmokeTests(unittest.TestCase):
         signed_out, session, result, live = replies
         self.assertEqual(signed_out, 401)
         self.assertEqual(live, 404)
-        self.assertEqual(session, {"sign_in": True, "check": True, "pge": True, "live": False})
+        self.assertEqual(
+            session, {"sign_in": True, "check": True, "pge": True, "live": False, "version": __version__}
+        )
         self.assertTrue(result["practice"])
         self.assertEqual((result["failures"], result["finished"]), (0, True))
         self.assertFalse(result["logger"]["running"])
@@ -489,7 +505,9 @@ class ServiceSmokeTests(unittest.TestCase):
             replies, returncode, stderr = self.start_and_stop(data, "--mock", env, self.sign_in_and_check)
         self.assertEqual(returncode, 0, stderr)
         _, session, result, live = replies
-        self.assertEqual(session, {"sign_in": True, "check": True, "pge": False, "live": True})
+        self.assertEqual(
+            session, {"sign_in": True, "check": True, "pge": False, "live": True, "version": __version__}
+        )
         self.assertTrue(live["ok"], live)
         self.assertEqual(
             set(live),

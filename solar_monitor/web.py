@@ -11,7 +11,8 @@ Routes:
 * ``/api/panels``: Panels screen.
 * ``/api/panels/<serial>``: one panel's 7-day history and today's power curve.
 * ``/api/session``: whether sign-in is on, whether the Troubleshoot window can run a check,
-  whether the "Check against PG&E" window is on and whether ``/api/live`` is available.
+  whether the "Check against PG&E" window is on, whether ``/api/live`` is available, and the
+  app's version (shown at the bottom of the page).
 * ``/login`` (``GET`` the form, ``POST`` to sign in) and ``POST /logout``: see ``auth``.
 * ``POST /api/check``: run the connection test. The server is given the one function this
   runs (``run.py`` passes the connection test); the request cannot add to or change it.
@@ -32,8 +33,8 @@ API answers are computed one at a time; static files, live readings, the connect
 PG&E pulls run alongside them.
 Only requests addressed to an IP address, ``localhost`` or a ``.local`` name are answered,
 so a web page that rebinds its own name to this computer cannot read the dashboard.
-Every response carries ``X-Dashboard-Version``, a hash of the static files, so an open page
-can reload itself after an upgrade.
+Every response carries ``X-Dashboard-Version``, a hash of the app's version and the static files,
+so an open page reloads itself after an upgrade, even one that only changes the version number.
 """
 
 from __future__ import annotations
@@ -55,7 +56,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 from zoneinfo import ZoneInfo
 
-from . import api, auth, billing, store
+from . import __version__, api, auth, billing, store
 from .pge_sync import Conflict, PgeSync
 
 log = logging.getLogger("solar_monitor.web")
@@ -77,9 +78,12 @@ POST_PATHS = frozenset({"/login", "/logout", "/api/check", "/api/pge/sync", "/ap
 MAX_FORM_BYTES = 4096
 
 
-def static_version(directory: Path = STATIC_DIR) -> str:
-    """A short hash of every file under ``directory``, which changes whenever the dashboard is upgraded."""
-    digest = hashlib.sha256()
+def static_version(directory: Path = STATIC_DIR, version: str = __version__) -> str:
+    """A short hash of the app's ``version`` and every file under ``directory``.
+
+    It changes whenever the dashboard is upgraded, including when only the version number changes.
+    """
+    digest = hashlib.sha256(version.encode() + b"\0")
     for path in sorted(directory.rglob("*")):
         if path.is_file() and not path.name.startswith("."):
             digest.update(path.relative_to(directory).as_posix().encode() + b"\0")
@@ -467,6 +471,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 "check": self.server.check is not None,
                 "pge": self.server.pge is not None,
                 "live": self.server.live is not None,
+                "version": __version__,
             }
         if path == "/api/pge" and self.server.pge is None:
             return 404, {"error": "not found"}

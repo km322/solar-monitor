@@ -1,9 +1,14 @@
 """Local logger and dashboard for a SunPower PVS solar system.
 
+``__version__`` is the app's version (semantic versioning). ``pyproject.toml`` carries the same
+number, and a test keeps the two equal.
+
 On a Python older than 3.11, importing the package stops with a message that names the
 Python it found and says to use a newer one. The ruff rule UP036 calls that version check
 outdated, but it has to stay: it runs on exactly those old Pythons to explain the problem.
 """
+
+__version__ = "0.5.0"
 
 import sys
 

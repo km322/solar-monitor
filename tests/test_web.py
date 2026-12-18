@@ -19,7 +19,7 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import urlencode, urljoin, urlsplit
 
-from solar_monitor import auth, billing, web
+from solar_monitor import __version__, auth, billing, web
 from solar_monitor.dev import simulate
 from solar_monitor.pge import DemoClient
 from solar_monitor.pge_sync import PgeSync
@@ -295,6 +295,22 @@ class WebTests(unittest.TestCase):
     def test_every_response_names_the_dashboard_version(self):
         versions = {self.get(path)[1]["X-Dashboard-Version"] for path in ("/", "/static/app.js", "/api/now")}
         self.assertEqual(versions, {web.static_version()})
+
+    def test_the_dashboard_version_changes_when_only_the_app_version_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "app.js").write_text("export {};\n")
+            before = web.static_version(Path(tmp), "0.5.0")
+            self.assertEqual(web.static_version(Path(tmp), "0.5.0"), before)
+            self.assertNotEqual(web.static_version(Path(tmp), "0.5.1"), before)
+        self.assertEqual(web.static_version(), web.static_version(web.STATIC_DIR, __version__))
+
+    def test_the_footer_shows_the_version_from_the_session(self):
+        self.assertEqual(self.get_json("/api/session")[1]["version"], __version__)
+        self.assertIn(b'<p class="footer-version" id="app-version" hidden></p>', self.get("/")[2])
+        app = self.get("/static/app.js")[2].decode()
+        self.assertIn('$("app-version")', app)
+        self.assertIn("`Version ${session.version}`", app)
+        self.assertIn("version.hidden = !session.version;", app)
 
     def test_api_requests_are_answered_one_at_a_time_while_static_files_are_not_held_up(self):
         lock, running, peak = threading.Lock(), [0], [0]
@@ -786,7 +802,7 @@ class SignInTests(unittest.TestCase):
             self.assertEqual(self.get(path, session)[0], 200, path)
         self.assertEqual(
             json.loads(self.get("/api/session", session)[2]),
-            {"sign_in": True, "check": False, "pge": False, "live": False},
+            {"sign_in": True, "check": False, "pge": False, "live": False, "version": __version__},
         )
 
     def test_a_signed_in_browser_opening_the_sign_in_page_goes_to_the_dashboard(self):
@@ -982,7 +998,9 @@ class SignInOffTests(unittest.TestCase):
         status, headers, _ = request(base, "POST", "/logout", b"", {"Origin": base})
         self.assertEqual((status, headers["Location"]), (303, "/"))
         session = json.loads(get(base, "/api/session")[2])
-        self.assertEqual(session, {"sign_in": False, "check": False, "pge": False, "live": False})
+        self.assertEqual(
+            session, {"sign_in": False, "check": False, "pge": False, "live": False, "version": __version__}
+        )
         self.assertFalse((Path(tmp.name) / auth.SECRET_FILE).exists())
 
 
@@ -1017,7 +1035,9 @@ class CheckTests(unittest.TestCase):
             self.assertEqual(json.loads(body), self.RESULT)
             self.assertEqual(len(self.calls), expected_calls)
         session = json.loads(get(base, "/api/session")[2])
-        self.assertEqual(session, {"sign_in": False, "check": True, "pge": False, "live": False})
+        self.assertEqual(
+            session, {"sign_in": False, "check": True, "pge": False, "live": False, "version": __version__}
+        )
 
     def test_nothing_in_the_request_reaches_the_check(self):
         base = self.serve(self.check)

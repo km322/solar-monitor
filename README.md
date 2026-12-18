@@ -120,6 +120,7 @@ To try the dashboard without a PVS, run `python3 -m solar_monitor.run --demo --p
   sqlite3 data/solar.db ".backup $HOME/solar-backup.db"
   ```
 - **Move to a new Mac:** make a backup as above, then copy the project folder and `.env` to the new Mac and put the backup at `data/solar.db`. Run `python3 -m solar_monitor.service uninstall` on the old Mac, and do step 4 on the new one.
+- **Version:** the dashboard shows it at the bottom of the page, and `python3 -m solar_monitor.run --version` prints it.
 - **If the dashboard is down or stale:** if it opens, press **Troubleshoot** at the bottom. Otherwise run `python3 -m solar_monitor.service status`, then read `logs/solar.log`. It is rotated at 5 MB, with 3 old files kept. Crashes before logging starts go to `logs/launchd.err.log`. The usual causes are the Local Network permission, FileVault (the Mac waiting for its password after a power outage) or the PVS being off the Wi-Fi.
 
 ## Money (PG&E NEM 2.0 estimates)
@@ -231,6 +232,10 @@ python3 -m solar_monitor.run --mock       # logger + dashboard against the pract
 - `tests/`: the unit tests; `tests/fixtures/` holds scrubbed real PVS responses the practice PVS serves.
 
 `docs/research-brief.md` documents the PVS local API, the app's terminology, and their quirks, with sources. It opens with a summary of what the app actually does and marks designs it doesn't use as "Not used".
+
+### Releases
+
+The version number lives in `solar_monitor/__init__.py` (`__version__`) and `pyproject.toml`; a test keeps them equal. It follows [semantic versioning](https://semver.org). To release, bump both, commit, tag that commit with an annotated tag (`git tag -a vX.Y.Z -m "vX.Y.Z"`), push the tag (`git push origin vX.Y.Z`) and publish a GitHub release from it.
 
 ## License
 

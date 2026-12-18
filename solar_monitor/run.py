@@ -3,6 +3,7 @@
 python3 -m solar_monitor.run            # real PVS from .env
 python3 -m solar_monitor.run --demo     # dashboard on simulated data, no PVS needed
 python3 -m solar_monitor.run --mock     # logger + dashboard against the practice PVS
+python3 -m solar_monitor.run --version  # print the version and exit
 
 With ``PGE_USERNAME`` and ``PGE_PASSWORD`` set, the dashboard also gets "Check against PG&E" and,
 in real mode, the service pulls PG&E's hourly data once a day (``pge_sync``). The demo has a
@@ -32,7 +33,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from . import auth, billing, check, discover, pge, store, web
+from . import __version__, auth, billing, check, discover, pge, store, web
 from .config import DEFAULT_CONFIG, Settings, load_settings, resolve_timezone
 from .energy import add_months
 from .live import LiveFeed
@@ -277,9 +278,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, help="dashboard port (default from config, else 8080)")
     parser.add_argument("--no-logger", action="store_true", help="serve the dashboard only")
     parser.add_argument("--log-file", help="write logs to this file (rotated at 5 MB, 3 kept)")
+    parser.add_argument("--version", action="version", version=f"Solar Monitor {__version__}")
     args = parser.parse_args(argv)
 
     _configure_logging(args.log_file)
+    log.info("starting Solar Monitor %s", __version__)
     try:
         settings = load_settings(Path(args.config))
         tz = resolve_timezone(settings.timezone)
