@@ -74,10 +74,6 @@ class CheckTextTests(unittest.TestCase):
 
 
 class ApiPrecisionTests(DatabaseTestCase):
-    def setUp(self):
-        super().setUp()
-        api.clear_scale_cache()
-
     def test_home_numbers_right_now(self):
         self.poll(NOON, pv_kw=6.856726, load_kw=1.234567, pv_en=12345.678901, load_en=50, net_en=-50)
         result = api.now(self.conn, LA, NOON + 60)
@@ -125,7 +121,7 @@ class PgePrecisionTests(DatabaseTestCase):
     def test_summary_days_and_flagged_hours(self):
         start = local_ts(2026, 11, 10, 8)
         write_grid(self.conn, start, [(2.123456, 0.0), (0.0, 3.000001)])
-        write_pge(self.conn, start, [2.654321, 4.000002], imported_kwh=4.000002, exported_kwh=0.0)
+        write_pge(self.conn, start, [2.654321, 4.000002])
         report = pge_view.pge_report(self.conn, LA, local_ts(2026, 11, 20, 12), idle_status())
         summary = report["summary"]
         self.assertEqual((summary["pge_net"], summary["pvs_net"]), (6.654323, -0.876545))
@@ -134,8 +130,6 @@ class PgePrecisionTests(DatabaseTestCase):
         reversed_hour, first_hour = report["flagged"][0], report["flagged"][-1]
         nets = (reversed_hour["pge_net"], reversed_hour["pvs_net"], reversed_hour["diff"])
         self.assertEqual(nets, (4.000002, -3.000001, -7.000003))
-        self.assertEqual((reversed_hour["pvs_imported"], reversed_hour["pvs_exported"]), (0.0, 3.000001))
-        self.assertEqual((reversed_hour["pge_imported"], reversed_hour["pge_exported"]), (4.000002, 0.0))
         self.assertEqual(first_hour["diff"], -0.530865)
 
 

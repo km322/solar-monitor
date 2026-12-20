@@ -93,7 +93,6 @@ class PgeSync:
         tz: ZoneInfo,
         make_client: Callable[[], Any],
         clock: Callable[[], float] = time.time,
-        window_days: int = WINDOW_DAYS,
         auto: bool = False,
         problem: str | None = None,
         timeout: float = OPERATION_TIMEOUT,
@@ -102,7 +101,6 @@ class PgeSync:
         self.tz = tz
         self.make_client = make_client
         self.clock = clock
-        self.window_days = window_days
         self.auto = auto
         self.problem = problem
         self.timeout = timeout
@@ -387,8 +385,8 @@ class PgeSync:
             log.debug("closing the PG&E connection failed", exc_info=True)
 
     def _window(self, now: float) -> tuple[datetime, datetime]:
-        """From ``window_days`` ago (or the day the PVS's grid readings start, if later) to now."""
-        start = now - self.window_days * 86400
+        """From ``WINDOW_DAYS`` ago (or the day the PVS's grid readings start, if later) to now."""
+        start = now - WINDOW_DAYS * 86400
         conn = store.connect(self.db_path)
         try:
             first, _ = grid_reading_span(conn)
@@ -454,7 +452,6 @@ class PgeSync:
         """Write the login data atomically, readable only by this user (it skips the code for months)."""
         temp = self.login_file.with_name(f".{self.login_file.name}-{secrets.token_hex(4)}")
         try:
-            self.login_file.parent.mkdir(parents=True, exist_ok=True)
             with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
                 json.dump(data, handle)
             os.replace(temp, self.login_file)

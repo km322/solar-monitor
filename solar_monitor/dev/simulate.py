@@ -17,7 +17,6 @@ Readings are produced in the PVS's own response shapes and stored through
 
 from __future__ import annotations
 
-import argparse
 import math
 import random
 import time
@@ -26,7 +25,6 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from .. import store
-from ..config import PROJECT_ROOT
 from ..pvs import MSMT_FORMAT
 
 STEP = 300
@@ -67,8 +65,8 @@ def _home_load_kw(ts: int, tz: ZoneInfo, rng: random.Random) -> float:
     return 0.35 + morning + evening + rng.uniform(0, 0.25)
 
 
-def generate(db_path: Path, days: int, tz_name: str, end_ts: int | None = None) -> int:
-    """Write ``days`` of 5-minute readings ending at ``end_ts``. Returns polls written."""
+def generate(db_path: Path, days: int, tz_name: str, end_ts: int | None = None) -> None:
+    """Write ``days`` of 5-minute readings ending at ``end_ts``."""
     tz = ZoneInfo(tz_name)
     rng = random.Random(SEED)
     end_ts = int(end_ts or time.time())
@@ -87,8 +85,6 @@ def generate(db_path: Path, days: int, tz_name: str, end_ts: int | None = None) 
     panels = _make_panels(rng)
     counters = _Counters()
     clouds = {}
-    uptime = 3600.0
-    written = 0
 
     for ts in range(start_ts, end_ts + 1, STEP):
         day_key = datetime.fromtimestamp(ts, tz).date()
@@ -98,26 +94,19 @@ def generate(db_path: Path, days: int, tz_name: str, end_ts: int | None = None) 
         inverters, total_kw = _panel_readings(panels, ts, tz, cloud, fault_start)
         load_kw = _home_load_kw(ts, tz, rng)
         counters.add(total_kw, load_kw)
-        uptime += STEP
-        if datetime.fromtimestamp(ts, UTC).hour == 7 and datetime.fromtimestamp(ts, UTC).minute == 0:
-            uptime = 60.0
 
         if outage[0] <= ts < outage[1]:
             store.record_poll(conn, ts, DEMO_HOST, None, error="PVSUnreachable: demo outage")
             continue
-        readings = _site_readings(ts, total_kw, load_kw, counters, uptime)
+        readings = _site_readings(ts, total_kw, load_kw, counters)
         if ts in reversed_polls:
             _read_charger_backwards(readings, total_kw, load_kw)
         readings["inverters"] = inverters
         store.record_poll(conn, ts, DEMO_HOST, readings)
-        written += 1
-    store.add_event(conn, outage[0], "unreachable", "demo outage")
-    store.add_event(conn, outage[1], "reconnected", f"after {(outage[1] - outage[0]) // 60} min")
     conn.execute("UPDATE polls SET raw = NULL")
     conn.commit()
     conn.execute("VACUUM")
     conn.close()
-    return written
 
 
 def _make_panels(rng: random.Random) -> list[dict]:
@@ -170,11 +159,6 @@ def _inverter_reading(panel: dict, ts: int, kw: float) -> dict:
         "ltea3phsumKwh": f"{panel['lifetime']:.6f}",
         "tHtsnkDegc": str(round(18 + 45 * kw / PANEL_PEAK_KW)),
         "vMppt1V": f"{55 + 4 * kw / PANEL_PEAK_KW:.2f}",
-        "iMppt1A": f"{kw * 1000 / 57:.2f}",
-        "pMppt1Kw": f"{kw * 1.03:.6f}",
-        "vln3phavgV": "240.100000",
-        "i3phsumA": f"{kw * 1000 / 240:.3f}",
-        "freqHz": "59.990000",
     }
 
 
@@ -194,15 +178,10 @@ class _Counters:
         self.export_en += max(-net_kw, 0.0) * STEP / 3600
 
 
-def _site_readings(ts: int, total_kw: float, load_kw: float, counters: _Counters, uptime: float) -> dict:
-    """Gateway, live data and both meters in the PVS's own shapes (no inverters)."""
+def _site_readings(ts: int, total_kw: float, load_kw: float, counters: _Counters) -> dict:
+    """Live data and both meters in the PVS's own shapes (no inverters)."""
     net_kw = load_kw - total_kw
     return {
-        "gateway": {
-            "/sys/info/sw_rev": "2025.09.04.61845",
-            "/sys/info/uptime": f"{uptime:.2f}",
-            "/sys/info/sys_type": "PV-only",
-        },
         "livedata": {
             "/sys/livedata/time": str(ts),
             "/sys/livedata/pv_p": f"{total_kw:.6f}",
@@ -211,9 +190,6 @@ def _site_readings(ts: int, total_kw: float, load_kw: float, counters: _Counters
             "/sys/livedata/net_en": f"{counters.net_en:.6f}",
             "/sys/livedata/site_load_p": f"{load_kw:.6f}",
             "/sys/livedata/site_load_en": f"{counters.load_en:.6f}",
-            "/sys/livedata/ess_p": "nan",
-            "/sys/livedata/ess_en": "nan",
-            "/sys/livedata/soc": "nan",
         },
         "meters": [
             {
@@ -247,18 +223,3 @@ def _read_charger_backwards(readings: dict, total_kw: float, load_kw: float) -> 
     readings["livedata"]["/sys/livedata/site_load_p"] = f"{home_kw:.6f}"
     readings["livedata"]["/sys/livedata/net_p"] = f"{net_kw:.6f}"
     readings["meters"][1]["p3phsumKw"] = f"{net_kw:.6f}"
-
-
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Create a demo database with simulated solar data.")
-    parser.add_argument("--days", type=int, default=60)
-    parser.add_argument("--timezone", default="America/Los_Angeles")
-    parser.add_argument("--out", default=str(PROJECT_ROOT / "data" / "demo.db"))
-    args = parser.parse_args(argv)
-    count = generate(Path(args.out), args.days, args.timezone)
-    print(f"Wrote {count} simulated readings to {args.out}")
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

@@ -153,16 +153,10 @@ def to_float(value) -> float | None:
     """Parse a PVS value string into a float; missing or ``nan`` values become None."""
     if value is None:
         return None
-    if isinstance(value, (int, float)):
+    try:
         number = float(value)
-    else:
-        text = str(value).strip()
-        if text.lower() in ("", "nan", "null", "none"):
-            return None
-        try:
-            number = float(text)
-        except ValueError:
-            return None
+    except (TypeError, ValueError):
+        return None
     return None if math.isnan(number) or math.isinf(number) else number
 
 
@@ -308,7 +302,6 @@ class PVSClient:
         self._session_at = 0.0
         self._verified_at: float | None = None
         self._lenient_tls = False
-        self.login_count = 0
 
     def tcp_reachable(self, timeout: float = CONNECT_TIMEOUT) -> bool:
         """Return True if a TCP connection to the HTTPS port succeeds."""
@@ -320,9 +313,7 @@ class PVSClient:
         return {k: v.strip() for k, v in values.items()}
 
     def _public_vars(self, names: str) -> dict[str, str]:
-        query = f"name={names}&fmt=obj"
-        check_read_only(query)
-        response = self._request(f"/vars?{query}")
+        response = self._request(f"/vars?name={names}&fmt=obj")
         if response.status == 400:
             raise PVSNoData("variable not available")
         if response.status != 200:
@@ -346,7 +337,6 @@ class PVSClient:
         if self.before_login is not None:
             self.before_login(self)
         token = base64.b64encode(f"{USERNAME}:{password}".encode()).decode()
-        self.login_count += 1
         response = self._request("/auth?login", headers={"Authorization": f"basic {token}"})
         if response.status == 401:
             self._session = None

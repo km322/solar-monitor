@@ -7,7 +7,7 @@
  */
 
 import { chartLegend, columnChart, energySeries, legend, NARROW_CHART_PX } from "./charts.js";
-import { $, el, icon, setChildren } from "./dom.js";
+import { $, el, icon } from "./dom.js";
 import { fmtKw, fmtKwh, fmtRecent, fmtSince, fmtTime, isNum, LOCALE } from "./format.js";
 import { energyTooltipRows, renderEnergyTable, renderTotals, scaleInfo, totalsDefinitions } from "./energy.js";
 import { showHistoryDay } from "./history.js";

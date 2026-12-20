@@ -23,7 +23,7 @@ from solar_monitor.outage_fill import (
     add_pieces,
     fill_outage,
 )
-from tests.helpers import LA, DatabaseTestCase, local_ts, readings
+from tests.helpers import LA, DatabaseTestCase, local_ts, needs_jsc, readings, run_page_checks
 
 HOUR = 3600
 DAY = 86400
@@ -208,17 +208,6 @@ class FillOutageTests(DatabaseTestCase):
                 store.upsert_utility_hours(self.conn, list(rows.values()), fetched=0)
                 pieces = fill_outage(self.conn, at(1), at(4), 0.0, net=3.0)
                 self.assertEqual(pieces is None, name != "sound")
-
-    def test_none_for_totals_that_make_no_sense(self):
-        write_pge(self.conn, at(1), [(1.0, 0.0)] * 3)
-        for args, totals in (
-            ((at(4), at(1), 0.0), {"net": 3.0}),
-            ((at(1), at(4), -0.1), {"net": 3.0}),
-            ((at(1), at(4), math.nan), {"net": 3.0}),
-            ((at(1), at(4), 0.0), {"imported": 3.0, "exported": math.inf}),
-        ):
-            with self.subTest(args=args, **totals):
-                self.assertIsNone(fill_outage(self.conn, *args, **totals))
 
     def test_a_cap_is_what_the_panels_made_then_on_nearby_days(self):
         """The day's mean power over the hour, the second best of three days or more, at most the site's."""
@@ -456,6 +445,14 @@ class OtherOutageTests(DaysTestCase):
                 self.assertEqual(bucket["estimated"], index in (0, 4))
                 filled = {"production": 0.0, "consumption": bucket["consumption"]}
                 self.assertEqual(bucket["filled"], filled if index in (1, 2, 3) else None)
+
+
+@needs_jsc
+class PageFilledTests(unittest.TestCase):
+    """The page's drawing rules for chart parts filled from PG&E's hourly data (filled.js and bars.js)."""
+
+    def test_bar_pieces_share_one_geometry_and_the_pge_part(self):
+        run_page_checks(self, "filled.mjs")
 
 
 if __name__ == "__main__":

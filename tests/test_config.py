@@ -72,7 +72,9 @@ class ConfigTests(ConfigTestCase):
     def test_dashboard_sign_in_from_the_environment_overrides_dotenv(self):
         self.write(".env", "DASHBOARD_USERNAME=family\nDASHBOARD_PASSWORD=from-file\n")
         os.environ["DASHBOARD_PASSWORD"] = "from-env"
-        self.assertEqual(load_settings(self.dir / "config.toml").dashboard_login, ("family", "from-env"))
+        settings = load_settings(self.dir / "config.toml")
+        self.assertEqual(settings.dashboard_login, ("family", "from-env"))
+        self.assertNotIn("from-env", repr(settings))
 
     def test_the_pge_check_is_on_only_with_both_a_username_and_a_password(self):
         self.write(".env", "PGE_USERNAME=me@example.com\nPGE_PASSWORD='pg #e pass'\nPGE_ACCOUNT= 1234-5 \n")
@@ -309,10 +311,6 @@ class BillingSettingsTests(ConfigTestCase):
                 self.assertEqual(billing, {"true_up_month": "2027-01", "seed": {}})
                 self.assertIn("BILLING_SEED", logs.output[-1])
 
-    def test_the_env_example_turns_money_off_until_filled_in(self):
-        env_example = config.PROJECT_ROOT / ".env.example"
-        self.assertIsNone(billing_from_env(parse_env_file(env_example)))
-
 
 class EnvFileParsingTests(unittest.TestCase):
     def parse(self, text):
@@ -373,6 +371,7 @@ class EnvFileParsingTests(unittest.TestCase):
         self.assertEqual(values["SOLAR_SITE_NAME"], "Our Solar")
         self.assertNotIn("SOLAR_DATA_DIR", values)
         self.assertTrue(all(not value for key, value in values.items() if key.startswith("BILLING_")))
+        self.assertIsNone(billing_from_env(values))
         pge_values = {key: value for key, value in values.items() if key.startswith("PGE_")}
         self.assertEqual(pge_values, {"PGE_USERNAME": "", "PGE_PASSWORD": "", "PGE_ACCOUNT": ""})
 

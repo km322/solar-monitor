@@ -82,13 +82,10 @@ export function icon(name, cls = "icon") {
   return node;
 }
 
-const idCounts = {};
+let lastId = 0;
 
-/** A page-unique id for SVG defs ("c1", "c2", ...), counted per prefix. */
-export function uid(prefix) {
-  idCounts[prefix] = (idCounts[prefix] || 0) + 1;
-  return `${prefix}${idCounts[prefix]}`;
-}
+/** A page-unique id for SVG defs ("c1", "s2", ...). */
+export const uid = (prefix) => `${prefix}${++lastId}`;
 
 /** Mark which buttons of a segmented control are pressed. */
 export function setPressed(groupId, isPressed) {

@@ -29,6 +29,7 @@ class SecretTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / "data" / auth.SECRET_FILE
+        self.path.parent.mkdir()
 
     def test_made_once_readable_only_by_this_user_and_then_reused(self):
         first = auth.load_secret(self.path)
@@ -38,14 +39,13 @@ class SecretTests(unittest.TestCase):
         self.assertEqual([p.name for p in self.path.parent.iterdir()], [auth.SECRET_FILE])
 
     def test_an_unusable_key_file_is_replaced(self):
-        self.path.parent.mkdir()
         self.path.write_bytes(b"short")
         secret = auth.load_secret(self.path)
         self.assertEqual(len(secret), auth.SECRET_BYTES)
         self.assertEqual(self.path.read_bytes(), secret)
 
     def test_a_key_that_cannot_be_read_names_the_file(self):
-        self.path.mkdir(parents=True)
+        self.path.mkdir()
         with self.assertRaises(auth.SecretError) as caught:
             auth.load_secret(self.path)
         self.assertIn(str(self.path), str(caught.exception))
@@ -166,9 +166,9 @@ class ThrottleTests(unittest.TestCase):
         self.clock = Clock(1_800_000_000)
         self.throttle = auth.Throttle(self.clock)
 
-    def fail(self, times, address="192.168.1.20"):
+    def fail(self, times):
         for _ in range(times):
-            self.throttle.failed(address)
+            self.throttle.failed("192.168.1.20")
 
     def test_four_wrong_tries_still_allow_another(self):
         self.fail(4)

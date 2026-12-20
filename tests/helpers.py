@@ -76,12 +76,10 @@ def readings(
     load_en: float,
     net_en: float,
     panels: dict[str, tuple[float, float]] | None = None,
-    sw_rev: str = "2025.09.04.61845",
-    uptime: float = 1000.0,
 ) -> dict:
     """Readings as the client returns them. ``panels`` maps serial -> (kW, lifetime kWh)."""
     return {
-        "gateway": {"/sys/info/sw_rev": sw_rev, "/sys/info/uptime": str(uptime)},
+        "gateway": {"/sys/info/sw_rev": "2025.09.04.61845", "/sys/info/uptime": "1000.0"},
         "livedata": {
             "/sys/livedata/time": str(ts),
             "/sys/livedata/pv_p": str(pv_kw),
@@ -121,18 +119,23 @@ def readings(
     }
 
 
-def write_ledger_day(conn, day=LEDGER_DAY):
-    """Meter counters every 5 minutes over ``day``: 10 kWh exported (of 12 made) at noon, 2 bought at 6 PM."""
-    start = midnight(day, LA)
+def write_meter_days(conn, first_day=LEDGER_DAY, days=((12.0, 10.0),)):
+    """Continuous 5-minute meter counters from ``first_day``.
+
+    ``days`` lists (solar kWh, exported kWh) made at noon each day; 2 kWh are bought at 6 PM.
+    The default is the billing ledger day: 10 kWh exported (of 12 made).
+    """
+    start = midnight(first_day, LA)
     solar = imported = exported = 0.0
-    for step in range(24 * 12 + 1):
+    for step in range(len(days) * 24 * 12 + 1):
         ts = start + step * 300
-        hour = (step - 1) // 12 if step else -1
         if step:
-            if hour == 12:
-                exported += 10.0 / 12
-                solar += 12.0 / 12
-            if hour == 18:
+            day, minute = divmod((step - 1) * 5, 24 * 60)
+            made, sent = days[day]
+            if minute // 60 == 12:
+                solar += made / 12
+                exported += sent / 12
+            if minute // 60 == 18:
                 imported += 2.0 / 12
         for sn, role, values in (
             ("Mp", "production", (None, None, 1000.0 + solar)),

@@ -11,7 +11,7 @@ Routes:
 * ``/api/history?range=day|week|month|year|lifetime&date=YYYY-MM-DD``: History charts.
 * ``/api/panels``: Panels screen.
 * ``/api/panels/<serial>``: one panel's 7-day history and today's power curve.
-* ``/api/session``: whether sign-in is on, whether the Troubleshoot window can run a check,
+* ``/api/session``: whether the Troubleshoot window can run a check,
   whether the "Check against PG&E" window is on, whether ``/api/live`` is available, and the
   app's version (shown at the bottom of the page).
 * ``/login`` (``GET`` the form, ``POST`` to sign in) and ``POST /logout``: see ``auth``.
@@ -63,7 +63,6 @@ from .pge_sync import Conflict, PgeSync
 log = logging.getLogger("solar_monitor.web")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 EARLIEST_DATE = date(2000, 1, 1)
-CONTENT_TYPES = {".js": "text/javascript"}
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "same-origin",
@@ -468,7 +467,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
         """The status and JSON payload for an ``/api/`` request."""
         if path == "/api/session":
             return 200, {
-                "sign_in": self.server.sessions is not None,
                 "check": self.server.check is not None,
                 "pge": self.server.pge is not None,
                 "live": self.server.live is not None,
@@ -530,11 +528,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         body = target.read_bytes()
         if name == "index.html" and self.server.sessions is not None:
             body = body.replace(b"<body>", b'<body class="signin-on">', 1)
-        content_type = (
-            CONTENT_TYPES.get(target.suffix)
-            or mimetypes.guess_type(target.name)[0]
-            or "application/octet-stream"
-        )
+        content_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
         if content_type.startswith("text/") or content_type.endswith("javascript"):
             content_type += "; charset=utf-8"
         self._send(200, content_type, "no-cache", body)

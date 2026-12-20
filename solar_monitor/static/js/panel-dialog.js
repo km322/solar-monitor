@@ -22,7 +22,7 @@ export async function openPanel(panel) {
   const [kind, fill] = panelFace(panel, "today", fullScale);
   $("pd-title").textContent = `Panel ${panel.number}`;
   $("pd-icon").replaceChildren(panelIcon(kind, fill));
-  $("pd-status").replaceChildren(badge(panel.status), el("strong", { className: "pd-status-text", text: info.label }));
+  $("pd-status").replaceChildren(badge(panel.status), el("strong", { text: info.label }));
   $("pd-status").title = info.long;
   const body = $("pd-body");
   drawCharts = null;

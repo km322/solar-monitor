@@ -271,7 +271,7 @@ Adding storage by itself, or replacing failed SunPower microinverters like-for-l
 ### 2.3 Classify each hour
 
 1. **Service date** = the local date of the hour.
-2. **Epoch** = the latest epoch in the rate file with `start <= service date` and `status = "verified"` (provisional epochs only if explicitly enabled). An epoch ends where the next one starts.
+2. **Epoch** = the latest epoch in the rate file with `start <= service date` and `status = "verified"` (provisional epochs are never used). An epoch ends where the next one starts.
 3. **Season** from the local month-day (Jun 1-Sep 30 summer, Oct 1-May 31 winter on all four schedules). [H | ETOUC SC 4, ETOUD SC 2, EV2 SC 2, EELEC SC 2]
 4. **Day type**: `weekday` (Mon-Fri) or `weekend`; a holiday counts as `weekend`. Holidays matter only for E-TOU-D (8 holidays, "legally observed" dates; the weekend-shift rule is an assumption [L]) and for NBT export lookups, which take day type from the CSV.
 5. **TOU period**: the first period whose `day_types` include the day type and whose hour ranges include the local hour start. Otherwise the schedule's default period.
@@ -449,7 +449,7 @@ With good inputs and calibration, the remaining material error sources are the b
 1. Compare logger gross import and export totals per cycle with the bill's Service Information "Imports" and "Exports". Compare `sum N_h` with "Net Usage". [H fields | SAMPLE_M]
 2. Compare per-TOU net kWh with the "Summary of Your Year-to-Date (YTD) NEM Charges" table.
 3. Compare `nbc_chg_m` and `nbc_adj_m` with the two NBC bill lines.
-4. In a net-export cycle, compare `baseline_m` with the "Baseline Credit" line, then set `nem2_net_export_mode`.
+4. In a net-export cycle, compare `baseline_m` with the "Baseline Credit" line (the app always uses `clamp_symmetric`; there is no setting).
 5. Compare the true-up arithmetic with the last true-up statement.
 6. Optional: compare hour by hour with a Green Button CSV (expect hourly data with separate import and export columns; verify the format on the real file). [M | GB]
 
@@ -1416,6 +1416,8 @@ This table is the original proposal. Only W1 is implemented: once today is past 
 ---
 
 ## 8. Unknowns and risks
+
+This table is the original research. The settings it names (`nem2_net_export_mode`, `nem_payment`, `observed_shift`) were never built: the app always uses `clamp_symmetric`, annual NEM payment, and only E-TOU-C.
 
 | # | Unknown or risk | Impact | Mitigation | Conf. / source |
 |---|---|---|---|---|

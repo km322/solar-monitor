@@ -207,19 +207,11 @@ class _Supervisor:
         while not self.stop.is_set():
             try:
                 self.server = open_server()
-            except OSError as exc:
-                log.error(
-                    "dashboard cannot use port %s (%s); retrying in %s s", port, exc, PORT_RETRY_SECONDS
-                )
-                self.stop.wait(PORT_RETRY_SECONDS)
-                continue
-            except sqlite3.Error as exc:
-                log.error(
-                    "dashboard cannot open the database (%s); retrying in %s s", exc, PORT_RETRY_SECONDS
-                )
-                self.stop.wait(PORT_RETRY_SECONDS)
-                continue
-            except auth.SecretError as exc:
+            except (OSError, sqlite3.Error, auth.SecretError) as exc:
+                if isinstance(exc, OSError):
+                    exc = f"cannot use port {port} ({exc})"
+                elif isinstance(exc, sqlite3.Error):
+                    exc = f"cannot open the database ({exc})"
                 log.error("dashboard %s; retrying in %s s", exc, PORT_RETRY_SECONDS)
                 self.stop.wait(PORT_RETRY_SECONDS)
                 continue

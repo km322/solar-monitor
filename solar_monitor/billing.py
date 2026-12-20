@@ -35,7 +35,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from .config import match_plan, provider_name
+from .config import TARIFF_DIR
 from .energy import (
     SITE_MAX_KW,
     Bucket,
@@ -51,7 +51,6 @@ from .store import window_samples
 
 log = logging.getLogger("solar_monitor.billing")
 
-TARIFF_DIR = Path(__file__).resolve().parent / "tariffs"
 STANDARD_INCOME_TIER = 3
 MONEY_HEADROOM = 1.1
 PERIOD_LABELS = {"peak": "Peak", "off_peak": "Off-peak"}
@@ -94,50 +93,15 @@ class Household:
     seed: dict = field(default_factory=dict)
 
     @classmethod
-    def from_config(cls, data: dict | None, directory: Path = TARIFF_DIR) -> Household | None:
-        """The household, or None (money off) when no rate table matches its plan.
+    def from_config(cls, data: dict) -> Household:
+        """The household from ``config.billing_from_env``, which has already checked and spelled every value.
 
-        Each problem is logged once, here at startup, naming the ``BILLING_*``
-        value to fix; an unreadable true-up month only hides the true-up.
+        Its caveats are logged once, here at startup.
         """
-        data = dict(data or {})
-        seed = data.pop("seed", {}) or {}
-        known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__ and v not in ("", None)}
-        household = cls(**known, seed=seed)
-        household.provider = provider_name(household.provider)
-        utilities = [p.name for p in directory.iterdir() if (p / "common.toml").is_file()]
-        if not household._match("BILLING_UTILITY", "utility", directory, utilities):
-            return None
-        folder = directory / household.utility
-        plans = [p.stem for p in folder.glob("*.toml") if p.stem != "common"]
-        for variable, name in (("BILLING_SCHEDULE", "schedule"), ("BILLING_PROGRAM", "program")):
-            if not household._match(variable, name, folder, plans):
-                return None
-        if household.true_up_month:
-            try:
-                _month_start(household.true_up_month)
-            except ValueError:
-                log.warning("ignoring BILLING_TRUE_UP_MONTH = %r: expected YYYY-MM", household.true_up_month)
-                household.true_up_month = None
+        household = cls(**data)
         for caveat in household.caveats:
             log.warning("money estimates: %s", caveat)
         return household
-
-    def _match(self, variable: str, name: str, folder: Path, names: list[str]) -> bool:
-        """Spell ``name`` as its rate table does (``config.match_plan``), or log why money is off."""
-        value = getattr(self, name)
-        match = match_plan(value, names)
-        if match is None:
-            log.warning(
-                "%s = %r has no rate table in %s (known: %s); money estimates are off",
-                variable,
-                value,
-                folder,
-                ", ".join(sorted(names)) or "none",
-            )
-            return False
-        setattr(self, name, match)
-        return True
 
     @property
     def defaults_used(self) -> list[str]:
@@ -275,7 +239,6 @@ class Hour:
     """
 
     start: int
-    period: str
     rate: float
     nbc: float
     solar: float
@@ -364,7 +327,6 @@ def hours(
         result.append(
             Hour(
                 start=bucket.start,
-                period=tariff.period(moment.hour),
                 rate=rate,
                 nbc=tariff.nbc(moment.date()),
                 solar=max(bucket.values.get("solar", 0.0), 0.0),
@@ -481,10 +443,10 @@ def true_up(conn: sqlite3.Connection, tariff: Tariff, tz: ZoneInfo, now_ts: int)
     logged days only would look definitive). A seed from an earlier Relevant
     Period is ignored once the true-up has passed.
 
-    ``surplus_payment`` is the whole NSC, which first pays the fees in
-    ``estimated_due``; ``nsc_paid_out`` is what is left of it for PG&E to pay out
-    (spec 2.9). ``partial`` means the days from ``logger_from`` (the day after the
-    seed's statement, as a timestamp) to ``since`` (the first logged hour) are missing.
+    The NSC first pays the fees in ``estimated_due``; ``nsc_paid_out`` is what is
+    left of it for PG&E to pay out (spec 2.9). ``partial`` means the days from
+    ``logger_from`` (the day after the seed's statement, as a timestamp) to
+    ``since`` (the first logged hour) are missing.
     """
     household = tariff.household
     if not household.true_up_month or not household.seed:
@@ -523,7 +485,6 @@ def true_up(conn: sqlite3.Connection, tariff: Tariff, tz: ZoneInfo, now_ts: int)
         "balance": round(ytd_nem, 2),
         "estimated_due": round(max(0.0, due_taxed - nsc), 2),
         "credit_may_expire": round(forfeited, 2),
-        "surplus_payment": round(nsc, 2),
         "nsc_paid_out": round(max(0.0, nsc - due_taxed), 2),
         "surplus_rate_estimated": nsc_estimated,
         "partial": missing,
@@ -547,7 +508,6 @@ def money(conn: sqlite3.Connection, household: Household, tz: ZoneInfo, now_ts: 
     if today > tariff.review_by:
         caveats.insert(0, "Prices may be out of date; PG&E usually changes them in January.")
     return {
-        "currency": "USD",
         "saved_today": totals.get("savings"),
         "earned_today": totals.get("solar_credit"),
         "bought_today": totals.get("bought"),

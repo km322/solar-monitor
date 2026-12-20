@@ -3,16 +3,15 @@
 import { $, el, icon, setChildren } from "./dom.js";
 import { fmtKw, fmtKwh, fmtSince, fmtWatts, isNum, plural } from "./format.js";
 import { postJSON } from "./state.js";
+import { CHECK_MARK, CHECK_TONE, closeOnOutsideClick, dialogSection, loadingView, readings, verdictCard } from "./ui.js";
 
 const dialog = $("check-dialog");
-const TONE = { ok: "good", warn: "serious", fail: "critical" };
-const MARK = { ok: "check", warn: "exclaim", fail: "cross" };
 let checkRequest = 0;
 
 export const isOpen = () => dialog.open;
 
 /** Open the window and run a new check. The answer is dropped if the window closed or another run started. */
-export async function runCheck() {
+async function runCheck() {
   const request = ++checkRequest;
   if (dialog.open && $("cd-body").contains(document.activeElement)) $("cd-close").focus();
   showLoading();
@@ -28,8 +27,8 @@ export async function runCheck() {
   if (request === checkRequest && dialog.open) render(result);
 }
 
-function statusBadge(kind, size = "") {
-  return el("span", { className: `badge tone-${TONE[kind]} ${size}`.trim(), "aria-hidden": "true" }, [icon(MARK[kind])]);
+function statusBadge(kind) {
+  return el("span", { className: `badge tone-${CHECK_TONE[kind]}`, "aria-hidden": "true" }, [icon(CHECK_MARK[kind])]);
 }
 
 /** The worst of a step's results: fail, warn or ok. */
@@ -53,11 +52,7 @@ function showLoading() {
   $("cd-body").setAttribute("aria-busy", "true");
   setChildren($("cd-status"), [el("span", { text: "Checking..." })]);
   setChildren($("cd-body"), [
-    el("div", { className: "cd-loading" }, [
-      el("span", { className: "spinner", "aria-hidden": "true" }),
-      el("p", { className: "cd-loading-title", text: "Checking the connection to the solar system" }),
-      el("p", { className: "cd-loading-note", text: "This takes a few seconds, or up to a minute when it has to search the network for the PVS." }),
-    ]),
+    loadingView("Checking the connection to the solar system", "This takes a few seconds, or up to a minute when it has to search the network for the PVS."),
   ]);
 }
 
@@ -71,15 +66,6 @@ function showError(error) {
   setChildren($("cd-body"), [verdictCard("fail", "Could not run the check", text), foot(null)]);
 }
 
-function verdictCard(kind, title, text, note = null) {
-  return el("section", { className: `health cd-verdict health-${TONE[kind]}` }, [
-    el("div", { className: "health-head" }, [
-      el("span", { className: "health-icon" }, [icon(MARK[kind])]),
-      el("div", {}, [el("p", { className: "health-title", text: title }), el("p", { className: "cd-verdict-text", text }), note]),
-    ]),
-  ]);
-}
-
 /** The headline: the connection test's result, or a warning when it passed but the logger has a problem. */
 function verdict(result, logger) {
   const { failures, warnings, steps } = result;
@@ -90,7 +76,7 @@ function verdict(result, logger) {
     return ["fail", `${failures} ${plural(failures, "problem", "problems")} found`, `${where}${helped ? "What to try is under it." : "The details are under it."}`];
   }
   if (logger.headline) return ["warn", ...logger.headline];
-  if (result.logger && result.logger.home_below_zero) {
+  if (result.logger.home_below_zero) {
     return ["warn", "Working, but home use read below zero", "The connection test passed, but a sensor has been reading wrong. The background service section below says what that means."];
   }
   if (warnings) {
@@ -102,25 +88,20 @@ function verdict(result, logger) {
 function render(result) {
   $("cd-body").removeAttribute("aria-busy");
   const nowTs = result.ran_at;
-  const logger = loggerSummary(result.logger || {}, nowTs);
+  const logger = loggerSummary(result.logger, nowTs);
   const [kind, title, text] = verdict(result, logger);
   const practice = result.practice ? el("p", { className: "cd-verdict-note", text: "Practice run: demo mode talks to a fake PVS." }) : null;
   setChildren($("cd-status"), [el("span", { text: `Checked ${fmtSince(nowTs, nowTs)}` }), el("span", { className: "sr-only", text: `: ${title}` })]);
-  const steps = result.steps || [];
   setChildren($("cd-body"), [
-    verdictCard(kind, title, text, practice),
-    section("Background service", [loggerRow(logger), belowZeroRow((result.logger || {}).home_below_zero, nowTs)]),
-    section("Connection test", [
-      el("ol", { className: "cd-steps" }, steps.map((step, index) => stepRow(step, index, nowTs))),
+    verdictCard(kind, title, text, { note: practice }),
+    dialogSection("Background service", [loggerRow(logger), belowZeroRow(result.logger.home_below_zero, nowTs)]),
+    dialogSection("Connection test", [
+      el("ol", { className: "cd-steps" }, result.steps.map((step, index) => stepRow(step, index, nowTs))),
       result.finished === false ? el("p", { className: "cd-stopped", text: "The test stopped here, so the remaining steps did not run." }) : null,
     ]),
-    result.tips && result.tips.length ? section("Still stuck?", [el("ul", { className: "cd-tips" }, result.tips.map((tip) => el("li", { text: tip })))]) : null,
+    result.tips.length ? dialogSection("Still stuck?", [el("ul", { className: "cd-tips" }, result.tips.map((tip) => el("li", { text: tip })))]) : null,
     foot(result),
   ]);
-}
-
-function section(title, children) {
-  return el("section", { className: "cd-section" }, [el("h3", { text: title }), ...children]);
 }
 
 function stepRow(step, index, nowTs) {
@@ -136,15 +117,15 @@ function stepRow(step, index, nowTs) {
 /** A step's results in order; neighbouring readings share one list. */
 function stepItems(items, nowTs) {
   const nodes = [];
-  let readings = null;
+  let list = null;
   for (const item of items) {
     if (item.kind === "reading") {
-      if (!readings) nodes.push((readings = el("dl", { className: "cd-readings" })));
-      readings.append(el("dt", { text: item.label }), el("dd", { text: item.value }));
+      if (!list) nodes.push((list = el("dl", { className: "cd-readings" })));
+      list.append(el("dt", { text: item.label }), el("dd", { text: item.value }));
       continue;
     }
-    readings = null;
-    if (item.kind in MARK) nodes.push(el("p", { className: `cd-line cd-line-${item.kind}` }, [icon(MARK[item.kind]), el("span", { text: item.text })]));
+    list = null;
+    if (item.kind in CHECK_MARK) nodes.push(el("p", { className: `cd-line cd-line-${item.kind}` }, [icon(CHECK_MARK[item.kind]), el("span", { text: item.text })]));
     else if (item.kind === "help") nodes.push(el("div", { className: "cd-help" }, [el("strong", { text: "What to try" }), el("p", { text: item.text })]));
     else if (item.kind === "panels") nodes.push(panelTable(item, nowTs));
     else nodes.push(el("p", { className: "cd-note", text: item.text }));
@@ -209,19 +190,18 @@ function loggerSummary(logger, nowTs) {
     headline = ["Working now, but the last reading failed", "The connection test passed, so the problem has cleared or comes and goes. The logger tries again on its own."];
     facts.push(["Last try", at(polls.ts, nowTs)], ["Error", polls.error || "--"], ["Last good reading", polls.last_good ? at(polls.last_good, nowTs) : "None yet"]);
   }
-  if (logger.running && logger.failures_in_a_row) facts.push(["Failed in a row", String(logger.failures_in_a_row)]);
-  if (logger.running && logger.address) facts.push(["PVS address", logger.address]);
+  if (logger.failures_in_a_row) facts.push(["Failed in a row", String(logger.failures_in_a_row)]);
+  if (logger.address) facts.push(["PVS address", logger.address]);
   if (logger.error) facts.push(["Database", logger.error]);
   return { kind, title, facts, note, headline };
 }
 
 function loggerRow({ kind, title, facts, note }) {
-  const list = el("dl", { className: "cd-readings" }, facts.flatMap(([term, text]) => [el("dt", { text: term }), el("dd", { text })]));
   return el("div", { className: "cd-step" }, [
     statusBadge(kind),
     el("div", { className: "cd-step-main" }, [
       el("h4", { className: "cd-step-title", text: title }),
-      facts.length ? list : null,
+      facts.length ? readings(facts) : null,
       note ? el("p", { className: "cd-note", text: note }) : null,
     ]),
   ]);
@@ -259,14 +239,7 @@ function foot(result) {
 export function init(onClose) {
   $("check-open").addEventListener("click", runCheck);
   $("cd-close").addEventListener("click", () => dialog.close());
-  let pressedOutside = false;
-  dialog.addEventListener("pointerdown", (event) => {
-    pressedOutside = event.target === dialog && event.detail <= 1;
-  });
-  dialog.addEventListener("click", (event) => {
-    if (event.target === dialog && pressedOutside && event.detail <= 1) dialog.close();
-    pressedOutside = false;
-  });
+  closeOnOutsideClick(dialog);
   dialog.addEventListener("close", () => {
     checkRequest++;
     onClose();

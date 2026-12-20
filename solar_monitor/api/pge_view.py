@@ -42,7 +42,7 @@ TOLERANCE_PCT = 10
 REVERSED_MIN_KWH = 1.0
 REPORT_DAYS = 60
 MAX_FLAGGED = 200
-HOME_STATUS_FIELDS = ("last_sync", "last_attempt", "last_error", "needs_code", "auth_failed")
+HOME_STATUS_FIELDS = ("last_attempt", "last_error", "needs_code", "auth_failed")
 GRID_SERIES = tuple(
     (series, column) for series, role, column in billing.METER_SERIES if role == "consumption"
 )
@@ -178,7 +178,7 @@ class _Group:
 def _utility_rows(conn: sqlite3.Connection, since: int, until: int) -> list[sqlite3.Row]:
     """PG&E's hours with a net reading that start from ``since`` to ``until`` (inclusive), oldest first."""
     return conn.execute(
-        'SELECT start, "end", net_kwh, imported_kwh, exported_kwh, cost FROM utility_hours'
+        'SELECT start, "end", net_kwh, cost FROM utility_hours'
         " WHERE start >= ? AND start <= ? AND net_kwh IS NOT NULL ORDER BY start",
         (since, until),
     ).fetchall()
@@ -316,9 +316,5 @@ def _flagged_hour(row: sqlite3.Row, hour: dict) -> dict:
         "pge_net": precise(pge_net),
         "pvs_net": precise(pvs_net),
         "diff": precise(pvs_net - pge_net),
-        "pge_imported": precise(row["imported_kwh"]),
-        "pge_exported": precise(row["exported_kwh"]),
-        "pvs_imported": precise(hour["imported"]),
-        "pvs_exported": precise(hour["exported"]),
         "kind": mismatch_kind(pge_net, pvs_net),
     }

@@ -202,7 +202,7 @@ class Settings:
     poll_seconds: int = 300
     site_name: str = "Our Solar"
     billing: dict | None = None
-    dashboard_login: tuple[str, str] | None = None
+    dashboard_login: tuple[str, str] | None = field(default=None, repr=False)
     pge_login: tuple[str, str] | None = field(default=None, repr=False)
     pge_account: str | None = None
 
@@ -233,10 +233,9 @@ def parse_env_file(path: Path) -> dict[str, str]:
     return values
 
 
-def load_settings(path: Path = DEFAULT_CONFIG, env_path: Path | None = None) -> Settings:
+def load_settings(path: Path = DEFAULT_CONFIG) -> Settings:
     """Build settings from the environment, ``.env`` (next to ``path``) and ``config.toml``."""
-    env_file = env_path if env_path is not None else path.parent / ".env"
-    env = {**parse_env_file(env_file), **os.environ}
+    env = {**parse_env_file(path.parent / ".env"), **os.environ}
 
     data: dict = {}
     if path.exists():
@@ -272,40 +271,25 @@ def load_settings(path: Path = DEFAULT_CONFIG, env_path: Path | None = None) -> 
         poll_seconds=_poll_seconds(int(pvs.get("poll_seconds") or defaults.poll_seconds)),
         site_name=env.get("SOLAR_SITE_NAME") or defaults.site_name,
         billing=billing_from_env(env),
-        dashboard_login=dashboard_login_from_env(env),
-        pge_login=pge_login_from_env(env),
+        dashboard_login=_login_from_env(env, "DASHBOARD", "dashboard sign-in"),
+        pge_login=_login_from_env(env, "PGE", "the PG&E check"),
         pge_account=(env.get("PGE_ACCOUNT") or "").strip() or None,
     )
 
 
-def dashboard_login_from_env(env: dict[str, str]) -> tuple[str, str] | None:
-    """The dashboard's ``(username, password)``, or None (no sign-in) unless both are set.
+def _login_from_env(env: dict[str, str], prefix: str, feature: str) -> tuple[str, str] | None:
+    """``(username, password)`` from ``<prefix>_USERNAME`` and ``_PASSWORD``, or None unless both are set.
 
-    Only one of them set leaves the dashboard open, with a warning naming the missing one.
+    Only one of them set leaves ``feature`` off, with a warning naming the missing one. The
+    values are never logged (``Settings`` leaves both logins out of its ``repr``).
     """
-    username = env.get("DASHBOARD_USERNAME") or ""
-    password = env.get("DASHBOARD_PASSWORD") or ""
+    username = env.get(f"{prefix}_USERNAME") or ""
+    password = env.get(f"{prefix}_PASSWORD") or ""
     if username and password:
         return username, password
     if username or password:
-        missing = "DASHBOARD_PASSWORD" if username else "DASHBOARD_USERNAME"
-        log.warning("dashboard sign-in is off: %s in .env is empty; set both to turn it on", missing)
-    return None
-
-
-def pge_login_from_env(env: dict[str, str]) -> tuple[str, str] | None:
-    """The pge.com ``(username, password)``, or None (the PG&E check is off) unless both are set.
-
-    Only one of them set leaves the check off, with a warning naming the missing one. The
-    values are never logged: ``Settings`` leaves them out of its ``repr``.
-    """
-    username = env.get("PGE_USERNAME") or ""
-    password = env.get("PGE_PASSWORD") or ""
-    if username and password:
-        return username, password
-    if username or password:
-        missing = "PGE_PASSWORD" if username else "PGE_USERNAME"
-        log.warning("the PG&E check is off: %s in .env is empty; set both to turn it on", missing)
+        missing = f"{prefix}_PASSWORD" if username else f"{prefix}_USERNAME"
+        log.warning("%s is off: %s in .env is empty; set both to turn it on", feature, missing)
     return None
 
 

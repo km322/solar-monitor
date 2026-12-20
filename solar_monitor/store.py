@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import time
 import zlib
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -208,30 +207,29 @@ def record_poll(
             raw,
         ),
     )
-    counts = {"site": 0, "panels": 0, "meters": 0}
+    counts = {"panels": 0, "meters": 0}
     if error:
         conn.commit()
         return counts
 
     meters = readings.get("meters") or []
-    counts["site"] = _insert_site(conn, ts, site_values(readings.get("livedata") or {}, meters, ts))
+    _insert_site(conn, ts, site_values(readings.get("livedata") or {}, meters, ts))
     counts["meters"] = _insert_meters(conn, meters)
     counts["panels"] = _insert_panels(conn, readings.get("inverters") or [])
     conn.commit()
     return counts
 
 
-def _insert_site(conn: sqlite3.Connection, ts: int, site: dict | None) -> int:
-    """Store the whole-site reading for ``ts``, if there is one. Returns the rows written."""
+def _insert_site(conn: sqlite3.Connection, ts: int, site: dict | None) -> None:
+    """Store the whole-site reading for ``ts``, if there is one."""
     if not site:
-        return 0
+        return
     conn.execute(
         "INSERT OR REPLACE INTO site (ts, source, pvs_time, pv_p, net_p, site_load_p, ess_p, soc,"
         " pv_en, net_en, site_load_en, ess_en) VALUES (:ts, :source, :pvs_time, :pv_p, :net_p,"
         " :site_load_p, :ess_p, :soc, :pv_en, :net_en, :site_load_en, :ess_en)",
         {"ts": ts, **site},
     )
-    return 1
 
 
 def _insert_meters(conn: sqlite3.Connection, meters: list[dict[str, str]]) -> int:
@@ -307,13 +305,12 @@ def _kept_if_missing(column: str) -> str:
     )
 
 
-def upsert_utility_hours(conn: sqlite3.Connection, hours: Iterable[Mapping], fetched: int) -> int:
+def upsert_utility_hours(conn: sqlite3.Connection, hours: Iterable[Mapping], fetched: int) -> None:
     """Store PG&E hours (mappings with ``UTILITY_HOUR_FIELDS``), replacing any stored for the same start.
 
     ``net_kwh`` is import minus export (negative = sent out); ``imported_kwh``, ``exported_kwh``
     and ``cost`` are None when PG&E does not publish them. A pull that lacks one of those three
-    for an hour whose net is unchanged keeps the stored value (``_kept_if_missing``). Returns the
-    rows written.
+    for an hour whose net is unchanged keeps the stored value (``_kept_if_missing``).
     """
     rows = [{**{name: hour.get(name) for name in UTILITY_HOUR_FIELDS}, "fetched": fetched} for hour in hours]
     kept = ", ".join(_kept_if_missing(column) for column in ("imported_kwh", "exported_kwh", "cost"))
@@ -325,7 +322,6 @@ def upsert_utility_hours(conn: sqlite3.Connection, hours: Iterable[Mapping], fet
         rows,
     )
     conn.commit()
-    return len(rows)
 
 
 def home_below_zero(conn: sqlite3.Connection, since: int) -> dict | None:
@@ -397,14 +393,8 @@ def window_samples(
     return [tuple(row) for row in rows]
 
 
-def prune_raw(conn: sqlite3.Connection, now: int | None = None) -> int:
-    """Drop raw response bodies older than the retention window. Returns rows pruned."""
-    cutoff = int(now if now is not None else time.time()) - RAW_RETENTION_DAYS * 86400
-    cursor = conn.execute("UPDATE polls SET raw = NULL WHERE ts < ? AND raw IS NOT NULL", (cutoff,))
+def prune_raw(conn: sqlite3.Connection, now: int) -> None:
+    """Drop raw response bodies older than the retention window."""
+    cutoff = now - RAW_RETENTION_DAYS * 86400
+    conn.execute("UPDATE polls SET raw = NULL WHERE ts < ? AND raw IS NOT NULL", (cutoff,))
     conn.commit()
-    return cursor.rowcount
-
-
-def raw_readings(row: sqlite3.Row) -> dict | None:
-    """Decode the raw readings stored with a poll row."""
-    return json.loads(zlib.decompress(row["raw"])) if row["raw"] else None

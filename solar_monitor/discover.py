@@ -85,15 +85,13 @@ def arp_table(refresh: bool = False) -> dict[str, str]:
     return parse_arp(_command_output(["arp", "-an"]))
 
 
-def probe(
-    address: str, expected_serial: str | None, timeout: float = 5.0
-) -> tuple[dict[str, str], bool] | None:
+def probe(address: str, expected_serial: str | None) -> tuple[dict[str, str], bool] | None:
     """``(public_info, serial_matches)`` if ``address`` identifies as a PVS, else None.
 
     Reads only the no-login identity; no credentials are sent.
     """
     try:
-        info = PVSClient(address, timeout=timeout).public_info()
+        info = PVSClient(address, timeout=5.0).public_info()
     except (PVSError, OSError, ValueError):
         return None
     if not info.get("/sys/info/model", "").upper().startswith("PVS"):
@@ -111,26 +109,19 @@ def local_ipv4() -> str | None:
             return None
 
 
-def local_network(ip: str | None = None) -> ipaddress.IPv4Network | None:
-    """Return the LAN subnet this computer is on, read from ``ifconfig`` (macOS/Linux)."""
-    ip = ip or local_ipv4()
+def local_network() -> ipaddress.IPv4Network | None:
+    """Return the LAN subnet this computer is on, read from macOS's ``ifconfig`` (else a /24)."""
+    ip = local_ipv4()
     if not ip:
         return None
-    output = _command_output(["ifconfig"])
-    pattern = rf"inet {re.escape(ip)} netmask (0x[0-9a-fA-F]+|[\d.]+)"
-    match = re.search(pattern, output)
-    if match:
-        mask = match.group(1)
-        if mask.startswith("0x"):
-            mask = str(ipaddress.IPv4Address(int(mask, 16)))
-        return ipaddress.IPv4Network(f"{ip}/{mask}", strict=False)
-    return ipaddress.IPv4Network(f"{ip}/24", strict=False)
+    match = re.search(rf"inet {re.escape(ip)} netmask (0x[0-9a-fA-F]+)", _command_output(["ifconfig"]))
+    mask = str(ipaddress.IPv4Address(int(match.group(1), 16))) if match else "24"
+    return ipaddress.IPv4Network(f"{ip}/{mask}", strict=False)
 
 
 def find_pvs(
     expected_serial: str | None = None,
     network: ipaddress.IPv4Network | None = None,
-    timeout: float = 1.0,
     port: int = 443,
 ) -> list[tuple[str, dict[str, str], bool]]:
     """Scan the subnet and return ``(address, public_info, serial_matches)`` for every PVS found.
@@ -144,7 +135,7 @@ def find_pvs(
         return []
     hosts = [str(h) for h in itertools.islice(network.hosts(), MAX_SCAN_HOSTS)]
     with ThreadPoolExecutor(max_workers=128) as pool:
-        reachable = list(pool.map(lambda h: tcp_open(h, port, timeout), hosts))
+        reachable = list(pool.map(lambda h: tcp_open(h, port, 1.0), hosts))
     open_hosts = [h for h, ok in zip(hosts, reachable, strict=True) if ok]
 
     found = []

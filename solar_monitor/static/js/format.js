@@ -32,15 +32,14 @@ export function fmtWatts(watts) {
   return { value: fmtPrecise(watts, WATT_DECIMALS), unit: "W" };
 }
 
-export function fmtMoney(value, currency = "USD") {
-  if (!isNum(value)) return "--";
-  return new Intl.NumberFormat(LOCALE, { style: "currency", currency }).format(value);
-}
+const USD = new Intl.NumberFormat(LOCALE, { style: "currency", currency: "USD" });
+export const fmtMoney = (value) => (isNum(value) ? USD.format(value) : "--");
 
 export const fmtTime = (ts) => new Date(ts * 1000).toLocaleTimeString(LOCALE, { hour: "numeric", minute: "2-digit" });
 export const fmtHourTs = (ts) => new Date(ts * 1000).toLocaleTimeString(LOCALE, { hour: "numeric" });
 
-const fmtShortDay = (date) => date.toLocaleDateString(LOCALE, { month: "short", day: "numeric" });
+/** "Nov 20". */
+export const fmtShortDay = (date) => date.toLocaleDateString(LOCALE, { month: "short", day: "numeric" });
 
 /** "Friday, Nov 20". */
 export const fmtLongDay = (date) => date.toLocaleDateString(LOCALE, { weekday: "long", month: "short", day: "numeric" });

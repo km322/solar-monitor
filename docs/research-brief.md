@@ -120,7 +120,7 @@ This brief is research plus the original design. Where the two differ, the code 
 4. **Get the build number.** Use `BUILD` if present. Otherwise take the last dotted segment of `sw_rev`: `2025.09.04.61845` gives 61845, and `0.0.25.5412` gives 5412 [inferred; ha-esunpower `parse_build_number` handles the integer, `Build NNNN` and dotted forms].
 
 5. **Decide which API to use:**
-   - **PVS6 build >= 61840, or PVS5 build >= 5408:** use varserver (the main path in this brief).
+   - **PVS6 build >= 61840:** use varserver (the main path in this brief). PVS5 (build >= 5408) is **Not used**: the app checks only the PVS6 minimum (`MIN_BUILD` in `solar_monitor/pvs.py`).
      - Published minimums disagree. LocalAPI says PVS6 61840. The pypvs README says PVS6 61839 and PVS5 5412. ha-esunpower says 61840 and 5408 [LAPI, PREADME, ESP-CF].
      - PVS5 build 5408 had bugs that 5412 fixed: `fmt=obj` was ignored and `supervisor/info` came back empty [P#21].
    - **Older firmware:** only the legacy API exists, and old firmware serves dl_cgi only on the LAN1 installer port (172.27.153.1) or the PVS hotspot, not on the Wi-Fi address [ESP-OLD] [high].

@@ -209,7 +209,7 @@ def grid_phrase(net_kw: float | None) -> str:
     return f"{fmt_kw(abs(net_kw))} {direction}"
 
 
-def run_checks(host: str, serial: str | None, report: Report, mac: str | None = None) -> dict:
+def run_checks(host: str, serial: str | None, report: Report, mac: str | None) -> dict:
     """Run every check, printing results. Returns the raw readings collected.
 
     ``host`` may be empty (scan the network). ``serial`` is already stripped and
@@ -528,7 +528,7 @@ def diagnose(
     }
 
 
-def logger_status(db_path: Path, logger=None, now: int | None = None) -> dict:
+def logger_status(db_path: Path, logger, now: int) -> dict:
     """What the logger is doing and has recorded, for the Troubleshoot window.
 
     Whether it runs, the PVS address it uses, and from the database its newest and newest good
@@ -536,7 +536,6 @@ def logger_status(db_path: Path, logger=None, now: int | None = None) -> dict:
     ``days`` before ``now`` (``count``, ``lowest_kw``, ``last_ts``) with ``explanation``, the
     plain-English reason, since such readings mean a current sensor reads backwards.
     """
-    now = int(time.time() if now is None else now)
     status = {
         "running": logger is not None,
         "address": None,

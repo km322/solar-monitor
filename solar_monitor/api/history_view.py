@@ -7,7 +7,7 @@ from datetime import date
 from zoneinfo import ZoneInfo
 
 from .. import billing
-from ..energy import RANGES, Bucket, end_of_day, local_date, make_buckets, shift_anchor
+from ..energy import Bucket, end_of_day, local_date, make_buckets, shift_anchor
 from .common import energy_totals, fill_site_buckets, first_site_ts, has_consumption, precise, safe_money
 from .scales import history_extent
 
@@ -31,8 +31,6 @@ def history(
     the kWh of each series that came from filling an outage with PG&E's hourly data
     (``outage_fill``), already counted in the bucket's values, or None without any.
     """
-    if range_kind not in RANGES:
-        raise ValueError(f"unknown range {range_kind!r}")
     first = first_site_ts(conn)
     buckets = make_buckets(range_kind, anchor, tz, local_date(first, tz).year if first else None)
     covered = fill_site_buckets(conn, buckets)

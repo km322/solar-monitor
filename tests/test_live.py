@@ -111,14 +111,9 @@ class LiveFeedTests(unittest.TestCase):
         self.factory = FakeFactory(self.clock)
         self.host = "192.168.4.75"
 
-    def feed(self, **kwargs):
+    def feed(self):
         return LiveFeed(
-            lambda: self.host,
-            SERIAL,
-            clock=self.clock,
-            client_factory=self.factory,
-            wall_clock=self.wall,
-            **kwargs,
+            lambda: self.host, SERIAL, clock=self.clock, client_factory=self.factory, wall_clock=self.wall
         )
 
     def test_a_reading_is_worded_like_the_home_screen(self):

@@ -1,8 +1,10 @@
 """Storage rules: livedata vs meter fallback, raw retention, and the windowed counter read."""
 
+import json
 import sqlite3
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 
 from solar_monitor import store
@@ -13,12 +15,6 @@ TS = 1_780_000_000
 
 
 class SiteValueTests(unittest.TestCase):
-    def test_fresh_livedata_is_used(self):
-        data = readings(TS, pv_kw=2.0, load_kw=1.0, pv_en=100, load_en=50, net_en=-50)
-        row = store.site_values(data["livedata"], data["meters"], TS + 30)
-        self.assertEqual(row["source"], "livedata")
-        self.assertEqual(row["pv_en"], 100.0)
-
     def test_stale_livedata_falls_back_to_meters(self):
         data = readings(TS, pv_kw=2.0, load_kw=1.0, pv_en=100, load_en=50, net_en=-50)
         row = store.site_values(data["livedata"], data["meters"], TS + 3600)
@@ -38,9 +34,8 @@ class SiteValueTests(unittest.TestCase):
 
     def test_livedata_freshness_boundary_is_twenty_minutes(self):
         data = readings(TS, pv_kw=2.0, load_kw=1.0, pv_en=100, load_en=50, net_en=-50)
-        self.assertEqual(
-            store.site_values(data["livedata"], data["meters"], TS + 19 * 60)["source"], "livedata"
-        )
+        fresh = store.site_values(data["livedata"], data["meters"], TS + 19 * 60)
+        self.assertEqual((fresh["source"], fresh["pv_en"]), ("livedata", 100.0))
         self.assertEqual(
             store.site_values(data["livedata"], data["meters"], TS + 21 * 60)["source"], "meters"
         )
@@ -87,12 +82,12 @@ class RawRetentionTests(DatabaseTestCase):
         old = TS - (store.RAW_RETENTION_DAYS + 1) * 86400
         for ts in (old, TS):
             self.poll(ts, pv_kw=1, load_kw=1, pv_en=1, load_en=1, net_en=0)
-        self.assertEqual(store.prune_raw(self.conn, TS), 1)
+        store.prune_raw(self.conn, TS)
         rows = self.conn.execute("SELECT ts, raw IS NULL FROM polls ORDER BY ts").fetchall()
         self.assertEqual([tuple(r) for r in rows], [(old, 1), (TS, 0)])
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM site").fetchone()[0], 2)
         latest = self.conn.execute("SELECT * FROM polls WHERE ts = ?", (TS,)).fetchone()
-        self.assertIn("livedata", store.raw_readings(latest))
+        self.assertIn("livedata", json.loads(zlib.decompress(latest["raw"])))
 
 
 class WindowSampleTests(DatabaseTestCase):

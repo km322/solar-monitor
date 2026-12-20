@@ -307,16 +307,6 @@ class LoggerTests(unittest.TestCase):
         self.assertEqual(self.mock.state.login_attempts, 0)
         self.assertIn("address_changed", self.events())
 
-    def test_mac_lookup_skips_the_address_that_is_already_failing(self):
-        logger = self.make_logger(host="127.0.0.1:1", mac=MAC)
-        logger.poll_once()
-        self.arp = {"127.0.0.1": MAC}
-        self.found = [(self.mock.address, {}, True)]
-        self.clock.now += 31 * 60
-        logger.poll_once()
-        self.assertEqual(self.probed, [])
-        self.assertEqual(logger.host, self.mock.address)
-
     def mac_lookup_log(self, arp):
         """Rediscover with PVS_MAC set, the given ARP cache and no scan results; return the log."""
         logger = self.make_logger(host="127.0.0.1:1", mac=MAC)
@@ -334,6 +324,7 @@ class LoggerTests(unittest.TestCase):
     def test_mac_only_at_the_failing_address_is_reported(self):
         log = self.mac_lookup_log({"127.0.0.1": MAC})
         self.assertIn("on the network at 127.0.0.1 but not answering", log)
+        self.assertEqual(self.probed, [], "the failing address is not probed again")
 
     def test_device_copying_the_mac_address_is_not_trusted(self):
         logger = self.make_logger(host="127.0.0.1:1", mac=MAC, serial="Z9999")

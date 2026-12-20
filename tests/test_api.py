@@ -9,20 +9,14 @@ from unittest import mock
 from solar_monitor import api, billing, store
 from solar_monitor.api import home_view, scales
 from solar_monitor.api.home_view import POWER_CYCLE_HINT, READINGS_LOOK_WRONG, power_now, status_sentence
-from tests.helpers import LA, LEDGER_DAY, DatabaseTestCase, local_ts, readings, write_ledger_day
+from tests.helpers import LA, LEDGER_DAY, DatabaseTestCase, local_ts, readings, write_meter_days
 
 DAY = date(2026, 6, 10)
 MIDNIGHT = local_ts(2026, 6, 10)
 NOON = MIDNIGHT + 12 * 3600
 
 
-class ApiTestCase(DatabaseTestCase):
-    def setUp(self):
-        super().setUp()
-        api.clear_scale_cache()
-
-
-class NowTests(ApiTestCase):
+class NowTests(DatabaseTestCase):
     def test_waiting_before_any_reading(self):
         result = api.now(self.conn, LA, NOON)
         self.assertEqual(result["state"], "waiting")
@@ -187,7 +181,7 @@ class StatusSentenceTests(unittest.TestCase):
             self.assertEqual(status_sentence(0.0, 0.5, -1.5), self.LOOKS_WRONG)
 
 
-class HistoryTests(ApiTestCase):
+class HistoryTests(DatabaseTestCase):
     def test_day_history_totals_and_estimated_gap(self):
         self.poll(MIDNIGHT + 6 * 3600, pv_kw=1, load_kw=1, pv_en=10.0, load_en=10.0, net_en=0.0)
         self.poll(MIDNIGHT + 6 * 3600 + 300, pv_kw=1, load_kw=1, pv_en=10.1, load_en=10.1, net_en=0.0)
@@ -250,7 +244,7 @@ class HistoryTests(ApiTestCase):
         self.assertFalse(api.history(self.conn, "day", DAY, LA, DAY)["has_consumption"])
 
 
-class EnergyIntegrityTests(ApiTestCase):
+class EnergyIntegrityTests(DatabaseTestCase):
     def test_switching_to_meters_and_back_adds_no_fake_home_usage(self):
         base = MIDNIGHT + 10 * 3600
         for i in range(6):
@@ -323,7 +317,7 @@ class EnergyIntegrityTests(ApiTestCase):
         self.assertAlmostEqual(api.history(self.conn, "day", DAY, LA, DAY)["totals"]["production"], 0.0)
 
 
-class FixedScaleTests(ApiTestCase):
+class FixedScaleTests(DatabaseTestCase):
     def test_day_charts_share_one_scale(self):
         yesterday = DAY - timedelta(days=1)
         y_mid = local_ts(2026, 6, 9)
@@ -407,13 +401,14 @@ class FixedScaleTests(ApiTestCase):
                 self.assertAlmostEqual(scale, kwh, places=1)
 
 
-class ScaleCacheTests(ApiTestCase):
+class ScaleCacheTests(DatabaseTestCase):
     def setUp(self):
         super().setUp()
         self.poll(NOON, pv_kw=1, load_kw=1, pv_en=10.0, load_en=10.0, net_en=0.0)
         self.poll(NOON + 300, pv_kw=1, load_kw=1, pv_en=10.1, load_en=10.1, net_en=0.0)
         self.clock = mock.patch.object(scales.time, "monotonic", return_value=1000.0).start()
         self.addCleanup(mock.patch.stopall)
+        self.enterContext(mock.patch.dict(scales._scale_cache, clear=True))
 
     def test_a_cached_scale_is_reused_until_it_expires(self):
         first = api.history(self.conn, "day", DAY, LA, DAY)["scale"]
@@ -430,14 +425,8 @@ class ScaleCacheTests(ApiTestCase):
             self.clock.return_value += scales.SCALE_CACHE_SECONDS
             self.assertLessEqual(len(scales._scale_cache), 2)
 
-    def test_clear_scale_cache(self):
-        api.history(self.conn, "day", DAY, LA, DAY)
-        self.assertTrue(scales._scale_cache)
-        api.clear_scale_cache()
-        self.assertFalse(scales._scale_cache)
 
-
-class DaylightSavingTests(ApiTestCase):
+class DaylightSavingTests(DatabaseTestCase):
     def test_day_totals_on_dst_days_follow_the_clock(self):
         for offset, (day, hours) in enumerate(
             ((date(2026, 3, 8), 23), (date(2026, 6, 10), 24), (date(2026, 11, 1), 25))
@@ -474,7 +463,7 @@ def daylight(panels):
     return lambda ts: panels if 7 <= datetime.fromtimestamp(ts, LA).hour < 18 else {}
 
 
-class PanelStatusTests(ApiTestCase):
+class PanelStatusTests(DatabaseTestCase):
     def fill_day(self, until, panels_fn, start=MIDNIGHT + 6 * 3600, step=300):
         life = self.life = getattr(self, "life", {})
         for ts in range(start, until + 1, step):
@@ -752,14 +741,14 @@ class PanelStatusTests(ApiTestCase):
         )
 
 
-class HistoryMoneyTests(ApiTestCase):
-    """History with a household, over the billing ledger day (see ``tests.helpers.write_ledger_day``)."""
+class HistoryMoneyTests(DatabaseTestCase):
+    """History with a household, over the billing ledger day (see ``tests.helpers.write_meter_days``)."""
 
     DAY = LEDGER_DAY
 
     def setUp(self):
         super().setUp()
-        write_ledger_day(self.conn)
+        write_meter_days(self.conn)
         self.household = billing.Household(true_up_month="2027-01", baseline_territory="T", heat_source="B")
 
     def history(self, range_kind):

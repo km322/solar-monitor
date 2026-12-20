@@ -1,4 +1,4 @@
-/** Shared page widgets: chart tooltip, info popover, tiles, tables and the banner. */
+/** Shared page widgets: chart tooltip, info popover, tiles, tables, the banner and the Troubleshoot and PG&E windows' parts. */
 
 import { $, el, icon, setChildren } from "./dom.js";
 import { isFilled } from "./filled.js";
@@ -177,6 +177,50 @@ export function initOverlays(onClose) {
     },
     { passive: true, capture: true }
   );
+}
+
+/** The Troubleshoot and PG&E windows' tones and marks for a result: ok, warn, none or fail. */
+export const CHECK_TONE = { ok: "good", warn: "serious", none: "neutral", fail: "critical" };
+export const CHECK_MARK = { ok: "check", warn: "exclaim", none: "dash", fail: "cross" };
+
+/** The Troubleshoot and PG&E windows' headline box. mark: its icon (the kind's by default); note: a node under the text. */
+export function verdictCard(kind, title, text, { mark = CHECK_MARK[kind], note = null } = {}) {
+  return el("section", { className: `health cd-verdict health-${CHECK_TONE[kind]}` }, [
+    el("div", { className: "health-head" }, [
+      el("span", { className: "health-icon" }, [icon(mark)]),
+      el("div", {}, [el("p", { className: "health-title", text: title }), text ? el("p", { className: "cd-verdict-text", text }) : null, note]),
+    ]),
+  ]);
+}
+
+/** What a window shows while it waits: a spinner, a title and a note (left out when empty). */
+export function loadingView(title, note) {
+  return el("div", { className: "cd-loading" }, [
+    el("span", { className: "spinner", "aria-hidden": "true" }),
+    el("p", { className: "cd-loading-title", text: title }),
+    note ? el("p", { className: "cd-loading-note", text: note }) : null,
+  ]);
+}
+
+export function dialogSection(title, children) {
+  return el("section", { className: "cd-section" }, [el("h3", { text: title }), ...children]);
+}
+
+/** [term, text] pairs as a window's list of readings. */
+export function readings(facts) {
+  return el("dl", { className: "cd-readings" }, facts.flatMap(([term, text]) => [el("dt", { text: term }), el("dd", { text })]));
+}
+
+/** Close a dialog on a single click pressed and released outside its box, never the second click of a double-click. */
+export function closeOnOutsideClick(dialog) {
+  let pressedOutside = false;
+  dialog.addEventListener("pointerdown", (event) => {
+    pressedOutside = event.target === dialog && event.detail <= 1;
+  });
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog && pressedOutside && event.detail <= 1) dialog.close();
+    pressedOutside = false;
+  });
 }
 
 export function defList(pairs) {

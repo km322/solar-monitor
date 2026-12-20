@@ -222,10 +222,11 @@ class Logger:
         self.failing_since = None
 
     def _on_failure(self, ts: int, exc: Exception, readings: dict | None = None) -> None:
-        """Record a failed poll, discarding anything it half wrote.
+        """Record a failed poll, rolling back the writes not yet committed.
 
-        ``readings`` the PVS did send are kept with it (raw replies, firmware and
-        uptime), so the data can be re-processed and firmware changes are noticed.
+        ``store.record_poll`` commits a poll's readings itself, so a failure after it undoes only the
+        later meta and event writes. ``readings`` the PVS did send are kept with it (raw replies,
+        firmware and uptime), so the data can be re-processed and firmware changes are noticed.
         """
         if self._conn is not None:
             self._conn.rollback()

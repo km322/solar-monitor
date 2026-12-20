@@ -233,29 +233,26 @@ def _chain(error: BaseException | str) -> Iterator[BaseException]:
         pending.extend([item.__cause__, *item.args])
 
 
-def _http_answer(error: BaseException | str, http_error: type | None) -> BaseException | None:
+def _http_answer(error: BaseException | str, http_error: type) -> BaseException | None:
     """The ``http_error`` (aiohttp's error answer) behind ``error``: opower wraps it in its own errors."""
-    if http_error is None:
-        return None
     return next((item for item in _chain(error) if isinstance(item, http_error)), None)
 
 
-def _certificate_failure(error: BaseException, certificate_error: type) -> bool:
+def _certificate_failure(error: BaseException) -> bool:
     """Whether ``error`` comes from this Python failing to verify a website's certificate.
 
-    aiohttp raises ``certificate_error`` (its ``ClientConnectorCertificateError``) for that.
-    The ``ssl`` module's own error counts too, in case aiohttp ever wraps it differently; it
-    is recognized by name because the dashboard's code may not import network modules such
-    as ``ssl`` (``tests/test_web.py`` checks).
+    That is the ``ssl`` module's ``SSLCertVerificationError`` anywhere in the chain; aiohttp's
+    ``ClientConnectorCertificateError`` is a subclass of it. It is recognized by name because
+    the dashboard's code may not import network modules such as ``ssl`` (``tests/test_web.py``
+    checks).
     """
     return any(
-        isinstance(item, certificate_error)
-        or any((kind.__module__, kind.__name__) == SSL_CERTIFICATE_ERROR for kind in type(item).__mro__)
+        any((kind.__module__, kind.__name__) == SSL_CERTIFICATE_ERROR for kind in type(item).__mro__)
         for item in _chain(error)
     )
 
 
-def _reason(error: BaseException | str, http_error: type | None = None) -> str:
+def _reason(error: BaseException | str, http_error: type) -> str:
     """A short, one-line reason for an error message: no page body, no address beyond its host name.
 
     An error answer from a web server (``http_error``, wherever opower wrapped it) becomes
@@ -327,7 +324,6 @@ class OpowerClient:
         self._session = None
         self._opower = None
         self._handler = None
-        self._account = None
         self.account_label: str | None = None
         logging.getLogger("opower").setLevel(logging.ERROR)
 
@@ -356,11 +352,11 @@ class OpowerClient:
         try:
             return await call()
         except Exception as exc:
-            if _certificate_failure(exc, aiohttp.ClientConnectorCertificateError):
+            if _certificate_failure(exc):
                 raise PgeUnavailable(CERTIFICATE_HINT, retryable=False) from exc
             if isinstance(exc, opower.InvalidAuth):
                 if _turned_down(exc, http_error):
-                    raise LoginRejected(_reason(exc)) from exc
+                    raise LoginRejected(_reason(exc, http_error)) from exc
                 raise PgeUnavailable(_reason(exc, http_error)) from exc
             if isinstance(exc, (api_exception, opower.CannotConnect, aiohttp.ClientError, TimeoutError)):
                 raise PgeUnavailable(_reason(exc, http_error)) from exc
@@ -372,7 +368,6 @@ class OpowerClient:
         """Sign in; ``login_data`` from an earlier ``submit_code`` skips the one-time code."""
         _, opower, _ = _modules()
         session = self._get_session()
-        self._handler = self._opower = self._account = None
         client = opower.Opower(session, UTILITY, self._username, self._password, None, login_data)
         try:
             await self._guarded(client.async_login)
@@ -384,35 +379,23 @@ class OpowerClient:
 
     async def choose(self, option_id: str) -> None:
         """Ask PG&E to send the code to one of the ``NeedsCode`` options."""
-        if self._handler is None:
-            raise PgeUnavailable("PG&E is not waiting for a sign-in code", retryable=False)
         handler = self._handler
         await self._guarded(lambda: handler.async_select_mfa_option(option_id))
 
     async def submit_code(self, code: str) -> dict:
         """Give PG&E the code. Returns the login data to save; then ``login`` again with it."""
-        if self._handler is None:
-            raise PgeUnavailable("PG&E is not waiting for a sign-in code", retryable=False)
         handler = self._handler
         login_data = await self._guarded(lambda: handler.async_submit_mfa_code(code))
-        self._handler = None
         return dict(login_data or {})
-
-    async def _electric_account(self):
-        _, opower, _ = _modules()
-        if self._account is None:
-            accounts = await self._guarded(self._opower.async_get_accounts)
-            electric = [account for account in accounts if account.meter_type == opower.MeterType.ELEC]
-            self._account = pick_account(electric, self._wanted)
-            self.account_label = mask_account(self._account.utility_account_id)
-        return self._account
 
     async def hours(self, start: datetime, end: datetime) -> list[UtilityHour]:
         """The electric account's hourly meter data from ``start``'s day to ``end``'s day."""
         _, opower, _ = _modules()
-        if self._opower is None:
-            raise PgeUnavailable("not signed in to PG&E", retryable=False)
-        account = await self._electric_account()
+        client = self._opower
+        accounts = await self._guarded(client.async_get_accounts)
+        electric = [account for account in accounts if account.meter_type == opower.MeterType.ELEC]
+        account = pick_account(electric, self._wanted)
+        self.account_label = mask_account(account.utility_account_id)
         coarse = {opower.ReadResolution.DAY: "daily", opower.ReadResolution.BILLING: "monthly"}
         if account.read_resolution in coarse:
             raise PgeUnavailable(
@@ -420,7 +403,6 @@ class OpowerClient:
                 "not hourly ones, so there is nothing to check each hour against.",
                 retryable=False,
             )
-        client = self._opower
         reads = await self._guarded(
             lambda: client.async_get_cost_reads(account, opower.AggregateType.HOUR, start, end)
         )
@@ -428,7 +410,6 @@ class OpowerClient:
 
     async def close(self) -> None:
         session, self._session = self._session, None
-        self._handler = self._opower = None
         if session is not None:
             await session.close()
 
@@ -462,25 +443,18 @@ class DemoClient:
         self.db_path = Path(db_path)
         self.tz = tz
         self.clock = clock
-        self.account_label: str | None = None
-        self._waiting = False
+        self.account_label = DEMO_ACCOUNT
 
     async def login(self, login_data: dict | None) -> None:
         if not (login_data or {}).get("demo"):
-            self._waiting = True
             raise NeedsCode(dict(DEMO_OPTIONS))
-        self._waiting = False
 
     async def choose(self, option_id: str) -> None:
-        if not self._waiting or option_id not in DEMO_OPTIONS:
-            raise PgeUnavailable("the practice PG&E is not waiting for that choice", retryable=False)
+        """Nothing is sent: the code is always ``DEMO_CODE``."""
 
     async def submit_code(self, code: str) -> dict:
-        if not self._waiting:
-            raise PgeUnavailable("the practice PG&E is not waiting for a code", retryable=False)
         if code != DEMO_CODE:
             raise LoginRejected("That code didn't work. In the demo, the code is 123456.")
-        self._waiting = False
         return {"demo": True}
 
     async def hours(self, start: datetime, end: datetime) -> list[UtilityHour]:
@@ -495,7 +469,6 @@ class DemoClient:
         hours = {s: hour for s, hour in pvs.items() if s >= first and s + HOUR_SECONDS <= last}
         charger = self._charger_hours(hours)
         tariff = billing.Tariff(billing.Household())
-        self.account_label = DEMO_ACCOUNT
         return [self._pge_hour(s, hour, s in charger, tariff) for s, hour in sorted(hours.items())]
 
     def _charger_hours(self, hours: dict[int, dict]) -> set[int]:
@@ -521,10 +494,7 @@ class DemoClient:
         net = imported - exported
         moment = datetime.fromtimestamp(start, self.tz)
         rate = tariff.rate(moment)
-        if rate is None:
-            cost = None
-        else:
-            cost = round(net * rate if net >= 0 else net * (rate - tariff.nbc(moment.date())), 2)
+        cost = round(net * rate if net >= 0 else net * (rate - tariff.nbc(moment.date())), 2)
         return UtilityHour(
             start=start,
             end=start + HOUR_SECONDS,

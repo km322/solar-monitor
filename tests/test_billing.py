@@ -8,7 +8,7 @@ from pathlib import Path
 
 from solar_monitor import billing
 from solar_monitor.energy import add_months, make_buckets, midnight
-from tests.helpers import LA, LEDGER_DAY, DatabaseTestCase, local_ts, write_ledger_day
+from tests.helpers import LA, LEDGER_DAY, DatabaseTestCase, local_ts, write_meter_days
 
 WINTER_OFF_PEAK, WINTER_PEAK = 0.36757, 0.39757
 NBC = 0.01230
@@ -19,39 +19,9 @@ LEDGER_NET_COST = 2.0 * WINTER_PEAK - 10.0 * (WINTER_OFF_PEAK - NBC)
 LEDGER_BASELINE = BASELINE_CREDIT * -7.5
 
 
-def write_meter_days(conn, first_day, days):
-    """Continuous 5-minute meter counters from ``first_day``.
-
-    ``days`` lists (solar kWh, exported kWh) made at noon each day; 2 kWh are bought at 6 PM.
-    """
-    start = midnight(first_day, LA)
-    solar = imported = exported = 0.0
-    for step in range(len(days) * 24 * 12 + 1):
-        ts = start + step * 300
-        if step:
-            day, minute = divmod((step - 1) * 5, 24 * 60)
-            made, sent = days[day]
-            if minute // 60 == 12:
-                solar += made / 12
-                exported += sent / 12
-            if minute // 60 == 18:
-                imported += 2.0 / 12
-        for sn, role, values in (
-            ("Mp", "production", (None, None, 1000.0 + solar)),
-            ("Mc", "consumption", (500.0 + imported, 300.0 + exported, None)),
-        ):
-            conn.execute(
-                "INSERT INTO meter_readings (sn, msmt, role, p_kw, pos_kwh, neg_kwh, net_kwh)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (sn, ts, role, 0.0, *values),
-            )
-    conn.commit()
-
-
 def hour_at(day, hour, imported=0.0, exported=0.0):
     return billing.Hour(
         local_ts(day.year, day.month, day.day, hour),
-        "off_peak",
         rate=0.4,
         nbc=NBC,
         solar=exported,
@@ -63,9 +33,7 @@ def hour_at(day, hour, imported=0.0, exported=0.0):
 
 class HourMathTests(unittest.TestCase):
     def test_savings_credit_and_cost_for_a_net_export_hour(self):
-        hour = billing.Hour(
-            0, "off_peak", rate=0.4, nbc=0.0123, solar=2.0, imported=0.5, exported=1.5, estimated=False
-        )
+        hour = billing.Hour(0, rate=0.4, nbc=0.0123, solar=2.0, imported=0.5, exported=1.5, estimated=False)
         self.assertAlmostEqual(hour.savings, 2.0 * 0.4 - 0.0123 * 1.0)
         self.assertAlmostEqual(hour.solar_credit, 1.0 * (0.4 - 0.0123))
         self.assertAlmostEqual(hour.bought, 0.0)
@@ -76,7 +44,7 @@ class HourMathTests(unittest.TestCase):
 
     def test_net_import_hour_pays_full_rate(self):
         hour = billing.Hour(
-            0, "peak", rate=0.5224, nbc=0.0123, solar=0.5, imported=2.0, exported=0.0, estimated=False
+            0, rate=0.5224, nbc=0.0123, solar=0.5, imported=2.0, exported=0.0, estimated=False
         )
         self.assertAlmostEqual(hour.bought, 2.0 * 0.5224)
         self.assertAlmostEqual(hour.net_cost, 2.0 * 0.5224)
@@ -176,42 +144,6 @@ class TariffTests(unittest.TestCase):
 
 
 class HouseholdConfigTests(unittest.TestCase):
-    def test_plan_names_copied_from_the_bill_are_accepted(self):
-        household = billing.Household.from_config(
-            {"utility": "PG&E", "schedule": "ETOUC", "program": "NEM 2.0", "provider": "Bundled"}
-        )
-        self.assertEqual(
-            (household.utility, household.schedule, household.program, household.provider),
-            ("pge", "e-tou-c", "nem2", "bundled"),
-        )
-        self.assertEqual(billing.Household.from_config({"program": "NEM2.0"}).program, "nem2")
-        self.assertEqual(billing.Household.from_config({"program": "NEM2S"}).program, "nem2")
-        self.assertEqual(billing.Household.from_config({"schedule": "E-TOU-C"}).schedule, "e-tou-c")
-
-    def test_pge_as_the_provider_means_bundled(self):
-        for provider in ("PG&E", "pge", "bundled"):
-            with self.subTest(provider=provider):
-                household = billing.Household.from_config(
-                    {"provider": provider, "baseline_territory": "T", "heat_source": "B"}
-                )
-                self.assertEqual(household.provider, "bundled")
-                self.assertEqual(household.caveats, [])
-
-    def test_a_plan_without_a_rate_table_turns_money_off_with_one_warning(self):
-        with self.assertLogs("solar_monitor.billing", "WARNING") as logs:
-            self.assertIsNone(billing.Household.from_config({"schedule": "E-TOU-D"}))
-        self.assertEqual(len(logs.output), 1)
-        self.assertIn("BILLING_SCHEDULE", logs.output[0])
-        with self.assertLogs("solar_monitor.billing", "WARNING") as logs:
-            self.assertIsNone(billing.Household.from_config({"utility": "SCE"}))
-        self.assertIn("BILLING_UTILITY", logs.output[0])
-
-    def test_an_unreadable_true_up_month_is_dropped_with_a_warning(self):
-        with self.assertLogs("solar_monitor.billing", "WARNING") as logs:
-            household = billing.Household.from_config({"true_up_month": "01/2027"})
-        self.assertIsNone(household.true_up_month)
-        self.assertIn("BILLING_TRUE_UP_MONTH", logs.output[0])
-
     def test_unmodelled_discounts_and_suppliers_are_warned_about(self):
         for config in ({"income_tier": 1}, {"medical_baseline": True}, {"provider": "MCE"}):
             with self.subTest(config=config), self.assertLogs("solar_monitor.billing", "WARNING"):
@@ -268,7 +200,7 @@ class LedgerTests(DatabaseTestCase):
 
     def setUp(self):
         super().setUp()
-        write_ledger_day(self.conn)
+        write_meter_days(self.conn)
         self.household = billing.Household(true_up_month="2027-01", baseline_territory="T", heat_source="B")
         self.end_of_day = midnight(self.DAY, LA) + 86400 - 60
 
@@ -293,7 +225,6 @@ class LedgerTests(DatabaseTestCase):
         self.assertAlmostEqual(hours[12].exported, 10.0, places=6)
         self.assertAlmostEqual(hours[12].solar, 12.0, places=6)
         self.assertAlmostEqual(hours[18].imported, 2.0, places=6)
-        self.assertEqual(hours[18].period, "peak")
 
     def test_saved_today_values_each_hours_solar_at_its_price(self):
         money = billing.money(self.conn, self.household, LA, self.end_of_day)
@@ -338,7 +269,6 @@ class LedgerTests(DatabaseTestCase):
         self.assertAlmostEqual(result["balance"], round(ytd_nem, 2))
         self.assertAlmostEqual(result["balance"], -152.15)
         self.assertAlmostEqual(result["credit_may_expire"], round(ytd_nbc - ytd_nem, 2))
-        self.assertAlmostEqual(result["surplus_payment"], round(surplus, 2))
         self.assertAlmostEqual(result["estimated_due"], round(due - surplus, 2))
         self.assertEqual(result["nsc_paid_out"], 0.0)
         self.assertEqual(result["surplus_rate_estimated"], estimated)
@@ -359,28 +289,27 @@ class LedgerTests(DatabaseTestCase):
         result = billing.money(self.conn, self.household, LA, self.end_of_day)["true_up"]
         due = 5.0 + 2.0 * NBC + SURCHARGE * 2.0
         surplus = 808.0 * self.nsc_rate("2027-01")[0]
-        self.assertAlmostEqual(result["surplus_payment"], round(surplus, 2))
         self.assertAlmostEqual(result["nsc_paid_out"], round(surplus - due, 2))
         self.assertEqual(result["estimated_due"], 0.0)
 
-    def test_surplus_payment_is_for_bundled_customers_only(self):
+    def test_the_surplus_is_paid_to_bundled_customers_only(self):
         self.seed()
         self.household.provider = "mce"
         result = billing.money(self.conn, self.household, LA, self.end_of_day)["true_up"]
-        self.assertEqual(result["surplus_payment"], 0.0)
         self.assertAlmostEqual(result["estimated_due"], round(40.0 + 2.0 * NBC + SURCHARGE * 2.0, 2))
 
     def test_a_seed_from_the_previous_solar_year_is_ignored_after_the_true_up(self):
         self.seed(ytd_mdc=10.0)
         next_year = date(2027, 2, 10)
         self.conn.execute("DELETE FROM meter_readings")
-        write_ledger_day(self.conn, next_year)
+        write_meter_days(self.conn, next_year)
         now = midnight(next_year, LA) + 86400 - 60
         result = billing.money(self.conn, self.household, LA, now)["true_up"]
         self.assertEqual(result["month"], "January 2028")
         self.assertAlmostEqual(result["balance"], round(LEDGER_NET_COST - LEDGER_BASELINE, 2))
         self.assertAlmostEqual(result["balance"], -2.15)
-        self.assertAlmostEqual(result["surplus_payment"], round(8.0 * self.nsc_rate("2028-01")[0], 2))
+        paid_out = 8.0 * self.nsc_rate("2028-01")[0] - 2.0 * NBC - SURCHARGE * 2.0
+        self.assertAlmostEqual(result["nsc_paid_out"], round(paid_out, 2))
         self.assertEqual(result["estimated_due"], 0.0)
         self.assertTrue(result["partial"])
         self.assertEqual(result["logger_from"], midnight(date(2027, 2, 1), LA))
@@ -516,7 +445,6 @@ class OutageTests(DatabaseTestCase):
         for hour in range(10, 16):
             self.assertAlmostEqual(hours[hour].exported, 2.5, places=6)
             self.assertTrue(hours[hour].estimated)
-            self.assertEqual(hours[hour].period, "off_peak")
         self.assertAlmostEqual(hours[16].exported, 2.5, places=6)
         self.assertFalse(hours[9].estimated)
         per_bucket, _ = billing.bucket_money(self.conn, billing.Household(), LA, make_buckets("day", day, LA))
@@ -565,7 +493,6 @@ class SeededStatementTests(DatabaseTestCase):
         result = billing.money(self.conn, household, LA, ts)["true_up"]
         self.assertEqual(result["balance"], -300.00)
         self.assertEqual(result["credit_may_expire"], 40.00 + 300.00)
-        self.assertEqual(result["surplus_payment"], round(1000.0 * 0.02740, 2))
         self.assertEqual(result["estimated_due"], round(40.00 - 10.00 - 1000.0 * 0.02740, 2))
         self.assertFalse(result["surplus_rate_estimated"])
 

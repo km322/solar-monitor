@@ -447,7 +447,6 @@ class JsonContractTests(unittest.TestCase):
         self.assertKeys(
             money,
             {
-                "currency",
                 "saved_today",
                 "earned_today",
                 "bought_today",
@@ -473,7 +472,6 @@ class JsonContractTests(unittest.TestCase):
                 "balance",
                 "estimated_due",
                 "credit_may_expire",
-                "surplus_payment",
                 "nsc_paid_out",
                 "surplus_rate_estimated",
                 "partial",
@@ -806,7 +804,7 @@ class SignInTests(unittest.TestCase):
             self.assertEqual(self.get(path, session)[0], 200, path)
         self.assertEqual(
             json.loads(self.get("/api/session", session)[2]),
-            {"sign_in": True, "check": False, "pge": False, "live": False, "version": __version__},
+            {"check": False, "pge": False, "live": False, "version": __version__},
         )
 
     def test_a_signed_in_browser_opening_the_sign_in_page_goes_to_the_dashboard(self):
@@ -1002,9 +1000,7 @@ class SignInOffTests(unittest.TestCase):
         status, headers, _ = request(base, "POST", "/logout", b"", {"Origin": base})
         self.assertEqual((status, headers["Location"]), (303, "/"))
         session = json.loads(get(base, "/api/session")[2])
-        self.assertEqual(
-            session, {"sign_in": False, "check": False, "pge": False, "live": False, "version": __version__}
-        )
+        self.assertEqual(session, {"check": False, "pge": False, "live": False, "version": __version__})
         self.assertFalse((Path(tmp.name) / auth.SECRET_FILE).exists())
 
 
@@ -1039,9 +1035,7 @@ class CheckTests(unittest.TestCase):
             self.assertEqual(json.loads(body), self.RESULT)
             self.assertEqual(len(self.calls), expected_calls)
         session = json.loads(get(base, "/api/session")[2])
-        self.assertEqual(
-            session, {"sign_in": False, "check": True, "pge": False, "live": False, "version": __version__}
-        )
+        self.assertEqual(session, {"check": True, "pge": False, "live": False, "version": __version__})
 
     def test_nothing_in_the_request_reaches_the_check(self):
         base = self.serve(self.check)
@@ -1192,7 +1186,7 @@ class PgeTests(unittest.TestCase):
         "needs_code",
         "auth_failed",
     )
-    HOME_STATUS_KEYS = ("last_sync", "last_attempt", "last_error", "needs_code", "auth_failed")
+    HOME_STATUS_KEYS = ("last_attempt", "last_error", "needs_code", "auth_failed")
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -1278,7 +1272,7 @@ class PgeTests(unittest.TestCase):
         self.assertGreaterEqual(check["flagged"], 1)
         newest = report["flagged"][0]["start"]
         self.assertEqual((check["flagged"], check["last_ts"]), (report["flagged_total"], newest))
-        self.assertEqual((check["status"]["last_sync"], check["status"]["last_error"]), (NOW + 60, None))
+        self.assertIsNone(check["status"]["last_error"])
         self.assertNotIn(report["status"]["account"], json.dumps(check))
 
     def test_home_leaves_out_a_check_that_cant_run(self):
@@ -1363,10 +1357,6 @@ class PgeTests(unittest.TestCase):
             "pge_net",
             "pvs_net",
             "diff",
-            "pge_imported",
-            "pge_exported",
-            "pvs_imported",
-            "pvs_exported",
             "kind",
         )
         self.assertEqual(sorted(report["flagged"][0]), sorted(flagged_keys))

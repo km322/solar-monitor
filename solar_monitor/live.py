@@ -6,9 +6,9 @@ just those values for ``GET /api/live``, so the Home screen's power numbers can 
 it is open. It is built to be gentle with the PVS:
 
 * At most one request to the PVS is in flight, and an answer is reused for
-  ``min_interval`` seconds, so any number of open pages cause at most one PVS request
+  ``LIVE_HOLD_SECONDS``, so any number of open pages cause at most one PVS request
   every few seconds.
-* After a failure it answers ``{"ok": False}`` for ``retry_after`` seconds without asking
+* After a failure it answers ``{"ok": False}`` for ``LIVE_RETRY_SECONDS`` without asking
   the PVS, and failures are logged at debug level only (the logger reports real outages).
 * It has its own ``PVSClient`` (clients are not safe to share between threads), rebuilt
   when the logger finds the PVS at a new address. The client reads the serial the device
@@ -37,6 +37,8 @@ log = logging.getLogger("solar_monitor.live")
 
 LIVE_MAX_AGE = 60
 LIVE_TIMEOUT = 5.0
+LIVE_HOLD_SECONDS = 4.0
+LIVE_RETRY_SECONDS = 30.0
 NOT_LIVE = {"ok": False}
 
 
@@ -54,20 +56,14 @@ class LiveFeed:
         host_source: Callable[[], str | None],
         serial: str | None,
         clock: Callable[[], float] = time.monotonic,
-        min_interval: float = 4.0,
-        retry_after: float = 30.0,
         client_factory: Callable[..., PVSClient] = PVSClient,
         wall_clock: Callable[[], float] = time.time,
-        max_age: float = LIVE_MAX_AGE,
     ):
         self.host_source = host_source
         self.serial = serial
         self.clock = clock
-        self.min_interval = min_interval
-        self.retry_after = retry_after
         self.client_factory = client_factory
         self.wall_clock = wall_clock
-        self.max_age = max_age
         self._lock = threading.Lock()
         self._client: PVSClient | None = None
         self._client_host: str | None = None
@@ -87,11 +83,11 @@ class LiveFeed:
             if self._answer_until is not None and now < self._answer_until:
                 return dict(self._answer)
             try:
-                answer, hold = self._fetch(), self.min_interval
+                answer, hold = self._fetch(), LIVE_HOLD_SECONDS
             except Exception as exc:
                 log.debug("live reading failed: %s", exc, exc_info=not isinstance(exc, PVSError))
                 self._client = None
-                answer, hold = NOT_LIVE, self.retry_after
+                answer, hold = NOT_LIVE, LIVE_RETRY_SECONDS
             self._answer = answer
             self._answer_until = self.clock() + hold
             return dict(answer)
@@ -100,7 +96,7 @@ class LiveFeed:
         """Ask the PVS for its live data and turn it into an answer (``{"ok": False}`` if stale)."""
         livedata = self._connected_client().livedata()
         stamp = livedata_time(livedata.get("/sys/livedata/time"))
-        if not stamp or abs(self.wall_clock() - stamp) > self.max_age:
+        if not stamp or abs(self.wall_clock() - stamp) > LIVE_MAX_AGE:
             log.debug("live data is missing its time or is too old (%s)", stamp)
             return NOT_LIVE
 

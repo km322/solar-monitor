@@ -38,25 +38,6 @@ def run_check(*argv: str) -> tuple[int, str]:
 
 
 class CheckCommandTests(unittest.TestCase):
-    def test_practice_run_passes_cleanly_and_shows_app_labels(self):
-        code, output = run_check("--mock")
-        self.assertEqual(code, 0, output)
-        for text in (
-            "SOLAR",
-            "HOME USAGE",
-            "GRID",
-            "sending to the grid",
-            "2 panels reporting",
-            "Numbers add up",
-        ):
-            self.assertIn(text, output, output)
-        self.assertNotIn("WARN", output, output)
-        self.assertNotIn(PRACTICE_PASSWORD, output, output)
-        self.assertIn("ZT000000000000*****", output, output)
-        numbers = [line.split("]")[0] for line in output.splitlines() if line.startswith("[")]
-        self.assertEqual(numbers, [f"[{n}" for n in range(1, 8)], output)
-        self.assertIn("connection test passed.", output, output)
-
     def test_practice_night_run_warns_that_panel_data_is_hours_old(self):
         code, output = run_check("--mock-night")
         self.assertEqual(code, 0, output)
@@ -64,13 +45,6 @@ class CheckCommandTests(unittest.TestCase):
         self.assertRegex(output, r"panel data is from 4\.\d hours ago")
         self.assertNotIn("382 W", output, output)
         self.assertIn("normal after sunset", output, output)
-
-    def test_no_panels_at_night_is_a_warning(self):
-        with MockPVS() as pvs:
-            pvs.state.night = True
-            code, output = run_check("--host", pvs.address, "--serial", pvs.state.serial)
-        self.assertEqual(code, 0, output)
-        self.assertIn("No panels reporting. This is normal at night", output, output)
 
     def test_missing_serial_fails_without_logging_in(self):
         with MockPVS() as pvs:
@@ -106,11 +80,6 @@ class CheckCommandTests(unittest.TestCase):
         self.assertEqual(code, 1, output)
         self.assertIn("invalid address", output, output)
         self.assertNotIn("GUEST network", output, output)
-
-    def test_unreachable_pvs_explains_the_guest_network(self):
-        code, output = run_check("--host", f"127.0.0.1:{closed_port()}", "--serial", OTHER_SERIAL)
-        self.assertEqual(code, 1, output)
-        self.assertIn("GUEST network", output, output)
 
     def test_missing_live_data_is_a_failure_not_a_crash(self):
         with MockPVS() as pvs:
@@ -346,6 +315,9 @@ class OutputLayoutTests(unittest.TestCase):
         code, output = run_check("--mock")
         self.assertEqual(code, 0, output)
         self.assertEqual(digits_hidden(output), (FIXTURES / "check_output_mock.txt").read_text())
+        self.assertNotIn(PRACTICE_PASSWORD, output, output)
+        numbers = [line.split("]")[0] for line in output.splitlines() if line.startswith("[")]
+        self.assertEqual(numbers, [f"[{n}" for n in range(1, 8)], output)
 
     def test_an_unreachable_pvs_prints_exactly_this(self):
         with mock.patch.object(discover, "local_ipv4", return_value="192.168.1.20"):

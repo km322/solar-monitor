@@ -27,12 +27,6 @@ _scale_cache: dict[tuple, tuple[float, object]] = {}
 _scale_cache_lock = threading.Lock()
 
 
-def clear_scale_cache() -> None:
-    """Forget every cached scale (for tests and after changing the data underneath)."""
-    with _scale_cache_lock:
-        _scale_cache.clear()
-
-
 def _cached(conn: sqlite3.Connection, key: tuple, compute):
     """Cache an expensive scale computation per database for ``SCALE_CACHE_SECONDS``.
 

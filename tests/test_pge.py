@@ -33,7 +33,7 @@ from solar_monitor.pge import (
     aggregate_reads,
 )
 from solar_monitor.pge_sync import Conflict, PgeSync
-from tests.helpers import LA, Clock, DatabaseTestCase, local_ts, needs_jsc, run_page_checks, write_ledger_day
+from tests.helpers import LA, Clock, DatabaseTestCase, local_ts, needs_jsc, run_page_checks, write_meter_days
 
 HAS_OPOWER = importlib.util.find_spec("opower") is not None
 DAY = date(2026, 11, 10)
@@ -63,10 +63,10 @@ def write_grid(conn, start: int, hours: list[tuple[float, float]], skip: range |
     conn.commit()
 
 
-def write_pge(conn, start: int, nets: list[float | None], cost: float | None = None, **extra) -> None:
+def write_pge(conn, start: int, nets: list[float | None], cost: float | None = None) -> None:
     """PG&E hours from ``start``: one per net value (None leaves that hour out)."""
     hours = [
-        UtilityHour(start + i * 3600, start + (i + 1) * 3600, net, cost=cost, **extra)
+        UtilityHour(start + i * 3600, start + (i + 1) * 3600, net, cost=cost)
         for i, net in enumerate(nets)
         if net is not None
     ]
@@ -109,10 +109,10 @@ class StoreTests(DatabaseTestCase):
     def test_a_pulled_hour_replaces_the_stored_one(self):
         first = {"start": 3600, "end": 7200, "net_kwh": 1.0, "imported_kwh": 1.0, "exported_kwh": 0.0}
         first["cost"] = 0.4
-        self.assertEqual(store.upsert_utility_hours(self.conn, [first], fetched=10), 1)
+        store.upsert_utility_hours(self.conn, [first], fetched=10)
         revised = {**first, "net_kwh": -2.0, "imported_kwh": None, "exported_kwh": None, "cost": None}
         other = {**first, "start": 7200, "end": 10800}
-        self.assertEqual(store.upsert_utility_hours(self.conn, [revised, other], fetched=20), 2)
+        store.upsert_utility_hours(self.conn, [revised, other], fetched=20)
         rows = [tuple(row) for row in self.conn.execute("SELECT * FROM utility_hours ORDER BY start")]
         self.assertEqual(
             rows, [(3600, 7200, -2.0, None, None, None, 20), (7200, 10800, 1.0, 1.0, 0.0, 0.4, 20)]
@@ -134,7 +134,7 @@ class StoreTests(DatabaseTestCase):
 
 class PvsHoursTests(DatabaseTestCase):
     def test_hours_are_built_like_the_money_estimates(self):
-        write_ledger_day(self.conn)
+        write_meter_days(self.conn)
         hours = pge_view.pvs_hours(self.conn, LA, DAY, DAY)
         priced = billing.hours(self.conn, billing.Tariff(billing.Household()), LA, DAY, DAY)
         self.assertEqual(sorted(hours), [hour.start for hour in priced])
@@ -210,22 +210,10 @@ class ReportTests(DatabaseTestCase):
                 "pge_net": 4.0,
                 "pvs_net": -3.0,
                 "diff": -7.0,
-                "pge_imported": None,
-                "pge_exported": None,
-                "pvs_imported": 0.0,
-                "pvs_exported": 3.0,
                 "kind": "reversed",
             },
         )
         self.assertEqual((high["kind"], high["diff"]), ("pvs_high", 1.2))
-
-    def test_pge_import_and_export_are_passed_through(self):
-        start = local_ts(2026, 11, 10, 13)
-        write_grid(self.conn, start, [(0.0, 2.0)])
-        write_pge(self.conn, start, [5.0], imported_kwh=5.0, exported_kwh=0.0)
-        flagged = self.report()["flagged"][0]
-        self.assertEqual((flagged["pge_imported"], flagged["pge_exported"]), (5.0, 0.0))
-        self.assertEqual((flagged["pvs_imported"], flagged["pvs_exported"]), (0.0, 2.0))
 
     def test_hours_the_pvs_lacks_or_only_estimated_are_counted_not_flagged(self):
         start = local_ts(2026, 11, 10, 8)
@@ -398,7 +386,7 @@ class HomeCheckTests(DatabaseTestCase):
         return pge_view.pge_check(self.conn, LA, NOW, status or idle_status(), days)
 
     def test_nothing_pulled_yet(self):
-        status = dict.fromkeys(("last_sync", "last_attempt", "last_error", "needs_code", "auth_failed"))
+        status = dict.fromkeys(("last_attempt", "last_error", "needs_code", "auth_failed"))
         self.assertEqual(self.check(), {"days": 7, "flagged": 0, "last_ts": None, "status": status})
 
     def test_an_hour_eight_days_old_is_left_out(self):
@@ -486,7 +474,6 @@ class HomeCheckTests(DatabaseTestCase):
         self.assertEqual(
             check["status"],
             {
-                "last_sync": NOW - 3600,
                 "last_attempt": NOW - 60,
                 "last_error": "PG&E is down.",
                 "needs_code": False,
@@ -1364,7 +1351,8 @@ class ReasonTests(unittest.TestCase):
     def test_addresses_are_cut_to_their_host(self):
         text = f"Client Error: 200, message='Attempt to decode JSON', url='{FRONTDOOR}'"
         self.assertEqual(
-            pge._reason(text), "Client Error: 200, message='Attempt to decode JSON', url='myaccount.pge.com'"
+            pge._reason(text, LookupError),
+            "Client Error: 200, message='Attempt to decode JSON', url='myaccount.pge.com'",
         )
 
     def test_an_error_answer_wrapped_by_opower_is_found(self):

@@ -25,20 +25,20 @@
         <span id="site-name">Solar</span>
       </a>
       <nav class="tabs" aria-label="Sections">
-        <a href="#home" id="tab-home" data-view="home">
+        <a href="#home" data-view="home">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3.5 11 12 4l8.5 7M6 9.5V20h12V9.5M10 20v-5.5h4V20"/></svg>
           <span>Home</span>
         </a>
-        <a href="#history" id="tab-history" data-view="history">
+        <a href="#history" data-view="history">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 4v16h16M8.5 16.5v-4M12.5 16.5V8M16.5 16.5v-6.5"/></svg>
           <span>History</span>
         </a>
-        <a href="#panels" id="tab-panels" data-view="panels">
+        <a href="#panels" data-view="panels">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 4h14l1.5 11h-17ZM9.6 4l-.6 11M14.4 4l.6 11M4.3 9.5h15.4M12 15v4.5M8 19.5h8"/></svg>
           <span>Panels</span>
         </a>
       </nav>
-      <form class="signout" id="signout" method="post" action="/logout">
+      <form class="signout" method="post" action="/logout">
         <button type="submit" class="signout-btn">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M14 4.5h4a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5h-4M10 8l-4 4 4 4M6 12h9.5"/></svg>
           <span>Sign out</span>
@@ -67,7 +67,7 @@
 
       <section class="card money" id="money" aria-labelledby="money-title" hidden></section>
 
-      <article class="card chart-card" id="today-card">
+      <article class="card chart-card">
         <div class="card-head">
           <h3 class="card-title">Today by hour</h3>
           <span id="today-scale"></span>
@@ -115,7 +115,7 @@
           <div class="legend" id="hist-legend"></div>
         </div>
         <div class="chart chart-tall" id="hist-chart"></div>
-        <details class="table-view" id="hist-table-view">
+        <details class="table-view">
           <summary>Show as a table</summary>
           <div id="hist-table"></div>
         </details>
@@ -133,14 +133,14 @@
         </div>
         <div class="ramp-legend" id="ramp-legend"></div>
       </div>
-      <div class="roof" id="roof">
+      <div class="roof">
         <div class="panel-grid" id="panel-grid"></div>
       </div>
     </section>
   </main>
 
   <footer class="site-footer">
-    <p class="footer-tools" id="footer-tools" hidden>
+    <p id="footer-tools" hidden>
       <button type="button" class="footer-link" id="check-open" aria-haspopup="dialog">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2.5 12h4l2.5-6.5 5 13 2.5-6.5h5"/></svg>
         <span>Troubleshoot</span>
@@ -184,7 +184,7 @@
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6 6 18"/></svg>
       </button>
     </div>
-    <div class="pd-body cd-body" id="cd-body"></div>
+    <div class="pd-body" id="cd-body"></div>
   </dialog>
 
   <dialog id="pge-dialog" class="check-dialog" aria-labelledby="pg-title">
@@ -200,7 +200,7 @@
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6 6 18"/></svg>
       </button>
     </div>
-    <div class="pd-body cd-body" id="pg-body"></div>
+    <div class="pd-body" id="pg-body"></div>
   </dialog>
 
   <div class="tooltip" id="tooltip" aria-hidden="true" hidden></div>

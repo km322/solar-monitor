@@ -18,16 +18,13 @@ from ..energy import RANGES
 from .history_view import history
 from .home_view import now
 from .panels_view import panel_detail, panels
-from .pge_view import pge_report, pvs_hours
-from .scales import clear_scale_cache
+from .pge_view import pge_report
 
 __all__ = [
     "RANGES",
-    "clear_scale_cache",
     "history",
     "now",
     "panel_detail",
     "panels",
     "pge_report",
-    "pvs_hours",
 ]

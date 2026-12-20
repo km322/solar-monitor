@@ -134,8 +134,6 @@ def distribute(
     spread_gaps: bool = False,
 ) -> None:
     """Add each interval's energy into the overlapping buckets (see module docstring)."""
-    if not buckets:
-        return
     starts = [b.start for b in buckets]
     for t0, t1, delta in deltas:
         gap = t1 - t0 > gap_seconds

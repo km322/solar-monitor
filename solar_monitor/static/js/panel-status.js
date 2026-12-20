@@ -211,7 +211,7 @@ export function panelIcon(kind, fill) {
     pattern.append(svgEl("rect", { width: 8, height: 8, class: "pi-hatch-bg" }), svgEl("line", { x1: 2, y1: 0, x2: 2, y2: 8, class: "pi-hatch-line" }));
     node.append(svgEl("defs", {}, [pattern]), svgEl("rect", { x: 2, y: 2, width: 56, height: 80, rx: 6, style: `fill:url(#${id})` }));
   } else {
-    node.append(svgEl("rect", { x: 2, y: 2, width: 56, height: 80, rx: 6, class: `pi-face pi-${kind}`, style: kind === "lit" ? `fill:${fill}` : null }));
+    node.append(svgEl("rect", { x: 2, y: 2, width: 56, height: 80, rx: 6, class: `pi-${kind}`, style: kind === "lit" ? `fill:${fill}` : null }));
   }
   node.append(svgEl("path", { class: "pi-cells", d: "M20.7 3V81M39.3 3V81M3 18H57M3 34H57M3 50H57M3 66H57" }));
   if (kind === "lit") node.append(svgEl("path", { class: "pi-glare", d: "M7 7H25L7 33Z" }));

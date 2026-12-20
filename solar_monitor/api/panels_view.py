@@ -128,7 +128,6 @@ def panels(conn: sqlite3.Connection, tz: ZoneInfo, now_ts: int) -> dict:
         )
         for row in rows
     ]
-    cards.sort(key=lambda c: c["number"])
     scale = panel_scale(conn, tz, now_ts)
     return {
         "state": "offline" if not fleet.site_fresh else "producing" if fleet.producing else "resting",

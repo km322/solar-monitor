@@ -84,16 +84,11 @@ def fill_outage(
     two directions in proportion to what PG&E saw of each, so a direction PG&E saw none of
     stays at none. None also when the outage covers no whole hour.
     """
-    totals = [value for value in (solar, imported, exported, net) if value is not None]
-    if t1 <= t0 or solar < 0 or not all(math.isfinite(value) for value in totals):
-        return None
     slices = _pge_slices(conn, t0, t1)
     if slices is None or not any(s.fraction == 1 for s in slices):
         return None
     slack = _slack(t0, t1)
     targets = _grid_targets(slices, imported, exported, net)
-    if targets is None:
-        return None
     if not (_scale(slices, "imported", targets[0], slack) and _scale(slices, "exported", targets[1], slack)):
         return None
     shares = _share_solar(slices, solar, _solar_caps(conn, slices, t0, t1), slack)
@@ -204,10 +199,10 @@ def _pge_slices(conn: sqlite3.Connection, t0: int, t1: int) -> list[_Slice] | No
 
 def _grid_targets(
     slices: list[_Slice], imported: float | None, exported: float | None, net: float | None
-) -> tuple[float, float] | None:
-    """The import and export totals the slices must add up to, or None when they make no sense."""
+) -> tuple[float, float]:
+    """The import and export totals the slices must add up to."""
     if imported is not None and exported is not None:
-        return (imported, exported) if imported >= 0 and exported >= 0 else None
+        return imported, exported
     pge_in = sum(s.imported for s in slices)
     pge_out = sum(s.exported for s in slices)
     seen = pge_in + pge_out

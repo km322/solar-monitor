@@ -21,7 +21,6 @@ const LAYOUTS = {
     chips: { solar: [350, 206], home: [530, 76], grid: [712, 206], h: 80 },
     labelY: 376,
     flowW: 8,
-    badge: { y: 112, r: 36 },
     stars: [[48, 40, 1.6], [230, 34, 2], [300, 82, 1.4], [372, 30, 1.8], [610, 40, 1.6], [668, 96, 1.4], [720, 34, 2.2], [790, 70, 1.6], [940, 150, 1.6], [840, 30, 1.4], [92, 150, 1.4], [26, 220, 1.6], [430, 110, 1.3], [940, 250, 1.3]],
   },
   compact: {
@@ -112,7 +111,7 @@ function drawSky(svg, L, phase, id) {
   );
 
   if (phase === "night" || phase === "dusk") {
-    const stars = svgEl("g", { class: "stars" });
+    const stars = svgEl("g");
     L.stars.forEach(([x, y, r], i) => {
       if (phase === "dusk" && y > L.h * 0.3) return;
       stars.append(svgEl("circle", { cx: x, cy: y, r, class: i % 3 === 0 ? "star twinkle" : "star", style: `animation-delay:${(i % 5) * 0.7}s` }));
@@ -130,7 +129,7 @@ function drawSky(svg, L, phase, id) {
   }
   if (phase === "dusk") {
     const { x, y, r } = L.duskSun;
-    svg.append(svgEl("circle", { cx: x, cy: y, r: r * 2.4, fill: `url(#${id}-glow)` }), svgEl("circle", { cx: x, cy: y, r, class: "sun sun-low" }));
+    svg.append(svgEl("circle", { cx: x, cy: y, r: r * 2.4, fill: `url(#${id}-glow)` }), svgEl("circle", { cx: x, cy: y, r, class: "sun" }));
   }
   if (phase === "cloudy") {
     for (const [cx, cy, s] of L.clouds) {
@@ -143,7 +142,7 @@ function drawSky(svg, L, phase, id) {
 function drawChips(stage, L, now, phase) {
   const live = isLive(phase);
   const words = flowWords(now);
-  const chips = svgEl("g", { class: `chips${live ? "" : " chips-off"}` });
+  const chips = svgEl("g");
   const off = live ? null : phase === "offline" ? "wifiOff" : "hourglass";
   if (!live) chips.append(sceneChip(L, "solar", "No data", "--", "", off));
   else if (madeTodayMode(now)) chips.append(sceneChip(L, "solar", words.solar, fmtKwh(now.today.production), "kWh"));
@@ -185,7 +184,7 @@ function buildScene(now, mode, problems, panels) {
   svg.append(svgEl("rect", { x: 0, y: L.ground, width: L.w, height: L.h - L.ground, class: "ground" }));
   svg.append(svgEl("rect", { x: 0, y: L.ground, width: L.w, height: 4, class: "ground-edge" }));
 
-  const stage = svgEl("g", { class: "stage" });
+  const stage = svgEl("g");
   const left = Math.min(...L.array.face.map((p) => p[0]));
   const right = Math.max(...L.house.roof.map((p) => p[0]));
   const shift = now.has_consumption ? 0 : L.w / 2 - (left + right) / 2;
@@ -209,13 +208,13 @@ function buildScene(now, mode, problems, panels) {
 }
 
 /**
- * The array in the scene: one cell per real panel (when known). Problem cells are dark (not lit), with
- * the tile badge's outline color and glyph.
+ * The array in the scene: a 2-row grid of cells in panel-number order (up to 20), when the panels are known.
+ * Problem cells are dark (not lit), with the tile badge's outline color and glyph.
  */
 function drawArray(svg, L, phase, problems, panels) {
   const A = L.array;
   const [tl, tr, br, bl] = A.face;
-  const g = svgEl("g", { class: "pv" });
+  const g = svgEl("g");
   for (const px of A.posts) g.append(svgEl("rect", { x: px - A.postW / 2, y: br[1] - 2, width: A.postW, height: L.ground - br[1] + 2, class: "post" }));
   const face = A.face.map((p) => p.join(",")).join(" ");
   g.append(svgEl("polygon", { points: face, class: "pv-face" }));
@@ -269,7 +268,7 @@ function drawArray(svg, L, phase, problems, panels) {
 
 function drawHouse(svg, L) {
   const H = L.house;
-  const g = svgEl("g", { class: "house" });
+  const g = svgEl("g");
   const [cx, cy, cw, ch] = H.chimney;
   g.append(svgEl("rect", { x: cx, y: cy, width: cw, height: ch, class: "chimney" }));
   const [bx, by, bw, bh] = H.body;
@@ -312,7 +311,7 @@ function solarFlowing(now, live) {
 }
 
 function drawFlow(svg, L, [x1, x2, y], kind, active, reverse, kw) {
-  const g = svgEl("g", { class: `flowline flow-${kind}${active ? " is-on" : ""}` });
+  const g = svgEl("g", { class: `flow-${kind}` });
   g.append(svgEl("path", { d: `M${x1} ${y}H${x2}`, class: "track", "stroke-width": L.flowW + 6 }));
   if (active) {
     const [a, b] = reverse ? [x2, x1] : [x1, x2];
@@ -328,31 +327,21 @@ function drawFlow(svg, L, [x1, x2, y], kind, active, reverse, kw) {
 
 /**
  * A value chip in the wide scene. glyph: an icon name drawn in place of the color key (no live numbers).
- * A long value shrinks rather than run into the house.
+ * fitChips gives it its width, places its key and label, and shrinks a long value, once it can be measured.
  */
 function sceneChip(L, kind, word, value, unit, glyph = null) {
   const [cx, top] = L.chips[kind];
-  const h = L.chips.h;
-  const labelSize = 20;
-  const fullW = value.length * CHIP_VALUE_SIZE * 0.58 + (unit ? 6 + unit.length * CHIP_UNIT_SIZE * 0.62 : 0);
-  const shrink = Math.min(1, CHIP_VALUE_MAX_W / fullW);
-  const valueSize = CHIP_VALUE_SIZE * shrink;
-  const unitSize = CHIP_UNIT_SIZE * shrink;
-  const labelW = word.length * labelSize * 0.56;
-  const valueW = fullW * shrink;
-  const w = Math.round(Math.max(labelW + CHIP_KEY_W, valueW) + 40);
   const g = svgEl("g", { class: `chip chip-${kind}`, "data-cx": cx });
-  g.append(svgEl("rect", { x: cx - w / 2, y: top, width: w, height: h, rx: 20, class: "chip-bg" }));
-  const startX = cx - (CHIP_KEY_W + labelW) / 2;
+  g.append(svgEl("rect", { y: top, height: L.chips.h, rx: 20, class: "chip-bg" }));
   if (glyph) {
-    g.append(svgEl("svg", { x: startX - 3, y: top + 15, width: 20, height: 20, viewBox: "0 0 24 24", class: "key chip-glyph" }, [svgEl("path", { d: ICONS[glyph] })]));
+    g.append(svgEl("svg", { y: top + 15, width: 20, height: 20, viewBox: "0 0 24 24", class: "key chip-glyph" }, [svgEl("path", { d: ICONS[glyph] })]));
   } else {
-    g.append(svgEl("circle", { cx: startX + 7, cy: top + 25, r: 7, class: `key key-${kind}` }));
+    g.append(svgEl("circle", { cy: top + 25, r: 7, class: `key key-${kind}` }));
   }
-  g.append(svgText({ x: startX + CHIP_KEY_W, y: top + 32, class: "chip-label", "font-size": labelSize }, word));
-  const valueText = svgText({ x: cx, y: top + 67, "text-anchor": "middle", class: "chip-value", "font-size": valueSize }, value);
+  g.append(svgText({ y: top + 32, class: "chip-label", "font-size": 20 }, word));
+  const valueText = svgText({ x: cx, y: top + 67, "text-anchor": "middle", class: "chip-value" }, value);
   if (unit) {
-    const unitSpan = svgEl("tspan", { class: "chip-unit", "font-size": unitSize, dx: 6 });
+    const unitSpan = svgEl("tspan", { class: "chip-unit", dx: 6 });
     unitSpan.textContent = unit;
     valueText.append(unitSpan);
   }
@@ -452,7 +441,6 @@ export function drawScene(holder, readout, now, panelsData) {
  * drawn scene, so the flow animations keep running smoothly; otherwise the scene is drawn again.
  */
 export function updateScene(holder, readout, now, panelsData) {
-  if (!now) return;
   const mode = sceneMode(holder);
   const svg = holder.querySelector("svg.scene");
   if (!svg || holder.dataset.shape !== sceneShape(now, mode)) {

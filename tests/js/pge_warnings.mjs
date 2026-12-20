@@ -15,7 +15,7 @@ const NOW = Date.UTC(2026, 11, 18, 20) / 1000;
 const YESTERDAY_5_AM = Date.UTC(2026, 11, 17, 13) / 1000;
 const TODAY_9_AM = Date.UTC(2026, 11, 18, 17) / 1000;
 
-const CLEAN = { last_sync: TODAY_9_AM, last_attempt: TODAY_9_AM, last_error: null, needs_code: false, auth_failed: false };
+const CLEAN = { last_attempt: TODAY_9_AM, last_error: null, needs_code: false, auth_failed: false };
 const check = (fields = {}, status = {}) => ({ days: 7, flagged: 0, last_ts: null, ...fields, status: { ...CLEAN, ...status } });
 const row = (key, label, asOf = null) => ({ key, name: "PG&E check", label, asOf });
 const mismatch = (label, asOf) => ({ key: "pge-mismatch", name: "Doesn't match PG&E", label, asOf });

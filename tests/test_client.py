@@ -168,13 +168,13 @@ class ClientTests(unittest.TestCase):
     def test_authenticated_reads_log_in_automatically(self):
         live = self.client.livedata()
         self.assertEqual(live["/sys/livedata/pv_p"], "2.971486")
-        self.assertEqual(self.client.login_count, 1)
+        self.assertEqual(self.mock.state.login_attempts, 1)
 
     def test_expired_session_answered_with_401_triggers_one_relogin(self):
         self.client.livedata()
         self.mock.state.expire_sessions()
         self.assertIn("/sys/livedata/pv_en", self.client.livedata())
-        self.assertEqual(self.client.login_count, 2)
+        self.assertEqual(self.mock.state.login_attempts, 2)
 
     def test_expired_session_answered_by_hiding_data_triggers_one_relogin(self):
         self.mock.state.unauth_mode = "filter"
@@ -182,7 +182,7 @@ class ClientTests(unittest.TestCase):
         self.mock.state.expire_sessions()
         self.clock.now += SESSION_TRUST_SECONDS + 1
         self.assertEqual(len(self.client.inverters()), 2)
-        self.assertEqual(self.client.login_count, 2)
+        self.assertEqual(self.mock.state.login_attempts, 2)
 
     def test_session_not_accepted_is_reported_by_check_session(self):
         self.mock.state.unauth_mode = "filter"
@@ -195,19 +195,19 @@ class ClientTests(unittest.TestCase):
         self.client.livedata()
         self.clock.now += SESSION_REFRESH_SECONDS - 1
         self.client.livedata()
-        self.assertEqual(self.client.login_count, 1)
+        self.assertEqual(self.mock.state.login_attempts, 1)
         self.clock.now += 2
         self.client.livedata()
-        self.assertEqual(self.client.login_count, 2)
+        self.assertEqual(self.mock.state.login_attempts, 2)
 
     def test_single_500_or_403_recovers_after_relogin(self):
         for status in (500, 403):
             with self.subTest(status=status):
                 self.client.livedata()
-                before = self.client.login_count
+                before = self.mock.state.login_attempts
                 self.mock.state.vars_queue = [status]
                 self.assertIn("/sys/livedata/pv_p", self.client.livedata())
-                self.assertEqual(self.client.login_count, before + 1)
+                self.assertEqual(self.mock.state.login_attempts, before + 1)
 
     def test_persistent_500_gives_up_after_one_relogin(self):
         self.client.livedata()
@@ -222,7 +222,7 @@ class ClientTests(unittest.TestCase):
         self.clock.now += SESSION_TRUST_SECONDS + 1
         self.mock.state.vars_queue = ["empty"]
         self.assertIn("/sys/livedata/pv_p", self.client.livedata())
-        self.assertEqual(self.client.login_count, 2)
+        self.assertEqual(self.mock.state.login_attempts, 2)
 
     def test_before_login_runs_before_every_login_including_the_automatic_ones(self):
         seen = []
@@ -250,7 +250,7 @@ class ClientTests(unittest.TestCase):
         with self.assertRaises(PVSIdentityError):
             client.livedata()
         self.assertNotIn(("GET", "/auth?login"), self.mock.state.requests)
-        self.assertEqual((self.mock.state.login_attempts, client.login_count), (0, 0))
+        self.assertEqual(self.mock.state.login_attempts, 0)
 
     def test_devices(self):
         self.assertEqual(len(self.client.inverters()), 2)
@@ -260,7 +260,7 @@ class ClientTests(unittest.TestCase):
         self.mock.state.night = True
         self.client.gateway()
         self.assertEqual(self.client.inverters(), [])
-        self.assertEqual(self.client.login_count, 1)
+        self.assertEqual(self.mock.state.login_attempts, 1)
 
     def test_missing_livedata_returns_empty(self):
         variables = self.mock.state.variables

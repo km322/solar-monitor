@@ -1,5 +1,5 @@
 /**
- * Run by tests/test_filled_page.py with JavaScriptCore (jsc -m): the geometry of a chart bar's pieces and the
+ * Run by tests/test_outage_fill.py with JavaScriptCore (jsc -m): the geometry of a chart bar's pieces and the
  * share of a bar estimated from PG&E's hourly data (bucket.filled). The logged part, the PG&E part, the stripes
  * and a front bar's halo all come from the same x, width, zero line, cut and data end, so they line up to the
  * pixel; only the data end is rounded.

@@ -1,7 +1,7 @@
 /** Dollar figures: History's money tiles and table, the Home money card and its price strip. */
 
 import { $, el, icon } from "./dom.js";
-import { fmtHourTs, fmtMoney, hourRange, isNum, LOCALE, minutesLabel, minutesOfDay, RANGE_WORDS, toMinutes } from "./format.js";
+import { fmtHourTs, fmtMoney, fmtShortDay, hourRange, isNum, minutesLabel, minutesOfDay, RANGE_WORDS, toMinutes } from "./format.js";
 import { costLines, dataTable, defList, infoButton, rowTitle, tile } from "./ui.js";
 
 /** What every money figure means; shared by the Home money card and History's money view. */
@@ -90,11 +90,9 @@ export function renderMoneyTable(container, data, firstHeader) {
 
 /** The Peak and Off-peak definitions, built from today's periods ("4 to 9 PM every day"). */
 function periodTerms(periods) {
-  const peaks = periods.filter((p) => p.period === "peak");
-  if (!peaks.length) return [];
-  const hours = peaks.map((p) => hourRange(toMinutes(p.start), toMinutes(p.end), " to ")).join(" and ");
+  const peak = periods.find((p) => p.period === "peak");
   return [
-    ["Peak", `${hours} every day. Power costs the most.`],
+    ["Peak", `${hourRange(toMinutes(peak.start), toMinutes(peak.end), " to ")} every day. Power costs the most.`],
     ["Off-peak", "All other hours. Power costs less."],
   ];
 }
@@ -119,22 +117,22 @@ function moneyHead(m, periods) {
 }
 
 /** "Saved today" and the part of it credited for power sent out, or "--" before today's first reading. */
-function savedItem(m, cur) {
+function savedItem(m) {
   const known = isNum(m.saved_today);
   return el("div", { className: "money-item" }, [
     el("p", { className: "m-label" }, [icon("piggy"), "Saved today"]),
-    el("p", { className: "m-big", text: fmtMoney(m.saved_today, cur) }),
+    el("p", { className: "m-big", text: fmtMoney(m.saved_today) }),
     known ? null : el("p", { className: "m-sub", text: "No readings yet today" }),
     known && isNum(m.earned_today) && m.earned_today > 0 && m.earned_today <= m.saved_today
       ? el("p", { className: "m-sub" }, [
           el("span", { className: "m-sub-icon", "aria-hidden": "true" }, [icon("arrowRight")]),
-          el("span", { className: "m-sub-text" }, [el("span", {}, ["Includes ", el("strong", { text: fmtMoney(m.earned_today, cur) })]), el("span", { text: "for power sent out" })]),
+          el("span", { className: "m-sub-text" }, [el("span", {}, ["Includes ", el("strong", { text: fmtMoney(m.earned_today) })]), el("span", { text: "for power sent out" })]),
         ])
       : null,
   ]);
 }
 
-function priceItem(m, cur, periods, nowTs) {
+function priceItem(m, periods, nowTs) {
   const price = m.price_now || {};
   const isPeak = price.period === "peak";
   const until = isNum(price.until) ? fmtHourTs(price.until) : null;
@@ -145,38 +143,35 @@ function priceItem(m, cur, periods, nowTs) {
       el("span", { text: isPeak ? "Peak" : "Off-peak" }),
       until ? el("span", { className: "m-until", text: `until ${until}` }) : null,
     ]),
-    isNum(price.rate) ? el("p", { className: "m-rate", text: `${fmtMoney(price.rate, cur)} per kWh` }) : null,
+    isNum(price.rate) ? el("p", { className: "m-rate", text: `${fmtMoney(price.rate)} per kWh` }) : null,
     priceStrip(periods, nowTs),
   ]);
 }
 
 /** "Cost today" with its grid power, credits and fixed charge, or null when today's cost is unknown. */
-function costItem(m, cur) {
+function costItem(m) {
   if (!isNum(m.net_cost_today)) return null;
   const fixed = isNum(m.fixed_today) ? m.fixed_today : 0;
   const credits = m.earned_today || 0;
   return el("div", { className: "money-item money-cost" }, [
     el("p", { className: "m-label" }, [icon("receipt"), "Cost today"]),
-    el("p", { className: "m-big", text: fmtMoney(m.net_cost_today + fixed, cur) }),
+    el("p", { className: "m-big", text: fmtMoney(m.net_cost_today + fixed) }),
     costLines([
-      isNum(m.bought_today) ? ["Grid power", fmtMoney(m.bought_today, cur)] : null,
-      credits ? ["Credits", fmtMoney(-credits, cur)] : null,
-      fixed ? ["Fixed charge", fmtMoney(fixed, cur)] : null,
+      isNum(m.bought_today) ? ["Grid power", fmtMoney(m.bought_today)] : null,
+      credits ? ["Credits", fmtMoney(-credits)] : null,
+      fixed ? ["Fixed charge", fmtMoney(fixed)] : null,
     ]),
   ]);
 }
 
-/** "Nov 27". */
-const fmtDay = (ts) => new Date(ts * 1000).toLocaleDateString(LOCALE, { month: "short", day: "numeric" });
-
 /** The days since the last bill that the logger did not record ("Missing days: Nov 10 to Nov 26"), or null. */
 function missingDays(trueUp) {
   if (!trueUp.partial || !isNum(trueUp.logger_from)) return null;
-  const from = fmtDay(trueUp.logger_from);
+  const from = fmtShortDay(new Date(trueUp.logger_from * 1000));
   if (!isNum(trueUp.since)) return `Missing days: all since ${from}`;
   const last = new Date(trueUp.since * 1000);
   last.setDate(last.getDate() - 1);
-  const to = fmtDay(last.getTime() / 1000);
+  const to = fmtShortDay(last);
   return from === to ? `Missing day: ${from}` : `Missing days: ${from} to ${to}`;
 }
 
@@ -184,7 +179,7 @@ function missingDays(trueUp) {
  * The running true-up balance, what may expire or be paid out, and any fees still due; null without a balance.
  * Fees due get their own box, apart from the balance: even with credit, some fees can't be paid with it.
  */
-function trueUpItem(trueUp, cur) {
+function trueUpItem(trueUp) {
   if (!trueUp || !isNum(trueUp.balance)) return null;
   const credit = trueUp.balance <= 0;
   const due = isNum(trueUp.estimated_due) && trueUp.estimated_due > 0 ? trueUp.estimated_due : null;
@@ -196,19 +191,19 @@ function trueUpItem(trueUp, cur) {
   return el("div", { className: "money-item" }, [
     el("p", { className: "m-label" }, [icon("calendar"), "True-up balance"]),
     el("p", { className: "m-big" }, [
-      fmtMoney(Math.abs(trueUp.balance), cur),
+      fmtMoney(Math.abs(trueUp.balance)),
       el("span", { className: `pill pill-${credit ? "good" : "serious"}` }, [icon(credit ? "check" : "exclaim"), credit ? "Credit" : "Owed"]),
     ]),
     trueUp.month ? el("p", { className: "m-sub", text: `Settles ${trueUp.month}` }) : null,
     missing ? el("p", { className: "m-sub", text: missing }) : null,
     expires ? el("p", { className: "m-sub", text: `Unused credit expires ${when}` }) : null,
-    paidOut ? el("p", { className: "m-sub", text: `PG&E pays about ${fmtMoney(paidOut, cur)} for extra power${trueUp.surplus_rate_estimated ? " (estimated rate)" : ""}` }) : null,
+    paidOut ? el("p", { className: "m-sub", text: `PG&E pays about ${fmtMoney(paidOut)} for extra power${trueUp.surplus_rate_estimated ? " (estimated rate)" : ""}` }) : null,
     due
       ? el("div", { className: "m-due" }, [
           el("span", { className: "m-due-icon", "aria-hidden": "true" }, [icon("receipt")]),
           el("div", {}, [
             el("p", { text: `${credit ? "Still to pay" : "To pay"}${monthName ? ` in ${monthName}` : " then"}` }),
-            el("p", { className: "m-due-amount", text: `About ${fmtMoney(due, cur)}` }),
+            el("p", { className: "m-due-amount", text: `About ${fmtMoney(due)}` }),
             credit ? el("p", { className: "m-due-sub", text: "Fees credit can't cover" }) : null,
           ]),
         ])
@@ -222,24 +217,21 @@ function trueUpItem(trueUp, cur) {
  */
 export function renderMoney(m, nowTs) {
   const box = $("money");
-  if (!m || typeof m !== "object") {
+  if (!m) {
     box.hidden = true;
     box.replaceChildren();
     return;
   }
   box.hidden = false;
-  const cur = m.currency || "USD";
-  const trueUp = m.true_up && typeof m.true_up === "object" ? m.true_up : null;
-  const periods = Array.isArray(m.periods_today) ? m.periods_today : [];
-  const cost = costItem(m, cur);
-  const price = priceItem(m, cur, periods, nowTs);
-  const balance = trueUpItem(trueUp, cur);
-  const items = (cost ? [savedItem(m, cur), cost, balance, price] : [savedItem(m, cur), price, balance]).filter(Boolean);
-  const caveats = Array.isArray(m.caveats) ? m.caveats : [];
+  const periods = m.periods_today;
+  const cost = costItem(m);
+  const price = priceItem(m, periods, nowTs);
+  const balance = trueUpItem(m.true_up);
+  const items = (cost ? [savedItem(m), cost, balance, price] : [savedItem(m), price, balance]).filter(Boolean);
   box.replaceChildren(
     moneyHead(m, periods),
     el("div", { className: `money-grid money-grid-${items.length}${cost ? " money-grid-cost" : ""}` }, items),
-    ...caveats.map((text) => el("p", { className: "muted table-note", text }))
+    ...m.caveats.map((text) => el("p", { className: "muted table-note", text }))
   );
 }
 
@@ -247,8 +239,6 @@ const NOW_LABEL_EDGE_PCT = 7;
 
 /** Today's peak and off-peak hours as a strip, with a "Now" marker. */
 function priceStrip(periods, nowTs) {
-  const wrap = el("div", { className: "strip-wrap" });
-  if (!periods.length) return wrap;
   const strip = el("div", { className: "strip", role: "img", "aria-label": periods.map((p) => `${p.label} ${minutesLabel(toMinutes(p.start))} to ${minutesLabel(toMinutes(p.end))}`).join(", ") });
   for (const p of periods) {
     const seg = el("span", { className: `seg ${p.period === "peak" ? "seg-peak" : "seg-off"}` });
@@ -267,12 +257,11 @@ function priceStrip(periods, nowTs) {
     t.style.left = `${(minutes / 1440) * 100}%`;
     ticks.append(t);
   });
-  const peaks = periods.filter((p) => p.period === "peak");
-  const peakText = peaks.length === 1 ? `Peak ${hourRange(toMinutes(peaks[0].start), toMinutes(peaks[0].end))}` : "Peak";
+  const peak = periods.find((p) => p.period === "peak");
+  const peakText = `Peak ${hourRange(toMinutes(peak.start), toMinutes(peak.end))}`;
   const key = el("div", { className: "strip-key" }, [
     el("span", { className: "legend-item" }, [el("span", { className: "sw sw-peak", "aria-hidden": "true" }), peakText]),
     el("span", { className: "legend-item" }, [el("span", { className: "sw sw-off", "aria-hidden": "true" }), "Off-peak"]),
   ]);
-  wrap.append(el("div", { className: "strip-box" }, [strip, marker]), ticks, key);
-  return wrap;
+  return el("div", { className: "strip-wrap" }, [el("div", { className: "strip-box" }, [strip, marker]), ticks, key]);
 }
