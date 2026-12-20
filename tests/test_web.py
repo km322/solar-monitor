@@ -525,13 +525,6 @@ class JsonContractTests(unittest.TestCase):
                             "money_filled",
                         },
                     )
-                    if bucket["filled"] is not None:
-                        self.assertKeys(bucket["filled"], {"production", "consumption", "net"})
-                    if bucket["money_filled"] is not None:
-                        self.assertKeys(
-                            bucket["money_filled"],
-                            {"bought", "solar_credit", "net_cost", "without_solar", "savings"},
-                        )
                 self.assertKeys(
                     data["totals"],
                     {

@@ -5,14 +5,12 @@
  * A segment runs from "from" (its end nearer the zero line) to "to"; only the data end is ever rounded.
  */
 
-import { filledSplit } from "./filled.js";
-
 /** Corner radius at a bar's data end. */
-export const BAR_RADIUS = 4;
+const BAR_RADIUS = 4;
 /** Room between two bars of one bucket. */
-export const BAR_GAP = 2;
+const BAR_GAP = 2;
 /** Half the outline of a "so far" bar (CSS .bar-partial stroke-width: 2): its path is inset by this much. */
-export const OUTLINE_PX = 1;
+const OUTLINE_PX = 1;
 /** An outlined part needs at least this much room; a smaller one is drawn solid. */
 const MIN_OUTLINE_W = 5;
 const MIN_OUTLINE_H = 4;
@@ -42,7 +40,7 @@ export function segmentPath({ x, width, from, to, round, inset = 0 }) {
 export function barSlots(band, count, overlap, maxBar) {
   const slots = overlap ? 1 : count;
   const barW = Math.max(2, Math.floor(Math.min(maxBar, (band * 0.78 - BAR_GAP * (slots - 1)) / slots)));
-  const frontInset = overlap && barW >= 4 ? Math.max(1, Math.round(barW / 4)) : 0;
+  const frontInset = overlap && barW >= 4 ? Math.round(barW / 4) : 0;
   return { barW, gap: BAR_GAP, groupW: barW * slots + BAR_GAP * (slots - 1), frontInset };
 }
 
@@ -54,7 +52,8 @@ export const groupX = (left, band, index, groupW) => Math.round(left + index * b
  * the value estimated from PG&E's hourly data (0 to 1), drawn at the data end. Returns null for a bar too thin
  * to draw, otherwise { own, filled, stripes, filledStripes, halo }, each a segment for segmentPath or null:
  * own, the logged part next to the zero line, rounded only when it reaches the data end;
- * filled, the PG&E part, from the cut to the data end, rounded there;
+ * filled, the PG&E part, from the cut to the data end, rounded there. The cut is on a whole pixel, so the
+ * parts meet without a seam; a part that would be under half a pixel there is left to the other;
  * stripes (estimated), over the logged part only, the same shape (inside its outline, if it has one), or with
  * estCap a cap at its far end;
  * filledStripes, over the whole PG&E part: it is always an estimate, so it is always striped;
@@ -65,8 +64,9 @@ export function barParts({ x, width, zero, end, share = 0, partial = false, esti
   const height = Math.abs(zero - end);
   if (!(height >= 0.5)) return null;
   const dir = end < zero ? -1 : 1;
-  const split = filledSplit(zero, end, share);
-  const cut = !split ? end : split.whole ? zero : split.cut;
+  const px = share * height;
+  const r = Math.round(end - dir * px);
+  const cut = px < 0.5 || (end - r) * dir < 0.5 ? end : (r - zero) * dir < 0.5 ? zero : r;
   const outline = (from, to) => (partial && width >= MIN_OUTLINE_W && Math.abs(to - from) >= MIN_OUTLINE_H ? OUTLINE_PX : 0);
   const segment = (from, to, round) => ({ x, width, from, to, round, inset: outline(from, to) });
   const own = cut !== zero ? segment(zero, cut, cut === end) : null;

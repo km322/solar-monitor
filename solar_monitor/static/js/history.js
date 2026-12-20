@@ -4,13 +4,14 @@ import { chartLegend, columnChart, energySeries, legend, NARROW_CHART_PX, partia
 import { $, setPressed } from "./dom.js";
 import { fmtKwh, fmtLongDay, fmtMoney, fmtWhen, isNum, isoDate, LOCALE, median, midDate, parseLocalDate, RANGE_WORDS } from "./format.js";
 import { energyTooltipRows, renderEnergyTable, renderTotals, scaleInfo } from "./energy.js";
-import { hasFilled } from "./filled.js";
-import { hasMoney, MONEY_KEYS, moneyInfo, moneyTooltipRows, renderMoneyTable, renderMoneyTotals } from "./money.js";
+import { isFilled } from "./filled.js";
+import { hasMoney, moneyInfo, moneyTooltipRows, renderMoneyTable, renderMoneyTotals } from "./money.js";
 import { fetchWithNow, getJSON, loadHistMode, offlineCutoffTs, saveHistMode, serverNow, state } from "./state.js";
 import { closePopover, infoButton, reportLoadError, scalePill, setBanner, setSiteName } from "./ui.js";
 
 const capitalize = (word) => word[0].toUpperCase() + word.slice(1);
 const chartTitle = (range, mode) => `${mode === "money" ? "Cost" : "Energy"} by ${RANGE_WORDS[range].piece}`;
+const MONEY_KEYS = ["without_solar", "net_cost"];
 /** A day whose solar is below this share of the period's normal is "low". */
 const LOW_DAY_SHARE = 0.5;
 /** Low days are only marked when at least this many complete days set the normal. */
@@ -124,13 +125,12 @@ function render() {
   else renderTotals($("hist-tiles"), raw.totals, raw.has_consumption);
   const title = chartTitle(raw.range, mode);
   $("hist-chart-title").textContent = title;
+  const data = labeledHistory(raw, mode);
+  const filled = data.buckets.some(isFilled);
   $("hist-scale").replaceChildren(
-    mode === "money"
-      ? infoButton(title, moneyInfo(raw.range, { filled: hasFilled(raw.buckets, "money_filled") }))
-      : scalePill(title, scaleInfo(raw.range, { hasConsumption: raw.has_consumption, filled: hasFilled(raw.buckets) }))
+    mode === "money" ? infoButton(title, moneyInfo(raw.range, { filled })) : scalePill(title, scaleInfo(raw.range, { hasConsumption: raw.has_consumption, filled }))
   );
   $("hist-card").hidden = !raw.buckets.length;
-  const data = labeledHistory(raw, mode);
   if (state.view === "history" && raw.buckets.length) {
     if (mode === "money") drawMoneyHistory(data);
     else drawEnergyHistory(data);

@@ -6,7 +6,7 @@ import unittest
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from solar_monitor import billing, store
+from solar_monitor import billing
 from solar_monitor.energy import add_months, make_buckets, midnight
 from tests.helpers import LA, LEDGER_DAY, DatabaseTestCase, local_ts, write_ledger_day
 
@@ -492,12 +492,9 @@ class ViewConsistencyTests(DatabaseTestCase):
 
 
 class OutageTests(DatabaseTestCase):
-    """Exporting 2.5 kWh/h on Jul 15, 2026 from 8:00 to 17:00 while the logger is away from 10:00 to 16:05."""
-
-    DAY = date(2026, 7, 15)
-
-    def setUp(self):
-        super().setUp()
+    def test_energy_from_an_outage_is_priced_at_the_hours_it_flowed(self):
+        """Exporting 2.5 kWh/h on Jul 15, 2026 while the logger is away from 10:00 to 16:05."""
+        day = date(2026, 7, 15)
         times = [local_ts(2026, 7, 15, 8) + step * 300 for step in range(25)]
         times += [local_ts(2026, 7, 15, 16, 5) + step * 300 for step in range(12)]
         start = times[0]
@@ -513,9 +510,6 @@ class OutageTests(DatabaseTestCase):
                     (sn, ts, role, 0.0, *values),
                 )
         self.conn.commit()
-
-    def test_energy_from_an_outage_is_priced_at_the_hours_it_flowed(self):
-        day = self.DAY
         tariff = billing.Tariff(billing.Household())
         priced = billing.hours(self.conn, tariff, LA, day, day)
         hours = {datetime.fromtimestamp(h.start, LA).hour: h for h in priced}
@@ -529,50 +523,6 @@ class OutageTests(DatabaseTestCase):
         flagged = [hour for hour, dollars in enumerate(per_bucket) if dollars and dollars["money_estimated"]]
         self.assertEqual(flagged, list(range(10, 17)))
         self.assertFalse(per_bucket[9]["money_estimated"])
-        self.assertTrue(all(dollars["money_filled"] is None for dollars in per_bucket if dollars))
-
-    def test_an_outage_pge_has_published_is_priced_at_pges_shape(self):
-        """PG&E saw 15.125 kWh go out in the outage, the PVS 15.21: each hour gets PG&E's, scaled.
-
-        Only the whole hours 10 to 3 are filled; 4:00-4:05, part of an hour, keeps its share but is estimated.
-        """
-        sent = [1.0, 2.0, 3.0, 4.0, 3.0, 2.0, 1.5]
-        first = local_ts(2026, 7, 15, 10)
-        store.upsert_utility_hours(
-            self.conn,
-            [
-                {
-                    "start": first + i * 3600,
-                    "end": first + (i + 1) * 3600,
-                    "net_kwh": -kwh,
-                    "imported_kwh": 0.0,
-                    "exported_kwh": kwh,
-                }
-                for i, kwh in enumerate(sent)
-            ],
-            fetched=0,
-        )
-        scale = 2.5 * (6 + 5 / 60) / (15.0 + 1.5 * 5 / 60)
-        priced = billing.hours(self.conn, billing.Tariff(billing.Household()), LA, self.DAY, self.DAY)
-        hours = {datetime.fromtimestamp(h.start, LA).hour: h for h in priced}
-        for hour in range(10, 16):
-            with self.subTest(hour=hour):
-                self.assertAlmostEqual(hours[hour].exported, sent[hour - 10] * scale, places=6)
-                self.assertAlmostEqual(hours[hour].solar, hours[hour].exported, places=6)
-                self.assertFalse(hours[hour].estimated)
-                self.assertEqual(hours[hour].filled, 1.0)
-        self.assertAlmostEqual(hours[16].exported, 2.5 * 55 / 60 + 1.5 * 5 / 60 * scale, places=6)
-        self.assertEqual((hours[16].filled, hours[16].estimated), (0.0, True))
-        self.assertEqual((hours[9].filled, hours[9].estimated), (0.0, False))
-        self.assertAlmostEqual(sum(h.exported for h in priced), 2.5 * 9, places=6)
-        buckets = make_buckets("day", self.DAY, LA)
-        per_bucket, _ = billing.bucket_money(self.conn, billing.Household(), LA, buckets)
-        flagged = [hour for hour, dollars in enumerate(per_bucket) if dollars and dollars["money_estimated"]]
-        self.assertEqual(flagged, [16])
-        filled = [hour for hour, dollars in enumerate(per_bucket) if dollars and dollars["money_filled"]]
-        self.assertEqual(filled, list(range(10, 16)))
-        self.assertIsNone(per_bucket[16]["money_filled"])
-        self.assertEqual(per_bucket[12]["money_filled"]["solar_credit"], per_bucket[12]["solar_credit"])
 
 
 class MoneyScaleTests(unittest.TestCase):

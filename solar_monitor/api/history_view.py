@@ -11,6 +11,8 @@ from ..energy import RANGES, Bucket, end_of_day, local_date, make_buckets, shift
 from .common import energy_totals, fill_site_buckets, first_site_ts, has_consumption, precise, safe_money
 from .scales import history_extent
 
+FILLED_SERIES = ("production", "consumption")
+
 
 def history(
     conn: sqlite3.Connection,
@@ -63,7 +65,7 @@ def _bucket_json(bucket: Bucket, covered_seconds: int) -> dict:
         "estimated": bucket.estimated,
         "has_data": bucket.has_data,
         "complete": covered_seconds >= bucket.end - bucket.start,
-        "filled": {series: precise(kwh) for series, kwh in bucket.filled.items()} or None,
+        "filled": {s: precise(bucket.filled[s]) for s in FILLED_SERIES if s in bucket.filled} or None,
     }
 
 

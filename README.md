@@ -178,7 +178,7 @@ When the logger misses readings (the Mac was off, or the PVS lost Wi-Fi), the PV
 - The totals don't change: the outage's solar, home use and grid energy stay what the PVS's counters say. PG&E's hours only decide which hour gets how much.
 - Grid energy follows PG&E's meter, hour by hour. Hours without sun have no solar, so home use in them is exactly what came from the grid.
 - PG&E's meter can't see solar the house uses as it's made. Each hour gets at least the solar it sent out, and at most what the panels made at that time of day in the week before and after; within that, home use is taken as even. That split is the estimate.
-- Only whole clock hours the logger missed are filled. An hour it missed only part of (like the PVS's short nightly drop-outs) stays striped as before. Only hours the PVS has no reading for are filled. Nothing is written to the database, and the check against PG&E never compares PG&E with these filled hours.
+- Only whole clock hours the logger missed are filled. An hour it missed only part of (like the PVS's short nightly drop-outs) stays striped as before. Nothing is written to the database, and the check against PG&E never compares PG&E with these filled hours.
 - If PG&E is missing any hour of an outage, or its numbers don't fit the PVS's (less solar than what went out, as when a current sensor reads backwards), the outage stays striped as before.
 
 To try it without a PG&E account, run the demo (`python3 -m solar_monitor.run --demo --port 8081`): it has a pretend PG&E whose code is always `123456`, with one afternoon of EV charging that the PVS counted backwards.

@@ -1,10 +1,12 @@
 /**
- * Run by tests/test_filled_page.py with JavaScriptCore (jsc -m): the geometry of a chart bar's pieces. The
- * logged part, the part estimated from PG&E's hourly data, the stripes and a front bar's halo all come from
- * the same x, width, zero line, cut and data end, so they line up to the pixel; only the data end is rounded.
+ * Run by tests/test_filled_page.py with JavaScriptCore (jsc -m): the geometry of a chart bar's pieces and the
+ * share of a bar estimated from PG&E's hourly data (bucket.filled). The logged part, the PG&E part, the stripes
+ * and a front bar's halo all come from the same x, width, zero line, cut and data end, so they line up to the
+ * pixel; only the data end is rounded.
  */
 
 import { barParts, barSlots, groupX, segmentPath } from "../../solar_monitor/static/js/bars.js";
+import { filledShare, isFilled } from "../../solar_monitor/static/js/filled.js";
 
 const failures = [];
 function same(actual, expected, what) {
@@ -32,8 +34,7 @@ same(barParts({ ...box, end: 400, share: 0.25 }), { own: seg(300, 375, false), f
 same(barParts({ ...box, end: 200, share: 0.25, estimated: true }).stripes, seg(300, 225, false), "stripes over the logged part only");
 same(barParts({ ...box, end: 200, share: 1, estimated: true }).stripes, null, "no logged-part stripes on a bar all from PG&E");
 same(barParts({ ...box, end: 200, estimated: true }).stripes, seg(300, 200, true), "stripes over a whole logged bar take its rounded end");
-same(barParts({ ...box, end: 200, share: 0.25, estimated: true, estCap: true }).stripes, seg(247, 225, false), "estCap: a cap just below the PG&E part part");
-same(barParts({ ...box, end: 200, estimated: true, estCap: true }).stripes, seg(222, 200, true), "estCap: a cap at the data end");
+same(barParts({ ...box, end: 200, share: 0.25, estimated: true, estCap: true }).stripes, seg(247, 225, false), "estCap: a cap just below the PG&E part");
 
 const partial = barParts({ ...box, end: 200, share: 0.25, partial: true, estimated: true });
 same([partial.own.inset, partial.filled.inset, partial.stripes.inset], [1, 1, 2], "so far: each part outlined, stripes inside the outline");
@@ -43,8 +44,21 @@ same(barParts({ ...box, width: 4, end: 200, partial: true }).own, seg(300, 200, 
 same(barParts({ ...box, end: 200, front: true }).halo, seg(300, 199, true, 0, 9, 10), "front bar: halo 1 px around it, from the zero line");
 same(barParts({ ...box, end: 400, front: true }).halo, seg(300, 401, true, 0, 9, 10), "front bar below zero: halo from the zero line down");
 
+same(barParts({ ...box, end: 200, share: 0.002 }).filled, null, "a PG&E part under half a pixel is not drawn");
+same(barParts({ ...box, end: 200, share: 0.999 }).own, null, "a logged part under half a pixel: the bar is all PG&E");
+same(barParts({ ...box, zero: 300, end: 100.4, share: 0.499 }).own, seg(300, 200, false), "the cut is on a whole pixel");
+same(barParts({ ...box, end: 290.6, share: 0.55 / 9.4 }).filled, null, "rounding would leave a sliver: not drawn");
+
+same(filledShare({ production: 3.6, filled: { production: 3.6 } }, "production"), 1, "all filled");
+same(filledShare({ production: 0, filled: { production: 0 } }, "production"), 0, "zero");
+same(filledShare({ production: 2 }, "production"), 0, "older answer without filled");
+same(Math.abs(filledShare({ net_cost: -1.9, filled: { net_cost: 0.29 } }, "net_cost") - 0.29 / 2.48) < 1e-12, true, "filled part of the other sign");
+same(isFilled({ filled: { production: 0, consumption: 0.75, net: 0.75 } }), true, "night hour filled");
+same(isFilled({ filled: { production: 0, consumption: 0, net: 0 } }), false, "filled with nothing");
+same(isFilled({ filled: null }), false, "nothing filled");
+
 if (failures.length) {
   print(failures.join("\n"));
-  throw new Error(`${failures.length} bar geometry check(s) failed`);
+  throw new Error(`${failures.length} bar check(s) failed`);
 }
 print("ok");

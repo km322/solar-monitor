@@ -37,7 +37,6 @@ from zoneinfo import ZoneInfo
 
 from .config import match_plan, provider_name
 from .energy import (
-    GAP_SECONDS,
     SITE_MAX_KW,
     Bucket,
     add_months,
@@ -47,7 +46,7 @@ from .energy import (
     midnight,
     span_buckets,
 )
-from .outage_fill import Piece, add_pieces, edge_deltas, fill_outage
+from .outage_fill import add_pieces, fill_outages
 from .store import window_samples
 
 log = logging.getLogger("solar_monitor.billing")
@@ -58,6 +57,7 @@ MONEY_HEADROOM = 1.1
 PERIOD_LABELS = {"peak": "Peak", "off_peak": "Off-peak"}
 BUCKET_DOLLAR_KEYS = ("savings", "net_cost", "without_solar", "bought", "solar_credit")
 BUCKET_MONEY_KEYS = (*BUCKET_DOLLAR_KEYS, "money_estimated", "money_filled")
+FILLED_MONEY_KEYS = ("without_solar", "net_cost")
 HISTORY_TOTAL_KEYS = (*BUCKET_DOLLAR_KEYS, "baseline_credit", "fixed", "total_cost")
 METER_SERIES = (
     ("solar", "production", "net_kwh"),
@@ -269,9 +269,9 @@ class Hour:
 
     ``baseline`` is this hour's share of its month's baseline credit ($, positive =
     credit; see ``apply_baseline``). It is kept apart from the hour's money and
-    counts only in whole-month totals and the true-up. ``filled`` is the share of the
-    hour (0 to 1, by time) whose energy came from filling a logger outage with PG&E's
-    hourly data (``outage_fill``).
+    counts only in whole-month totals and the true-up. ``filled`` is True when the
+    hour's energy came from filling a logger outage with PG&E's hourly data
+    (``outage_fill``).
     """
 
     start: int
@@ -283,7 +283,7 @@ class Hour:
     exported: float
     estimated: bool
     baseline: float = 0.0
-    filled: float = 0.0
+    filled: bool = False
 
     @property
     def net(self) -> float:
@@ -337,9 +337,9 @@ def hours(
 ) -> list[Hour]:
     """Priced local clock hours with data between two local dates (inclusive).
 
-    A logger outage that PG&E's hourly data covers is shared over its whole clock hours by that
-    data (``_fill_outages``); the hours it covers only partly, and any other outage, are spread
-    evenly by time and estimated.
+    A logger outage that PG&E's hourly data covers is shared over its hours by that data
+    (``outage_fill``): its whole clock hours are filled, the hours it covers only partly keep
+    their share as an estimate, and any other outage is spread evenly by time and estimated.
     """
     buckets = span_buckets("day", first_day, last_day, tz)
     if not buckets:
@@ -349,16 +349,12 @@ def hours(
     for series, role, column in METER_SERIES:
         samples = window_samples(conn, "meter_readings", "msmt", (column,), start, end, "role = ?", (role,))
         deltas[series] = counter_deltas(samples, True, SITE_MAX_KW)
-    filled = _fill_outages(conn, deltas)
+    filled = fill_outages(conn, *deltas.values())
     for series, _, _ in METER_SERIES:
         distribute([d for d in deltas[series] if d[:2] not in filled], buckets, series, spread_gaps=True)
-    filled_seconds = [0] * len(buckets)
-    for pieces in filled.values():
-        add_pieces([p for p in pieces if p.whole], buckets, METER_PIECE_VALUES, filled_seconds)
-        for series, name in METER_PIECE_VALUES.items():
-            distribute(edge_deltas(pieces, name), buckets, series, gap_seconds=0, spread_gaps=True)
+    add_pieces(filled, buckets, METER_PIECE_VALUES, spread_gaps=True)
     result: list[Hour] = []
-    for bucket, seconds in zip(buckets, filled_seconds, strict=True):
+    for bucket in buckets:
         if "imported" not in bucket.values and "exported" not in bucket.values:
             continue
         moment = datetime.fromtimestamp(bucket.start, tz)
@@ -375,31 +371,11 @@ def hours(
                 imported=bucket.values.get("imported", 0.0),
                 exported=bucket.values.get("exported", 0.0),
                 estimated=bucket.estimated,
-                filled=min(seconds / (bucket.end - bucket.start), 1.0),
+                filled=bool(bucket.filled),
             )
         )
     apply_baseline(tariff, tz, result)
     return result
-
-
-def _fill_outages(
-    conn: sqlite3.Connection, deltas: dict[str, list[tuple[int, int, float]]]
-) -> dict[tuple[int, int], list[Piece]]:
-    """The outages (intervals over ``GAP_SECONDS`` in all three meter series) that PG&E's hours can fill.
-
-    Both meters report at the same moments, so an outage is the same interval in every series.
-    """
-    solar, imported, exported = (
-        {(t0, t1): kwh for t0, t1, kwh in deltas[series] if t1 - t0 > GAP_SECONDS}
-        for series in ("solar", "imported", "exported")
-    )
-    filled = {}
-    for key, kwh in solar.items():
-        if key in imported and key in exported:
-            pieces = fill_outage(conn, key[0], key[1], kwh, imported=imported[key], exported=exported[key])
-            if pieces is not None:
-                filled[key] = pieces
-    return filled
 
 
 def baseline_periods(
@@ -592,8 +568,8 @@ def bucket_money(
 
     Each bucket gets ``BUCKET_DOLLAR_KEYS`` (energy only, before the baseline
     credit), ``money_estimated`` (some of its hours share out energy from a
-    logger outage evenly) and ``money_filled`` (the part of each of those dollars
-    that comes from hours filled with PG&E's hourly data, or None without one), or
+    logger outage evenly) and ``money_filled`` (the part of the charted
+    ``FILLED_MONEY_KEYS`` dollars from hours filled with PG&E's hourly data, or None), or
     None when it has no priced hours. Totals
     (``HISTORY_TOTAL_KEYS``, in that order) are those dollars summed over the
     unrounded hours, so they can differ by a few cents from the sum of the
@@ -641,11 +617,11 @@ def bucket_money(
 
 
 def _filled_money(items: list[Hour]) -> dict | None:
-    """The dollars (``BUCKET_DOLLAR_KEYS``) of the filled share of these hours, or None without one."""
-    filled = [h for h in items if h.filled > 0]
+    """The dollars (``FILLED_MONEY_KEYS``) of the filled hours among these, or None without one."""
+    filled = [h for h in items if h.filled]
     if not filled:
         return None
-    return {key: round(sum(getattr(h, key) * h.filled for h in filled), 2) for key in BUCKET_DOLLAR_KEYS}
+    return {key: round(sum(getattr(h, key) for h in filled), 2) for key in FILLED_MONEY_KEYS}
 
 
 def money_scale(per_bucket: list[dict | None]) -> dict | None:

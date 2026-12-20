@@ -15,8 +15,6 @@ const MONEY_TERMS = [
 const MONEY_ESTIMATE =
   "These are estimates from PG&E's time-of-day prices. Taxes and some small fees are left out, so your bill can differ by a few dollars. Solar charges and credits are settled once a year, at true-up.";
 const MONEY_COLUMNS = ["without_solar", "bought", "solar_credit", "net_cost", "savings"];
-/** History's money chart series; they also decide a table row's "from PG&E" words, as they decide the chart's PG&E colors. */
-export const MONEY_KEYS = ["without_solar", "net_cost"];
 
 const termsFor = (names) => MONEY_TERMS.filter(([term]) => names.includes(term));
 
@@ -82,7 +80,7 @@ export function renderMoneyTable(container, data, firstHeader) {
   const t = data.totals;
   const table = dataTable({
     head: [firstHeader, "Without solar", "Bought", "Solar credit", "Your cost", "Saved"],
-    rows: data.buckets.map((b) => [rowTitle(b, MONEY_KEYS), ...MONEY_COLUMNS.map((k) => fmtMoney(b[k]))]),
+    rows: data.buckets.map((b) => [rowTitle(b), ...MONEY_COLUMNS.map((k) => fmtMoney(b[k]))]),
     foot: ["Total", ...MONEY_COLUMNS.map((k) => fmtMoney(t[k]))],
   });
   const baseline = isNum(t.baseline_credit) ? ` and the baseline adjustment (${fmtMoney(-t.baseline_credit || 0)})` : "";

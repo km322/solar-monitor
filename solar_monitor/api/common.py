@@ -18,7 +18,7 @@ from ..energy import (
     midnight,
     split_by_source,
 )
-from ..outage_fill import Piece, add_pieces, edge_deltas, fill_outage
+from ..outage_fill import add_pieces, fill_outages
 from ..store import window_samples
 
 PRODUCING_KW = 0.05
@@ -105,7 +105,7 @@ def fill_site_buckets(conn: sqlite3.Connection, buckets: list[Bucket]) -> list[i
         production = counter_deltas([(t, values[0]) for t, values in run], True, SITE_MAX_KW)
         consumption = counter_deltas([(t, values[1]) for t, values in run], True, SITE_MAX_KW)
         net = _net_deltas(run, production, consumption)
-        filled = _fill_outages(conn, production, consumption)
+        filled = fill_outages(conn, production, consumption)
         if filled:
             production, consumption, net = (
                 [d for d in deltas if d[:2] not in filled] for deltas in (production, consumption, net)
@@ -114,36 +114,13 @@ def fill_site_buckets(conn: sqlite3.Connection, buckets: list[Bucket]) -> list[i
         distribute(consumption, buckets, "consumption")
         distribute(net, buckets, "net")
         _add_coverage(production, buckets, covered)
-        for pieces in filled.values():
-            add_pieces([p for p in pieces if p.whole], buckets, SITE_PIECE_VALUES, covered)
-            for series, name in SITE_PIECE_VALUES.items():
-                distribute(edge_deltas(pieces, name), buckets, series, gap_seconds=0)
+        add_pieces(filled, buckets, SITE_PIECE_VALUES, covered)
     for previous, run in itertools.pairwise(runs):
         lost_from, switch = previous[-1][0], run[0][0]
         for bucket in buckets:
             if bucket.start < switch and bucket.end > lost_from:
                 bucket.estimated = True
     return covered
-
-
-def _fill_outages(
-    conn: sqlite3.Connection,
-    production: list[tuple[int, int, float]],
-    consumption: list[tuple[int, int, float]],
-) -> dict[tuple[int, int], list[Piece]]:
-    """The outages (intervals over ``GAP_SECONDS`` in both counters) that PG&E's hours can fill, with pieces.
-
-    The grid side of an outage is consumption minus production, as ``_net_deltas`` takes it.
-    """
-    used = {(t0, t1): kwh for t0, t1, kwh in consumption if t1 - t0 > GAP_SECONDS}
-    filled = {}
-    for t0, t1, solar in production:
-        if (t0, t1) not in used:
-            continue
-        pieces = fill_outage(conn, t0, t1, solar, net=used[t0, t1] - solar)
-        if pieces is not None:
-            filled[t0, t1] = pieces
-    return filled
 
 
 def _net_deltas(

@@ -1,7 +1,7 @@
 /** Shared page widgets: chart tooltip, info popover, tiles, tables and the banner. */
 
 import { $, el, icon, setChildren } from "./dom.js";
-import { filledTag } from "./filled.js";
+import { isFilled } from "./filled.js";
 
 const tooltip = $("tooltip");
 const popover = $("popover");
@@ -201,14 +201,8 @@ export function costLines(lines) {
   );
 }
 
-/**
- * A table row's heading for a chart bucket, with what is estimated: "8 AM (from PG&E)" or "Friday, Dec 4
- * (estimated, partly from PG&E)". keys: the series the table shows, which decide "partly".
- */
-export function rowTitle(bucket, keys = []) {
-  const tags = [bucket.estimated ? "estimated" : null, filledTag(bucket, keys)].filter(Boolean);
-  return `${bucket.tooltipTitle || bucket.label}${tags.length ? ` (${tags.join(", ")})` : ""}`;
-}
+/** A table row's heading for a chart bucket, with "(estimated)" when it holds an estimate (from a logger gap or PG&E's hourly data). */
+export const rowTitle = (bucket) => `${bucket.tooltipTitle || bucket.label}${bucket.estimated || isFilled(bucket) ? " (estimated)" : ""}`;
 
 /**
  * A plain data table. head: column titles; rows and foot: [row title, ...cells].
