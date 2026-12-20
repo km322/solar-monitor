@@ -7,8 +7,11 @@ has published against the PVS's net grid energy for the same clock hour shows su
 fault within a day or two, which a monthly bill would hide for weeks.
 
 The PVS side comes from the consumption meter's gross import and export counters,
-built exactly like ``billing.hours`` (hours that share out energy from a logger outage
-are ``estimated`` and are counted, not compared). An hour is flagged when the two differ
+built like ``billing.hours`` but without its fill from PG&E's own hours (``outage_fill``):
+hours that share out energy from a logger outage stay ``estimated`` and are counted, not
+compared, so the check never compares PG&E with itself. ``_app_costs`` does use
+``billing.hours``, whose outage hours are filled, but only for compared hours, which
+never include an outage. An hour is flagged when the two differ
 by more than ``TOLERANCE_KWH`` or ``TOLERANCE_PCT`` percent of the larger one, whichever
 is more. Costs are shown for information only; nothing is flagged on cost.
 
@@ -49,7 +52,8 @@ def pvs_hours(conn: sqlite3.Connection, tz: ZoneInfo, first_day: date, last_day:
     """The PVS's grid energy per local clock hour between two local dates (inclusive).
 
     Hour start -> ``{"imported", "exported", "net", "estimated"}`` (kWh, net = import - export),
-    from the consumption meter's ``pos_kwh``/``neg_kwh`` counters as ``billing.hours`` builds them.
+    from the consumption meter's ``pos_kwh``/``neg_kwh`` counters as ``billing.hours`` builds them,
+    except that an outage is always spread evenly and ``estimated``, never filled from PG&E's hours.
     Hours with no data are absent.
     """
     buckets = span_buckets("day", first_day, last_day, tz)

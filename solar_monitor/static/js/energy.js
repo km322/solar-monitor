@@ -29,7 +29,7 @@ export function renderEnergyTable(container, data, firstHeader) {
       withSavings ? "Saved" : null,
     ],
     rows: data.buckets.map((b) => [
-      rowTitle(b),
+      rowTitle(b, keys),
       ...keys.map((k) => fmtKwh(b[k])),
       data.has_consumption ? (isNum(b.net) ? [fmtKwh(Math.abs(b.net)), netWord(b.net)].filter(Boolean).join(" ") : "--") : null,
       withSavings ? fmtMoney(b.savings) : null,
@@ -41,8 +41,10 @@ export function renderEnergyTable(container, data, firstHeader) {
 /**
  * The "Same scale" note for one energy chart: what the fixed axis means and only the marks that chart can show.
  * openHistory: the Home chart has no arrows, so it links to History (and calls this) instead.
+ * filled: the chart can show parts estimated from PG&E's hourly data. PG&E's data comes a day or two late,
+ * so only History's charts can (and only with a consumption meter, which the estimate needs).
  */
-export function scaleInfo(kind, { openHistory = null, hasConsumption = true } = {}) {
+export function scaleInfo(kind, { openHistory = null, hasConsumption = true, filled = false } = {}) {
   const { piece, period } = RANGE_WORDS[kind];
   return () => {
     const marks = [["Solar Production", "Energy your panels made."]];
@@ -50,6 +52,9 @@ export function scaleInfo(kind, { openHistory = null, hasConsumption = true } = 
     marks.push(["Outlined light bar", `So far. This ${piece} is not over yet, or the connection was lost.`]);
     if (kind === "year" || kind === "lifetime") marks.push(["Striped top", "Some days in it were estimated because the logger lost contact. The total is still right."]);
     else marks.push(["Striped bar", "Estimated. The logger lost contact, so energy from the gap shows up when it came back. The total is still right."]);
+    if (filled && hasConsumption) {
+      marks.push(["Gold or blue stripes", "Estimated from PG&E's hourly meter data, for hours the logger missed completely. Gold is solar, blue is home use. The total is still right."]);
+    }
     if (kind === "week" || kind === "month") marks.push(["Yellow triangle", "Less than half the usual solar for this period. A cloudy day, or a problem."]);
     return [
       el("p", { text: `The bars use the same scale every ${period}, so a weak ${period} looks small next to a strong one.` }),

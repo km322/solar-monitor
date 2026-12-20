@@ -230,14 +230,14 @@ function drawToday() {
   const keys = energySeries(day);
   const nowTs = serverNow();
   const cutoff = offlineCutoffTs();
-  legend($("today-legend"), chartLegend(day, keys, { nowTs, cutoffTs: cutoff, narrow: $("today-chart").clientWidth < NARROW_CHART_PX }));
-  columnChart($("today-chart"), day.buckets, keys, {
+  const filled = columnChart($("today-chart"), day.buckets, keys, {
     fixedMax: day.scale && day.scale.max_kwh,
     nowTs,
     cutoffTs: cutoff,
     tooltipExtra: energyTooltipRows,
     label: "Energy by hour today",
   });
+  legend($("today-legend"), chartLegend(day, keys, { nowTs, cutoffTs: cutoff, narrow: $("today-chart").clientWidth < NARROW_CHART_PX, filled }));
 }
 
 /** Re-fit the scene and today's chart to a new window size. */

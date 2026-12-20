@@ -20,7 +20,9 @@ Implements the bundled NEM2 rules researched in docs/pge-billing-spec.md (sectio
 
 Energy comes from the meters' cumulative counters (gross import/export from the
 consumption meter, production from the production meter), so every figure is an
-estimate that PG&E's own meter and bill override.
+estimate that PG&E's own meter and bill override. A logger outage is shared over its
+hours by PG&E's hourly data once PG&E has published them (``outage_fill``), and evenly
+by time until then.
 """
 
 from __future__ import annotations
@@ -35,6 +37,7 @@ from zoneinfo import ZoneInfo
 
 from .config import match_plan, provider_name
 from .energy import (
+    GAP_SECONDS,
     SITE_MAX_KW,
     Bucket,
     add_months,
@@ -44,6 +47,7 @@ from .energy import (
     midnight,
     span_buckets,
 )
+from .outage_fill import Piece, add_pieces, edge_deltas, fill_outage
 from .store import window_samples
 
 log = logging.getLogger("solar_monitor.billing")
@@ -53,13 +57,14 @@ STANDARD_INCOME_TIER = 3
 MONEY_HEADROOM = 1.1
 PERIOD_LABELS = {"peak": "Peak", "off_peak": "Off-peak"}
 BUCKET_DOLLAR_KEYS = ("savings", "net_cost", "without_solar", "bought", "solar_credit")
-BUCKET_MONEY_KEYS = (*BUCKET_DOLLAR_KEYS, "money_estimated")
+BUCKET_MONEY_KEYS = (*BUCKET_DOLLAR_KEYS, "money_estimated", "money_filled")
 HISTORY_TOTAL_KEYS = (*BUCKET_DOLLAR_KEYS, "baseline_credit", "fixed", "total_cost")
 METER_SERIES = (
     ("solar", "production", "net_kwh"),
     ("imported", "consumption", "pos_kwh"),
     ("exported", "consumption", "neg_kwh"),
 )
+METER_PIECE_VALUES = {"solar": "solar", "imported": "imported", "exported": "exported"}
 
 
 def _load(path: Path) -> dict:
@@ -264,7 +269,9 @@ class Hour:
 
     ``baseline`` is this hour's share of its month's baseline credit ($, positive =
     credit; see ``apply_baseline``). It is kept apart from the hour's money and
-    counts only in whole-month totals and the true-up.
+    counts only in whole-month totals and the true-up. ``filled`` is the share of the
+    hour (0 to 1, by time) whose energy came from filling a logger outage with PG&E's
+    hourly data (``outage_fill``).
     """
 
     start: int
@@ -276,6 +283,7 @@ class Hour:
     exported: float
     estimated: bool
     baseline: float = 0.0
+    filled: float = 0.0
 
     @property
     def net(self) -> float:
@@ -327,16 +335,30 @@ def has_grid_meter(conn: sqlite3.Connection) -> bool:
 def hours(
     conn: sqlite3.Connection, tariff: Tariff, tz: ZoneInfo, first_day: date, last_day: date
 ) -> list[Hour]:
-    """Priced local clock hours with data between two local dates (inclusive)."""
+    """Priced local clock hours with data between two local dates (inclusive).
+
+    A logger outage that PG&E's hourly data covers is shared over its whole clock hours by that
+    data (``_fill_outages``); the hours it covers only partly, and any other outage, are spread
+    evenly by time and estimated.
+    """
     buckets = span_buckets("day", first_day, last_day, tz)
     if not buckets:
         return []
     start, end = buckets[0].start, buckets[-1].end
+    deltas = {}
     for series, role, column in METER_SERIES:
         samples = window_samples(conn, "meter_readings", "msmt", (column,), start, end, "role = ?", (role,))
-        distribute(counter_deltas(samples, True, SITE_MAX_KW), buckets, series, spread_gaps=True)
+        deltas[series] = counter_deltas(samples, True, SITE_MAX_KW)
+    filled = _fill_outages(conn, deltas)
+    for series, _, _ in METER_SERIES:
+        distribute([d for d in deltas[series] if d[:2] not in filled], buckets, series, spread_gaps=True)
+    filled_seconds = [0] * len(buckets)
+    for pieces in filled.values():
+        add_pieces([p for p in pieces if p.whole], buckets, METER_PIECE_VALUES, filled_seconds)
+        for series, name in METER_PIECE_VALUES.items():
+            distribute(edge_deltas(pieces, name), buckets, series, gap_seconds=0, spread_gaps=True)
     result: list[Hour] = []
-    for bucket in buckets:
+    for bucket, seconds in zip(buckets, filled_seconds, strict=True):
         if "imported" not in bucket.values and "exported" not in bucket.values:
             continue
         moment = datetime.fromtimestamp(bucket.start, tz)
@@ -353,10 +375,31 @@ def hours(
                 imported=bucket.values.get("imported", 0.0),
                 exported=bucket.values.get("exported", 0.0),
                 estimated=bucket.estimated,
+                filled=min(seconds / (bucket.end - bucket.start), 1.0),
             )
         )
     apply_baseline(tariff, tz, result)
     return result
+
+
+def _fill_outages(
+    conn: sqlite3.Connection, deltas: dict[str, list[tuple[int, int, float]]]
+) -> dict[tuple[int, int], list[Piece]]:
+    """The outages (intervals over ``GAP_SECONDS`` in all three meter series) that PG&E's hours can fill.
+
+    Both meters report at the same moments, so an outage is the same interval in every series.
+    """
+    solar, imported, exported = (
+        {(t0, t1): kwh for t0, t1, kwh in deltas[series] if t1 - t0 > GAP_SECONDS}
+        for series in ("solar", "imported", "exported")
+    )
+    filled = {}
+    for key, kwh in solar.items():
+        if key in imported and key in exported:
+            pieces = fill_outage(conn, key[0], key[1], kwh, imported=imported[key], exported=exported[key])
+            if pieces is not None:
+                filled[key] = pieces
+    return filled
 
 
 def baseline_periods(
@@ -548,8 +591,10 @@ def bucket_money(
     """Dollars for each history bucket plus totals, or None without a grid meter.
 
     Each bucket gets ``BUCKET_DOLLAR_KEYS`` (energy only, before the baseline
-    credit) and ``money_estimated`` (some of its hours share out energy from a
-    logger outage), or None when it has no priced hours. Totals
+    credit), ``money_estimated`` (some of its hours share out energy from a
+    logger outage evenly) and ``money_filled`` (the part of each of those dollars
+    that comes from hours filled with PG&E's hourly data, or None without one), or
+    None when it has no priced hours. Totals
     (``HISTORY_TOTAL_KEYS``, in that order) are those dollars summed over the
     unrounded hours, so they can differ by a few cents from the sum of the
     rounded buckets. When the buckets cover whole calendar months, spec 2.7's
@@ -577,6 +622,7 @@ def bucket_money(
             {
                 **{key: totals[key] for key in BUCKET_DOLLAR_KEYS},
                 "money_estimated": any(h.estimated for h in inside),
+                "money_filled": _filled_money(inside),
             }
         )
     if not priced:
@@ -592,6 +638,14 @@ def bucket_money(
     totals["fixed"] = fixed_charge(tariff, tz, priced)
     totals["total_cost"] = round(totals["net_cost"] - (totals["baseline_credit"] or 0.0) + totals["fixed"], 2)
     return per_bucket, {key: totals[key] for key in HISTORY_TOTAL_KEYS}
+
+
+def _filled_money(items: list[Hour]) -> dict | None:
+    """The dollars (``BUCKET_DOLLAR_KEYS``) of the filled share of these hours, or None without one."""
+    filled = [h for h in items if h.filled > 0]
+    if not filled:
+        return None
+    return {key: round(sum(getattr(h, key) * h.filled for h in filled), 2) for key in BUCKET_DOLLAR_KEYS}
 
 
 def money_scale(per_bucket: list[dict | None]) -> dict | None:

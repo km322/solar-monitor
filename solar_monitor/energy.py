@@ -43,7 +43,11 @@ RANGES = ("day", "week", "month", "year", "lifetime")
 
 @dataclass
 class Bucket:
-    """One time slot of a chart, with energy totals per series (kWh)."""
+    """One time slot of a chart, with energy totals per series (kWh).
+
+    ``filled`` holds the part of each series' value that came from filling a logger outage
+    with PG&E's hourly data (``outage_fill``): an estimate, already counted in ``values``.
+    """
 
     start: int
     end: int
@@ -51,6 +55,7 @@ class Bucket:
     values: dict[str, float] = field(default_factory=dict)
     estimated: bool = False
     has_data: bool = False
+    filled: dict[str, float] = field(default_factory=dict)
 
 
 def clean_samples(samples: list[tuple[int, float | None]], monotonic: bool) -> list[tuple[int, float]]:

@@ -4,13 +4,13 @@ import { chartLegend, columnChart, energySeries, legend, NARROW_CHART_PX, partia
 import { $, setPressed } from "./dom.js";
 import { fmtKwh, fmtLongDay, fmtMoney, fmtWhen, isNum, isoDate, LOCALE, median, midDate, parseLocalDate, RANGE_WORDS } from "./format.js";
 import { energyTooltipRows, renderEnergyTable, renderTotals, scaleInfo } from "./energy.js";
-import { hasMoney, moneyInfo, moneyTooltipRows, renderMoneyTable, renderMoneyTotals } from "./money.js";
+import { hasFilled } from "./filled.js";
+import { hasMoney, MONEY_KEYS, moneyInfo, moneyTooltipRows, renderMoneyTable, renderMoneyTotals } from "./money.js";
 import { fetchWithNow, getJSON, loadHistMode, offlineCutoffTs, saveHistMode, serverNow, state } from "./state.js";
 import { closePopover, infoButton, reportLoadError, scalePill, setBanner, setSiteName } from "./ui.js";
 
 const capitalize = (word) => word[0].toUpperCase() + word.slice(1);
 const chartTitle = (range, mode) => `${mode === "money" ? "Cost" : "Energy"} by ${RANGE_WORDS[range].piece}`;
-const MONEY_KEYS = ["without_solar", "net_cost"];
 /** A day whose solar is below this share of the period's normal is "low". */
 const LOW_DAY_SHARE = 0.5;
 /** Low days are only marked when at least this many complete days set the normal. */
@@ -91,10 +91,12 @@ function bucketTitle(range, bucket) {
 /**
  * The history data with a full tooltip title on every bucket ("Friday, Nov 20"). Money spreads a
  * logger outage over the hours it covers, so in money mode a bucket with dollars has data, and it
- * is estimated when those dollars include outage energy (money_estimated).
+ * is estimated when those dollars include outage energy (money_estimated). Its filled part is then
+ * the dollars of the hours estimated from PG&E's hourly data (money_filled), in place of the kWh.
  */
 function labeledHistory(raw, mode) {
-  const money = (b) => (mode === "money" ? { estimated: Boolean(b.money_estimated), has_data: b.has_data !== false || isNum(b.net_cost) } : {});
+  const money = (b) =>
+    mode === "money" ? { estimated: Boolean(b.money_estimated), has_data: b.has_data !== false || isNum(b.net_cost), filled: b.money_filled || null } : {};
   return { ...raw, buckets: raw.buckets.map((b) => ({ ...b, tooltipTitle: bucketTitle(raw.range, b), ...money(b) })) };
 }
 
@@ -123,7 +125,9 @@ function render() {
   const title = chartTitle(raw.range, mode);
   $("hist-chart-title").textContent = title;
   $("hist-scale").replaceChildren(
-    mode === "money" ? infoButton(title, moneyInfo(raw.range)) : scalePill(title, scaleInfo(raw.range, { hasConsumption: raw.has_consumption }))
+    mode === "money"
+      ? infoButton(title, moneyInfo(raw.range, { filled: hasFilled(raw.buckets, "money_filled") }))
+      : scalePill(title, scaleInfo(raw.range, { hasConsumption: raw.has_consumption, filled: hasFilled(raw.buckets) }))
   );
   $("hist-card").hidden = !raw.buckets.length;
   const data = labeledHistory(raw, mode);
@@ -156,8 +160,7 @@ const isTight = (chartW, count) => (chartW - Y_AXIS_PX) / count < MIN_PAIR_PX;
 function drawMoneyHistory(data) {
   const opts = historyChartOptions(data);
   const chartW = $("hist-chart").clientWidth;
-  legend($("hist-legend"), chartLegend(data, MONEY_KEYS, { nowTs: opts.nowTs, cutoffTs: opts.cutoffTs, narrow: chartW < NARROW_CHART_PX }));
-  columnChart($("hist-chart"), data.buckets, MONEY_KEYS, {
+  const filled = columnChart($("hist-chart"), data.buckets, MONEY_KEYS, {
     ...opts,
     overlap: isTight(chartW, data.buckets.length),
     fixedMax: data.scale && data.scale.max_usd,
@@ -169,6 +172,7 @@ function drawMoneyHistory(data) {
     emptyText: "No cost data for this period yet.",
     label: `${chartTitle(data.range, "money")}, ${historyTitle(data)}`,
   });
+  legend($("hist-legend"), chartLegend(data, MONEY_KEYS, { nowTs: opts.nowTs, cutoffTs: opts.cutoffTs, narrow: chartW < NARROW_CHART_PX, filled }));
 }
 
 /**
@@ -183,14 +187,14 @@ function drawEnergyHistory(data) {
   const keys = tight ? ["production"] : all;
   const homeRow = (b) => ({ label: SERIES.consumption.label, value: isNum(b.consumption) ? `${fmtKwh(b.consumption)} kWh` : "--", color: SERIES.consumption.color });
   const low = lowBuckets(data, opts.nowTs, opts.cutoffTs);
-  legend($("hist-legend"), chartLegend(data, keys, { low, nowTs: opts.nowTs, cutoffTs: opts.cutoffTs, narrow: chartW < NARROW_CHART_PX, showSeries: tight }));
-  columnChart($("hist-chart"), data.buckets, keys, {
+  const filled = columnChart($("hist-chart"), data.buckets, keys, {
     ...opts,
     fixedMax: data.scale && data.scale.max_kwh,
     low,
     tooltipExtra: tight ? (b) => [homeRow(b), ...energyTooltipRows(b)] : energyTooltipRows,
     label: `${chartTitle(data.range, "energy")}, ${historyTitle(data)}`,
   });
+  legend($("hist-legend"), chartLegend(data, keys, { low, nowTs: opts.nowTs, cutoffTs: opts.cutoffTs, narrow: chartW < NARROW_CHART_PX, showSeries: tight, filled }));
 }
 
 export const redraw = render;

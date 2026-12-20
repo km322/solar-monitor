@@ -24,8 +24,10 @@ def history(
 
     With a ``household`` (PG&E plan details), buckets and totals also carry
     estimated savings in dollars. A bucket is ``complete`` when readings cover all
-    of it: not before or during the first reading, an outage or a data source
-    switch, and not still in progress.
+    of it: not before or during the first reading, an outage that PG&E's data has
+    not filled, or a data source switch, and not still in progress. ``filled`` holds
+    the kWh of each series that came from filling an outage with PG&E's hourly data
+    (``outage_fill``), already counted in the bucket's values, or None without any.
     """
     if range_kind not in RANGES:
         raise ValueError(f"unknown range {range_kind!r}")
@@ -61,6 +63,7 @@ def _bucket_json(bucket: Bucket, covered_seconds: int) -> dict:
         "estimated": bucket.estimated,
         "has_data": bucket.has_data,
         "complete": covered_seconds >= bucket.end - bucket.start,
+        "filled": {series: precise(kwh) for series, kwh in bucket.filled.items()} or None,
     }
 
 

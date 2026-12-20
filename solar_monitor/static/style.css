@@ -30,6 +30,8 @@
   --offpeak: #dcdad3;
   --peak: #6b6964;
   --nosolar: #908e86;
+  --filled-1: #f9c440;
+  --filled-2: #003a70;
   --warning: #fab219;
   --warning-wash: rgba(250, 178, 25, 0.16);
   --warning-edge: #8a5a00;
@@ -81,6 +83,8 @@
     --offpeak: #686761;
     --peak: #b4b2a9;
     --nosolar: #73726b;
+    --filled-1: #f9c440;
+    --filled-2: #8fb4e8;
     --warning-wash: rgba(250, 178, 25, 0.14);
     --warning-edge: #fab219;
     --focus: #8cb8ff;
@@ -384,6 +388,9 @@ main { max-width: var(--page-width); margin: 0 auto; padding: 22px max(24px, env
 .sw-home { background: var(--home); }
 .sw-nosolar { background: var(--nosolar); }
 .sw-cost { background: var(--grid); }
+.sw-filled-1 { background: repeating-linear-gradient(135deg, var(--filled-1) 0 3px, var(--card) 3px 5px); }
+.sw-filled-2 { background: repeating-linear-gradient(135deg, var(--filled-2) 0 3px, var(--card) 3px 5px); }
+.sw-filled-both { background: repeating-linear-gradient(135deg, transparent 0 3px, var(--card) 3px 5px), linear-gradient(90deg, var(--filled-1) 50%, var(--filled-2) 50%); }
 .sw-glyph { width: 20px; height: 16px; flex: none; overflow: visible; }
 .sw-est { background: repeating-linear-gradient(135deg, var(--ink-2) 0 3px, var(--card) 3px 5px); }
 .sw-low { width: 16px; }
@@ -404,13 +411,16 @@ main { max-width: var(--page-width); margin: 0 auto; padding: 22px max(24px, env
 .chart-svg .bar-home { fill: var(--home); }
 .chart-svg .bar-nosolar { fill: var(--nosolar); }
 .chart-svg .bar-cost { fill: var(--grid); }
-.bar-partial { fill-opacity: 0.32; stroke-width: 2; stroke-linejoin: round; }
+.chart-svg .bar-filled-1 { fill: var(--filled-1); }
+.chart-svg .bar-filled-2 { fill: var(--filled-2); }
+.bar-partial { fill-opacity: 0.32; stroke-width: 2; stroke-linejoin: miter; }
 .bar-partial.bar-solar { fill: var(--solar); stroke: var(--solar); }
 .bar-partial.bar-home { fill: var(--home); stroke: var(--home); }
 .bar-partial.bar-nosolar { fill: var(--nosolar); stroke: var(--neutral); }
 .bar-partial.bar-cost { fill: var(--grid); stroke: var(--grid); }
-.chart-svg .bar-front { stroke-width: 2; paint-order: stroke; }
-.chart-svg .bar-front:not(.bar-partial.bar-nosolar, .bar-partial.bar-cost) { stroke: var(--card); }
+.bar-partial.bar-filled-1 { fill: var(--filled-1); stroke: var(--filled-1); }
+.bar-partial.bar-filled-2 { fill: var(--filled-2); stroke: var(--filled-2); }
+.chart-svg .bar-halo { fill: var(--card); }
 .chart-svg .est-line { stroke: var(--card); }
 .chart-svg .band { fill: transparent; cursor: default; }
 .chart-svg .band.active { fill: var(--wash); }

@@ -15,15 +15,19 @@ const MONEY_TERMS = [
 const MONEY_ESTIMATE =
   "These are estimates from PG&E's time-of-day prices. Taxes and some small fees are left out, so your bill can differ by a few dollars. Solar charges and credits are settled once a year, at true-up.";
 const MONEY_COLUMNS = ["without_solar", "bought", "solar_credit", "net_cost", "savings"];
+/** History's money chart series; they also decide a table row's "from PG&E" words, as they decide the chart's PG&E colors. */
+export const MONEY_KEYS = ["without_solar", "net_cost"];
 
 const termsFor = (names) => MONEY_TERMS.filter(([term]) => names.includes(term));
 
-export function moneyInfo(kind) {
+/** History's money info. filled: the period has dollars estimated from PG&E's hourly data, so its colors are explained. */
+export function moneyInfo(kind, { filled = false } = {}) {
   const { piece } = RANGE_WORDS[kind];
+  const pge = ["Gold or blue stripes", "Estimated from PG&E's hourly meter data, for hours the logger missed completely. Gold is without solar, blue is your cost."];
   return () => [
     el("p", { text: `Gray bars show what each ${piece} would have cost without solar, green bars what it cost you. The gap is what solar saved. Below zero means a credit.` }),
     el("p", { text: "The scale fits the amounts shown, so check the dollar labels when comparing periods." }),
-    defList(MONEY_TERMS),
+    defList(filled ? [...MONEY_TERMS, pge] : MONEY_TERMS),
     el("p", { className: "muted", text: MONEY_ESTIMATE }),
   ];
 }
@@ -78,7 +82,7 @@ export function renderMoneyTable(container, data, firstHeader) {
   const t = data.totals;
   const table = dataTable({
     head: [firstHeader, "Without solar", "Bought", "Solar credit", "Your cost", "Saved"],
-    rows: data.buckets.map((b) => [rowTitle(b), ...MONEY_COLUMNS.map((k) => fmtMoney(b[k]))]),
+    rows: data.buckets.map((b) => [rowTitle(b, MONEY_KEYS), ...MONEY_COLUMNS.map((k) => fmtMoney(b[k]))]),
     foot: ["Total", ...MONEY_COLUMNS.map((k) => fmtMoney(t[k]))],
   });
   const baseline = isNum(t.baseline_credit) ? ` and the baseline adjustment (${fmtMoney(-t.baseline_credit || 0)})` : "";

@@ -18,12 +18,14 @@ from ..energy import (
     midnight,
     split_by_source,
 )
+from ..outage_fill import Piece, add_pieces, edge_deltas, fill_outage
 from ..store import window_samples
 
 PRODUCING_KW = 0.05
 STALE_SITE_SECONDS = 20 * 60
 PANEL_REPLACED_SILENT_SECONDS = 24 * 3600
 SITE_SERIES = ("production", "consumption", "net")
+SITE_PIECE_VALUES = {"production": "solar", "consumption": "home", "net": "net"}
 log = logging.getLogger("solar_monitor.api")
 
 
@@ -83,9 +85,14 @@ def fill_site_buckets(conn: sqlite3.Connection, buckets: list[Bucket]) -> list[i
     wherever both counters are valid (the PVS defines it that way), so a reset or
     bad read of the net counter never becomes a fake import or export.
 
+    A logger outage that PG&E's hourly data covers is shared over its hours instead
+    (``outage_fill``): the whole clock hours it covers are not estimated, their share is in
+    ``Bucket.filled``, and their seconds count as covered; the hours it covers only partly get
+    their share as before, estimated. Totals are the same either way.
+
     Returns, per bucket, the seconds covered by regular production readings (no
-    outage gap, switch or rejected reading), so callers can tell a whole bucket
-    from a partly logged one.
+    outage gap, switch or rejected reading) or by a filled outage, so callers can
+    tell a whole bucket from a partly logged one.
     """
     covered = [0] * len(buckets)
     if not buckets:
@@ -97,16 +104,46 @@ def fill_site_buckets(conn: sqlite3.Connection, buckets: list[Bucket]) -> list[i
     for run in runs:
         production = counter_deltas([(t, values[0]) for t, values in run], True, SITE_MAX_KW)
         consumption = counter_deltas([(t, values[1]) for t, values in run], True, SITE_MAX_KW)
+        net = _net_deltas(run, production, consumption)
+        filled = _fill_outages(conn, production, consumption)
+        if filled:
+            production, consumption, net = (
+                [d for d in deltas if d[:2] not in filled] for deltas in (production, consumption, net)
+            )
         distribute(production, buckets, "production")
         distribute(consumption, buckets, "consumption")
-        distribute(_net_deltas(run, production, consumption), buckets, "net")
+        distribute(net, buckets, "net")
         _add_coverage(production, buckets, covered)
+        for pieces in filled.values():
+            add_pieces([p for p in pieces if p.whole], buckets, SITE_PIECE_VALUES, covered)
+            for series, name in SITE_PIECE_VALUES.items():
+                distribute(edge_deltas(pieces, name), buckets, series, gap_seconds=0)
     for previous, run in itertools.pairwise(runs):
         lost_from, switch = previous[-1][0], run[0][0]
         for bucket in buckets:
             if bucket.start < switch and bucket.end > lost_from:
                 bucket.estimated = True
     return covered
+
+
+def _fill_outages(
+    conn: sqlite3.Connection,
+    production: list[tuple[int, int, float]],
+    consumption: list[tuple[int, int, float]],
+) -> dict[tuple[int, int], list[Piece]]:
+    """The outages (intervals over ``GAP_SECONDS`` in both counters) that PG&E's hours can fill, with pieces.
+
+    The grid side of an outage is consumption minus production, as ``_net_deltas`` takes it.
+    """
+    used = {(t0, t1): kwh for t0, t1, kwh in consumption if t1 - t0 > GAP_SECONDS}
+    filled = {}
+    for t0, t1, solar in production:
+        if (t0, t1) not in used:
+            continue
+        pieces = fill_outage(conn, t0, t1, solar, net=used[t0, t1] - solar)
+        if pieces is not None:
+            filled[t0, t1] = pieces
+    return filled
 
 
 def _net_deltas(
