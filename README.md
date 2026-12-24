@@ -199,8 +199,8 @@ The app never changes anything on the solar equipment. This is enforced in code 
 | Situation | What happens |
 |---|---|
 | Wi-Fi or internet outage | The panels keep producing. The logger retries after 1, 2 and then 5 minutes. When the connection returns, the energy produced during the gap is recovered from the lifetime counters and shown as **estimated**. With the check against PG&E on, the gap's hours are filled in from PG&E's hourly data 1-2 days later and drawn striped in PG&E's gold and blue ([Filling in outages](#filling-in-outages-from-pges-data)). After a day without a connection, Home suggests switching the PVS's breaker off and on. |
-| The PVS gets a new address | After 30 minutes without contact, the logger looks for a PVS with your serial and switches to it: first at the new address of its MAC address (if `PVS_MAC` is set), then by scanning the network. A DHCP reservation in the router avoids this entirely. |
-| The PVS's nightly reboot (around 07:00 UTC) | Treated as a short, expected outage. The logger doesn't rescan the network during that window, and gaps up to 25 minutes are not marked estimated. |
+| The PVS gets a new address | After 3 minutes without contact, the logger looks for a PVS with your serial and switches to it: first at the new address of its MAC address (if `PVS_MAC` is set), then by scanning the network. A DHCP reservation in the router avoids this entirely. |
+| The PVS's nightly reboot (around 07:00 UTC) | Treated as a short, expected outage. Gaps up to 25 minutes are not marked estimated. |
 | A login expires (about every 5 minutes) | The logger logs in again automatically. |
 | A microinverter is replaced | The new one takes over the old panel's number once the old one has been silent for a day. |
 | A SunStrong firmware update | The logger records the change in its event log. Raw responses are kept for 30 days, so the data can be re-processed if field meanings change. |

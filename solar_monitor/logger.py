@@ -6,9 +6,9 @@ Behavior (see docs/research-brief.md section 5):
   meters refresh on 5-minute boundaries.
 * Before sending the password to an address, the PVS's no-login identity must
   report the configured serial.
-* On failure it retries after 1, 2, then 5 minutes. After 30 minutes of failures
-  outside the PVS's nightly reboot window it looks for the PVS again, in case
-  its address changed: first at any address the ARP cache lists for
+* On failure it retries after 1, 2, then 5 minutes. After 3 minutes of failures
+  it looks for the PVS again, in case its address changed (it often does in the
+  PVS's nightly reboot): first at any address the ARP cache lists for
   ``PVS_MAC``, then by scanning the network. Either way the device must report
   the configured serial before it is used.
 * Events are recorded for troubleshooting: the start of a run of failed polls
@@ -25,7 +25,6 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable
-from datetime import UTC, datetime
 from pathlib import Path
 
 from . import discover, store
@@ -48,9 +47,8 @@ log = logging.getLogger("solar_monitor.logger")
 
 POLL_OFFSET_SECONDS = 45
 RETRY_DELAYS = (60, 120, 300)
-REDISCOVER_AFTER_SECONDS = 30 * 60
-REDISCOVER_EVERY_SECONDS = 30 * 60
-REBOOT_WINDOW_UTC = ((6, 45), (7, 30))
+REDISCOVER_AFTER_SECONDS = 3 * 60
+REDISCOVER_EVERY_SECONDS = 3 * 60
 MIN_POLL_GAP_SECONDS = 60
 PRUNE_EVERY_SECONDS = 86400
 
@@ -59,14 +57,6 @@ def next_poll_time(now: float, interval: int) -> float:
     """Next aligned poll time strictly after ``now``."""
     base = now - POLL_OFFSET_SECONDS
     return (int(base // interval) + 1) * interval + POLL_OFFSET_SECONDS
-
-
-def in_reboot_window(ts: float) -> bool:
-    """True during the PVS's scheduled nightly reboot (about 07:00 UTC, 8-10 min)."""
-    moment = datetime.fromtimestamp(ts, UTC)
-    minutes = moment.hour * 60 + moment.minute
-    (h0, m0), (h1, m1) = REBOOT_WINDOW_UTC
-    return h0 * 60 + m0 <= minutes <= h1 * 60 + m1
 
 
 def _failure_kind(exc: Exception) -> str:
@@ -243,17 +233,17 @@ class Logger:
         self._maybe_rediscover(ts, exc)
 
     def _maybe_rediscover(self, ts: int, exc: Exception) -> None:
-        """Look for the PVS if it may have moved: another device answers, or 30 minutes of silence.
+        """Look for the PVS if it may have moved: another device answers, or 3 minutes of silence.
 
         Login failures never trigger a search (the address is right), and searches are
-        rate-limited and skipped during the nightly reboot window.
+        rate-limited.
         """
         if isinstance(exc, PVSAuthError) or not self.host or not self._may_rediscover(ts):
             return
         if isinstance(exc, PVSIdentityError):
             self._rediscover(ts, reason="another device is at the PVS address")
-        elif ts - self.failing_since >= REDISCOVER_AFTER_SECONDS and not in_reboot_window(ts):
-            self._rediscover(ts, reason="PVS unreachable for 30 minutes")
+        elif ts - self.failing_since >= REDISCOVER_AFTER_SECONDS:
+            self._rediscover(ts, reason="PVS unreachable for 3 minutes")
 
     def _rediscover(self, ts: int, reason: str) -> None:
         """Look for the PVS: at the address its MAC (``PVS_MAC``) now has, else by scanning."""

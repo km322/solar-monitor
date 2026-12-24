@@ -15,7 +15,7 @@ from solar_monitor import discover, store
 from solar_monitor.config import Settings
 from solar_monitor.dev.mockpvs import MockPVS, MockPVSState
 from solar_monitor.energy import Bucket, distribute
-from solar_monitor.logger import Logger, in_reboot_window, next_poll_time
+from solar_monitor.logger import Logger, next_poll_time
 from tests.helpers import Clock, closed_port, readings
 
 NOON_UTC = int(datetime(2026, 6, 10, 19, 0, tzinfo=UTC).timestamp())
@@ -91,10 +91,6 @@ class SchedulingTests(unittest.TestCase):
                 deltas = [(t0, t1, (t1 - t0) / 3600) for t0, t1 in zip(polled, polled[1:], strict=False)]
                 distribute(deltas, hours, "e")
                 self.assertFalse(any(bucket.estimated for bucket in hours))
-
-    def test_reboot_window(self):
-        self.assertTrue(in_reboot_window(datetime(2026, 6, 10, 7, 5, tzinfo=UTC).timestamp()))
-        self.assertFalse(in_reboot_window(datetime(2026, 6, 10, 8, 0, tzinfo=UTC).timestamp()))
 
 
 class LoggerTests(unittest.TestCase):
@@ -274,26 +270,17 @@ class LoggerTests(unittest.TestCase):
         self.assertEqual(self.rows("SELECT DISTINCT msmt FROM panel_readings"), [(NOON_UTC - 5 * 3600,)])
         self.assertEqual(self.rows("SELECT COUNT(*) FROM meter_readings")[0][0], 4)
 
-    def test_rediscovers_new_address_after_30_minutes(self):
+    def test_rediscovers_new_address_after_3_minutes(self):
         logger = self.make_logger(host="127.0.0.1:1")
         logger.poll_once()
         self.found = [(self.mock.address, {}, True)]
-        self.clock.now += 31 * 60
+        self.clock.now += 3 * 60
         logger.poll_once()
         self.assertEqual(logger.host, self.mock.address)
         self.clock.now += 300
         self.assertTrue(logger.poll_once())
         self.assertIn("address_changed", self.events())
         self.assertEqual(self.rows("SELECT value FROM meta WHERE key='host'"), [(self.mock.address,)])
-
-    def test_no_rediscovery_during_nightly_reboot_window(self):
-        self.clock.now = int(datetime(2026, 6, 10, 6, 40, tzinfo=UTC).timestamp())
-        logger = self.make_logger(host="127.0.0.1:1")
-        logger.poll_once()
-        self.found = [(self.mock.address, {}, True)]
-        self.clock.now += 31 * 60
-        logger.poll_once()
-        self.assertEqual(logger.host, "127.0.0.1:1")
 
     def test_mac_address_finds_moved_pvs_without_a_scan(self):
         logger = self.make_logger(host="127.0.0.1:1", mac="00-00-5E-00-53-01")
@@ -463,18 +450,18 @@ class LoggerTests(unittest.TestCase):
         self.assertFalse(logger.poll_once())
         self.assertEqual(self.mock.state.login_attempts, attempts)
 
-    def test_rediscovery_waits_30_minutes_and_is_rate_limited(self):
+    def test_rediscovery_waits_3_minutes_and_is_rate_limited(self):
         calls = []
         logger = self.make_logger(host="127.0.0.1:1")
         logger.find_pvs = lambda serial: calls.append(self.clock.now) or []
         logger.poll_once()
-        self.clock.now += 29 * 60
-        logger.poll_once()
-        self.assertEqual(calls, [])
         self.clock.now += 2 * 60
         logger.poll_once()
+        self.assertEqual(calls, [])
+        self.clock.now += 60
+        logger.poll_once()
         self.assertEqual(len(calls), 1)
-        self.clock.now += 10 * 60
+        self.clock.now += 2 * 60
         logger.poll_once()
         self.assertEqual(len(calls), 1)
 
@@ -494,7 +481,7 @@ class LoggerTests(unittest.TestCase):
             find_pvs=lambda s: calls.append(s) or [],
         )
         self.loggers.append(logger)
-        for step in (0, 60, 120):
+        for step in (0, 60, 60):
             self.clock.now += step
             logger.poll_once()
         self.assertEqual(len(calls), 1)

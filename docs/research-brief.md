@@ -17,7 +17,7 @@ This brief is research plus the original design. Where the two differ, the code 
 - **GET only, over HTTPS.** Every request passes `check_allowed_request` in `solar_monitor/pvs.py`, which allows only `/auth?login` and `/vars?` with the `name=`, `match=` and `fmt=` parameters. There are no `set=` writes, no `cache=`/`clearcache=`, no dl_cgi calls, no WebSocket and no `POST`.
 - **Each poll** reads `match=/sys/livedata/&fmt=obj`, `match=/sys/devices/meter/&fmt=obj`, `match=/sys/devices/inverter/&fmt=obj` and the gateway variables by `name=`. Polls run every `poll_seconds` (300 s by default) at 45 s past the mark (`solar_monitor/logger.py`).
 - **Finding the PVS:** by its MAC address, then a subnet scan, not mDNS. With `PVS_MAC` set, `solar_monitor/discover.py` sends one empty UDP packet to every subnet address so the ARP cache lists every device present, then checks the addresses that have that MAC. Otherwise, or if none answers, it probes the local subnet (up to 4096 addresses) on port 443. Either way it keeps only hosts whose no-login identity reports a `PVS` model and the configured serial.
-- **Failures:** retries after 1, 2 and then 5 minutes. After 30 minutes of failures outside the nightly reboot window, the logger looks for the PVS again (by `PVS_MAC`, then a subnet scan).
+- **Failures:** retries after 1, 2 and then 5 minutes. After 3 minutes of failures, the logger looks for the PVS again (by `PVS_MAC`, then a subnet scan).
 
 ## Source key
 
@@ -652,7 +652,7 @@ Notes:
 
 - **Night:** inverters are missing (400) or stale. Both are normal [ESP#41, P#42]. Store nothing new for them, keep their last lifetime value, and record power as 0.
 - **Nightly reboot:** systemd reboots the PVS every day at 07:00 UTC [KOL]. This is corroborated on 61846 [ESP#103]. A reboot takes 8-10 min [ESP-CL] [medium]. pypvs #42 also reports nightly reboots around 23:00-00:10.
-- **Detecting a reboot:** `uptime` goes down. Do not start IP rediscovery during the expected reboot window.
+- **Detecting a reboot:** `uptime` goes down.
 - **Counters across reboots:** livedata `*_en` values held across two reboots in ha-esunpower's testing, a small sample [ESP-TS]. Verify this on our unit.
 
 ### 5.6 Re-authentication
@@ -666,7 +666,7 @@ Notes:
 
 1. **Primary:** the router's DHCP reservation. Store the serial and the last known IP.
 2. **On failure:** retry the same IP after 1, 2 and then 5 min. Expect outages of 8-10 min during reboots.
-3. **After 30 min of failure outside the reboot window:** scan the local subnet for hosts answering on port 443 and read each one's no-login identity (`solar_monitor/discover.py`). Like mDNS, this only works on the same subnet.
+3. **After 3 min of failure:** scan the local subnet for hosts answering on port 443 and read each one's no-login identity (`solar_monitor/discover.py`). Like mDNS, this only works on the same subnet.
    - If `PVS_MAC` is set, first refresh the ARP cache (one empty UDP packet to each subnet address) and try the addresses it lists for that MAC; each must still pass step 4. The Wi-Fi and LAN MACs differ (4.4), so `PVS_MAC` must be the one in use.
    - mDNS (`_pvs6._tcp.local.`, instance "pvs vars", port 443 [PH#19]) is not used. Its TXT `serialnum` can carry another PVS's serial [PH#19, PH-CF].
 4. **Before reusing a candidate address:** read `/sys/info/serialnum` without logging in and confirm it matches. Only then send credentials. This mirrors pvs-hass, which refuses to start on a serial mismatch [PH-CF].
