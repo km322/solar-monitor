@@ -4,7 +4,7 @@ import { $, el, icon } from "./dom.js";
 import { fmtHourTs, fmtTime, isoDate } from "./format.js";
 import { panelFullScale, panelMetricText, valueLook } from "./panel-status.js";
 import { fetchWithNow, serverNow, state } from "./state.js";
-import { daySteps, hourMarks, powerCurve, stepAt } from "./timelapse.js";
+import { daySteps, hourMarks, powerCurve, STEP, stepAt } from "./timelapse.js";
 import { dayTitle, reportLoadError, setBanner, setSiteName } from "./ui.js";
 
 /** Milliseconds for each step of 5 minutes: a day of sun plays in about 20 seconds. */
@@ -17,7 +17,8 @@ let wanted = null;
 let steps = [];
 /** The step that shows; undefined on a day without readings. */
 let shown;
-let timer = null;
+/** The next animation frame while the replay plays, else null. */
+let nextFrame = null;
 let lastRequest = 0;
 let drawPanels;
 /** Shows other values on the drawn panels. */
@@ -139,13 +140,30 @@ function uncoverPanels() {
 function play() {
   uncoverPanels();
   if (isAtEnd()) show(steps[0]);
-  timer = setInterval(() => (isAtEnd() ? pause() : show(steps[steps.indexOf(shown) + 1])), STEP_MS);
+  const first = steps.indexOf(shown);
+  const started = performance.now();
+  $("replay-slider").step = "any";
+  const glide = (now) => {
+    const position = Math.min(first + Math.max(0, now - started) / STEP_MS, steps.length - 1);
+    const step = steps[Math.round(position)];
+    if (step !== shown) show(step);
+    $("replay-slider").value = position;
+    $("replay-time").textContent = fmtTime(steps[0].t + position * STEP);
+    if (position < steps.length - 1) nextFrame = requestAnimationFrame(glide);
+    else pause();
+  };
+  nextFrame = requestAnimationFrame(glide);
   showPlaying();
 }
 
+/** Stop at the step that shows: while playing, the knob and the time also pass between two steps. */
 function pause() {
-  clearInterval(timer);
-  timer = null;
+  if (nextFrame !== null) {
+    cancelAnimationFrame(nextFrame);
+    nextFrame = null;
+    $("replay-slider").step = "1";
+    show(shown);
+  }
   showPlaying();
 }
 
@@ -165,8 +183,8 @@ function goToClick({ clientX }) {
 
 function showPlaying() {
   const button = $("replay-play");
-  button.replaceChildren(icon(timer ? "pause" : "play"));
-  button.setAttribute("aria-label", timer ? "Pause" : "Play");
+  button.replaceChildren(icon(nextFrame ? "pause" : "play"));
+  button.setAttribute("aria-label", nextFrame ? "Pause" : "Play");
 }
 
 /**
@@ -193,8 +211,8 @@ export function init(draw, onClose) {
   $("replay-next").addEventListener("click", () => go(day.next));
   $("replay-open").addEventListener("click", () => open().catch(reportLoadError));
   $("replay-close").addEventListener("click", close);
-  $("replay-play").addEventListener("click", () => (timer ? pause() : play()));
-  $("replay-slider").addEventListener("input", (event) => goTo(steps[event.target.value]));
+  $("replay-play").addEventListener("click", () => (nextFrame ? pause() : play()));
+  $("replay-slider").addEventListener("input", (event) => goTo(steps[Math.round(event.target.value)]));
   $("replay-slider").addEventListener("click", goToClick);
   window.addEventListener("hashchange", pause);
   document.addEventListener("visibilitychange", pause);

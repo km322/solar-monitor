@@ -3,7 +3,7 @@
 import { isNum } from "./format.js";
 
 /** Seconds from one step of the clock to the next. */
-const STEP = 300;
+export const STEP = 300;
 /** The most hours named below the curve. */
 const MAX_MARKS = 5;
 
