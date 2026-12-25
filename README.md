@@ -2,7 +2,7 @@
 
 > **Disclaimer:** This project was generated with AI assistance. Review the code before relying on it, and treat the money figures as estimates, not a bill.
 
-Reads the SunPower PVS (the solar monitoring box) directly over the home network, logs every panel 24/7, and serves a simple dashboard for the family. It needs no SunStrong cloud and no Premium subscription. It runs on a Mac, a Windows PC, a Linux computer or Raspberry Pi, or in Docker.
+Reads the SunPower PVS (the solar monitoring box) directly over the home network, logs every panel 24/7, and serves a simple dashboard for the family. It needs no SunStrong cloud and no Premium subscription. It runs on a Mac, a Windows PC, a Linux computer or Raspberry Pi, or in Docker. A version for a $10 [ESP32 board](#on-an-esp32-board-new), which needs no computer, is new and not yet tested on a real board.
 
 - **Home:** a picture of what the system is doing right now (Solar, Home and Grid power), a warnings card (panel health, plus the PG&E check's warnings when that check is on), today's totals (Solar, Home use, Grid and Energy Mix), the Money card and today's chart by hour.
 - **History:** Day, Week, Month, Year and Lifetime charts of Solar Production and Home Consumption, with Net Grid Usage in the totals and the table. With money estimates on, a **$** button shows the same periods in dollars.
@@ -83,6 +83,12 @@ cd solar-monitor
 ```
 
 Do steps 1 and 2, then go straight to [Docker](#docker) in step 4, which includes the connection test.
+
+### On an ESP32 board (new)
+
+An ESP32 is a tiny computer that costs about $10 and runs on a phone charger. With its own firmware it reads the PVS, keeps the history and serves the same dashboard, so no computer has to stay on. It leaves out the money estimates, the check against PG&E and battery values.
+
+**No real board has run it yet:** it was tested only in an emulator with a practice PVS. The steps below don't apply to it; [esp32/README.md](esp32/README.md) says what to buy and how to set it up.
 
 ## 1. Put the PVS on the main Wi-Fi
 
@@ -413,6 +419,7 @@ uvx ruff check . && uvx ruff format --check .
 - `solar_monitor/service.py`: `install`, `status` and `uninstall`, through `service_macos.py` (launchd), `service_linux.py` (systemd) or `service_windows.py` (Task Scheduler); `service_state.py` is what they share.
 - `solar_monitor/dev/`: the practice PVS and the demo-data generator, used by tests, `--mock` and `--demo`. `fixtures/` holds the scrubbed real PVS responses the practice PVS serves, and `practice-certificate.pem` its certificate, whose private key is public on purpose: it protects nothing.
 - `Dockerfile` and `docker/`: the Docker image, its Compose files, its start-up script and its health check.
+- `esp32/`: the firmware for an ESP32 board, with its own [README](esp32/README.md), design notes and tests.
 - `tests/`: the unit tests.
 
 `docs/research-brief.md` documents the PVS local API, the app's terminology, and their quirks, with sources. It opens with a summary of what the app actually does and marks designs it doesn't use as "Not used".

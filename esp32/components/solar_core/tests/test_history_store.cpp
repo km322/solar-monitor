@@ -1,0 +1,464 @@
+#include <map>
+#include <memory>
+#include <string>
+
+#include "expect.hpp"
+#include "made_history.hpp"
+#include "sim_flash.hpp"
+#include "solar/history_store.hpp"
+
+using namespace solar;
+
+namespace {
+
+constexpr size_t kBoardSectors = 616;
+constexpr Date kMonday{2026, 11, 9};
+
+std::unique_ptr<HistoryStore> open(SimFlash& flash, const TimeZone& zone = los_angeles()) {
+    auto store = std::make_unique<HistoryStore>(flash, zone);
+    store->open();
+    return store;
+}
+
+void add(HistoryStore& store, const std::vector<Poll>& polls) {
+    for (const Poll& poll : polls) EXPECT(store.add(poll.time, poll.readings) == ReadingStore::Added::kStored);
+}
+
+Time day_time(int day, int hour = 0) { return minutes_into(add_days(kMonday, day), hour * 60); }
+
+int index_of(const HistoryStore& store, const char* serial) {
+    for (int i = 0; i < store.panel_count(); ++i) {
+        if (store.panel(i).serial == serial) return i;
+    }
+    return -1;
+}
+
+void expect_same(const HistoryStore& a, const HistoryStore& b) {
+    EXPECT(a.newest() == b.newest() && a.first_day() == b.first_day() && a.has_grid() == b.has_grid());
+    EXPECT(a.panel_count() == b.panel_count());
+    for (int i = 0; i < a.panel_count(); ++i) {
+        const PanelInfo x = a.panel(i);
+        const PanelInfo y = b.panel(i);
+        EXPECT(x.id == y.id && x.serial == y.serial && x.model == y.model && x.first_seen == y.first_seen);
+        EXPECT(x.last.measured == y.last.measured && x.last.lifetime_kwh == y.last.lifetime_kwh);
+        EXPECT(x.last.power_kw == y.last.power_kw && x.last.temp_c10 == y.last.temp_c10);
+        EXPECT(x.last.dc_volts10 == y.last.dc_volts10 && x.made_energy == y.made_energy);
+    }
+    Time after_a = 0;
+    Time after_b = 0;
+    while (const DayRecord* day = a.next_day(after_a)) {
+        const DayRecord x = *day;
+        const DayRecord* y = b.next_day(after_b);
+        EXPECT(y && after_a == after_b);
+        uint8_t bytes_a[1024], bytes_b[1024];
+        const size_t size = encode_day(x, bytes_a, sizeof bytes_a);
+        EXPECT(size == encode_day(*y, bytes_b, sizeof bytes_b) && std::memcmp(bytes_a, bytes_b, size) == 0);
+    }
+    EXPECT(!b.next_day(after_b));
+}
+
+void test_layout() {
+    const Layout board = Layout::for_size(kBoardSectors * kSectorBytes);
+    EXPECT(board.state == 4 && board.days == 381 && board.readings == 231);
+    SimFlash none(0);
+    const auto store = open(none);
+    EXPECT(store->add(day_time(0), Readings{}) == ReadingStore::Added::kFlashError);
+}
+
+void test_empty() {
+    SimFlash flash(24);
+    const auto store = open(flash);
+    EXPECT(!store->latest() && !store->first_day() && !store->has_grid() && store->newest() == 0);
+    EXPECT(!store->energy(day_time(0), day_time(1)).has_data() && !store->peaks(0, day_time(1)).hour);
+    EXPECT(store->panel_count() == 0 && !store->home_below_zero(0) && !store->producing_since(day_time(0)));
+    Time after = 0;
+    EXPECT(!store->next_day(after) && flash.operations() == 0);
+}
+
+void test_answers() {
+    SimFlash flash(48);
+    const auto store = open(flash);
+    MadeHouse house(3);
+    const std::vector<Poll> polls = house.polls(day_time(0, 8), day_time(3, 15));
+    add(*store, polls);
+    EXPECT(store->add(polls.back().time, polls.back().readings) == ReadingStore::Added::kTooOld);
+
+    EXPECT(store->latest()->polled == polls.back().time);
+    EXPECT(store->latest()->site.home_kw == polls.back().readings.live.home_kw);
+    EXPECT(store->first_day() == day_time(0) && store->has_grid());
+    EXPECT(store->site_read_on(day_time(0)) && store->site_read_on(day_time(3)));
+    EXPECT(!store->site_read_on(day_time(-1)) && !store->site_read_on(day_time(4)));
+    EXPECT(store->producing_since(day_time(3, 15)) > day_time(3, 6) && !store->producing_since(day_time(4)));
+
+    for (int day = 0; day < 4; ++day) {
+        const Energy whole = store->energy(day_time(day), day_time(day + 1));
+        Energy sum;
+        Micro best = 0;
+        for (int hour = 0; hour < 24; ++hour) {
+            const Energy part = store->energy(day_time(day, hour), day_time(day, hour + 1));
+            EXPECT(part.complete ==
+                   (day_time(day, hour) > day_time(0, 8) && day_time(day, hour) < day_time(3, 14)));
+            if (!part.has_data()) continue;
+            sum.solar = sum.solar.value_or(0) + *part.solar;
+            sum.home = sum.home.value_or(0) + *part.home;
+            sum.grid = sum.grid.value_or(0) + *part.grid;
+            best = std::max({best, *part.solar, *part.home});
+        }
+        EXPECT(whole.solar == sum.solar && whole.home == sum.home && whole.grid == sum.grid &&
+               !whole.estimated);
+        EXPECT(whole.complete == (day == 1 || day == 2));
+        const Peaks peaks = store->peaks(day_time(day), day_time(day + 1));
+        EXPECT(peaks.hour == best && peaks.day == std::max(*sum.solar, *sum.home));
+    }
+    const Energy all = store->energy(day_time(-400), day_time(400));
+    EXPECT(all.solar == *polls.back().readings.live.solar_kwh - *polls[0].readings.live.solar_kwh);
+
+    const int panel = index_of(*store, "E00000000000002");
+    EXPECT(panel == 1 && store->panel(panel).model == "AC_Module_Type_H" && store->panel(panel).made_energy);
+    const uint8_t id = store->panel(panel).id;
+    Micro made = 0;
+    for (int day = 0; day < 4; ++day) made += *store->panel_day(id, day_time(day)).kwh;
+    EXPECT(made == *polls.back().readings.panels[1].lifetime_kwh - *polls[0].readings.panels[1].lifetime_kwh);
+    EXPECT(!store->panel_day(id, day_time(-1)).reported && !store->panel_day(id, day_time(4)).reported);
+    const PanelPeaks peaks = store->panel_peaks(day_time(0));
+    EXPECT(peaks.power_kw > 320'000 && peaks.power_kw <= 330'000);
+    const Micro second_day = *store->panel_day(id, day_time(1)).kwh;
+    EXPECT(peaks.day_kwh > second_day - 5'000 && peaks.day_kwh < second_day * 21 / 20);
+    EXPECT(store->panel_peaks(day_time(4)).day_kwh == 0);
+
+    expect_same(*store, *open(flash));
+}
+
+void test_reopening_writes_nothing() {
+    SimFlash flash(24);
+    add(*open(flash), MadeHouse(2).polls(day_time(0), day_time(4)));
+    const int operations = flash.operations();
+    open(flash);
+    EXPECT(flash.operations() == operations);
+}
+
+void test_panel_power() {
+    struct Points final : PowerPoints {
+        void on_power(Time time, std::optional<int32_t> power_kw) override {
+            points[time] = power_kw.value_or(0);
+        }
+        std::map<Time, int32_t> points;
+    };
+    SimFlash flash(48);
+    const auto store = open(flash);
+    const std::vector<Poll> polls = MadeHouse(3).polls(day_time(0, 8), day_time(2, 15));
+    add(*store, polls);
+    std::map<Time, int32_t> expected;
+    for (const Poll& poll : polls) {
+        if (poll.readings.panel_count < 3 || poll.time - 45 < day_time(2)) continue;
+        expected[poll.time - 45] = *poll.readings.panels[2].power_kw;
+    }
+    Points found;
+    store->panel_power(store->panel(2).id, day_time(2), found);
+    EXPECT(expected.size() > 80 && found.points == expected);
+}
+
+void test_below_zero() {
+    SimFlash flash(48);
+    std::unique_ptr<HistoryStore> store = open(flash);
+    MadeHouse house(1);
+    for (Poll& poll : house.polls(day_time(0), day_time(9), 1200)) {
+        const Time since = poll.time - day_time(0);
+        if (since == 45 + 3600) poll.readings.live.home_kw = -200'000;
+        if (since == 45 + 5 * 86400) poll.readings.live.home_kw = -100'001;
+        if (since == 45 + 5 * 86400 + 1200) poll.readings.live.home_kw = -150'000;
+        if (since == 45 + 6 * 86400) poll.readings.live.home_kw = -100'000;
+        store->add(poll.time, poll.readings);
+        if (since == 45 + 5 * 86400) {
+            EXPECT(store->home_below_zero(poll.time - 7 * 86400)->count == 2);
+            EXPECT(store->home_below_zero(poll.time - 7 * 86400)->lowest_kw == -200'000);
+        }
+    }
+    for (int round = 0; round < 2; ++round) {
+        const auto below = store->home_below_zero(day_time(9) - 7 * 86400);
+        EXPECT(below && below->count == 2 && below->lowest_kw == -150'000);
+        EXPECT(below->last == day_time(5) + 45 + 1200);
+        EXPECT(!store->home_below_zero(day_time(5, 1)));
+        store = open(flash);
+    }
+}
+
+void test_hosts() {
+    SimFlash flash(24);
+    {
+        const auto store = open(flash);
+        store->set_configured_host(Host("pvs.local"));
+        store->remember_pvs_host(Host("192.0.2.7"));
+        const int operations = flash.operations();
+        store->remember_pvs_host(Host("192.0.2.7"));
+        store->set_configured_host(Host("pvs.local"));
+        EXPECT(flash.operations() == operations);
+    }
+    const auto store = open(flash);
+    store->set_configured_host(Host("pvs.local"));
+    EXPECT(store->pvs_host() == Host("192.0.2.7"));
+    store->set_configured_host(Host("192.0.2.8"));
+    EXPECT(store->pvs_host().empty() && open(flash)->pvs_host().empty());
+}
+
+void set_serial(Readings& readings, int panel, int number) {
+    char serial[kSerialBytes];
+    std::snprintf(serial, sizeof serial, "E%014d", number);
+    readings.panels[panel].serial = Serial(serial);
+}
+
+/// All 64 ids are taken; then panel 3 is replaced, and a day later its id goes to the new serial.
+void test_an_id_is_used_again() {
+    SimFlash flash(48);
+    const auto store = open(flash);
+    MadeHouse house(64);
+    for (Poll& poll : house.polls(day_time(0), day_time(4), 1200)) {
+        if (poll.time > day_time(1, 12) && poll.readings.panel_count == 64) {
+            set_serial(poll.readings, 2, 100);
+            poll.readings.panels[2].model = Model("New");
+        }
+        EXPECT(store->add(poll.time, poll.readings) == ReadingStore::Added::kStored);
+        EXPECT(store->panel_count() <= 64);
+        if (poll.time > day_time(1, 12) && poll.time < day_time(2, 8))
+            EXPECT(index_of(*store, "E00000000000100") < 0);
+    }
+    EXPECT(index_of(*store, "E00000000000003") < 0);
+    const int index = index_of(*store, "E00000000000100");
+    EXPECT(index == 63 && store->panel(index).model == "New");
+    const uint8_t id = store->panel(index).id;
+    EXPECT(store->panel(index).first_seen > day_time(2, 11));
+    EXPECT(!store->panel_day(id, day_time(1)).reported && store->panel_day(id, day_time(3)).kwh > kOne);
+    expect_same(*store, *open(flash));
+}
+
+/// All 64 ids are taken and two panels are silent, but the PVS still lists one of them. A new serial, the first in
+/// the list, gets one of the two ids and keeps it.
+void test_a_silent_panel_that_is_still_listed() {
+    SimFlash flash(48);
+    const auto store = open(flash);
+    PanelReading listed;
+    int operations = 0;
+    for (Poll& poll : MadeHouse(64).polls(day_time(0), day_time(4), 1200)) {
+        Readings& readings = poll.readings;
+        const bool all = readings.panel_count == 64;
+        if (all && poll.time < day_time(1)) listed = readings.panels[40];
+        if (all && poll.time > day_time(1)) {
+            readings.panels[40] = listed;
+            if (poll.time < day_time(3)) {
+                readings.panel_count = 63;
+            } else {
+                set_serial(readings, 63, 0);
+            }
+        }
+        readings.sort_panels();
+        const int before = flash.operations();
+        EXPECT(store->add(poll.time, readings) == ReadingStore::Added::kStored);
+        if (poll.time < day_time(3, 15)) continue;
+        operations = std::max(operations, flash.operations() - before);
+        EXPECT(store->panel(0).serial == "E00000000000000" && store->panel(0).first_seen < day_time(3, 12));
+    }
+    EXPECT(operations > 0 && operations <= 4);
+}
+
+/// After an outage of days every panel has been silent. A panel that was replaced meanwhile gives its id away, not
+/// one of those that are back.
+void test_a_panel_replaced_during_an_outage() {
+    SimFlash flash(48);
+    const auto store = open(flash);
+    MadeHouse house(64);
+    add(*store, house.polls(day_time(0), day_time(1), 1200));
+    Poll poll = house.poll(day_time(4, 12), 3 * kDaySeconds);
+    EXPECT(poll.readings.panel_count == 64);
+    set_serial(poll.readings, 50, 0);
+    poll.readings.sort_panels();
+    EXPECT(store->add(poll.time, poll.readings) == ReadingStore::Added::kStored);
+    EXPECT(store->panel_count() == 64 && index_of(*store, "E00000000000051") < 0);
+    for (int i = 0; i < 64; ++i) EXPECT((store->panel(i).first_seen < day_time(1)) == (i != 0));
+}
+
+/// The rings go round: a silent panel, the grid and every day stay known after their readings are gone.
+void test_full_rings() {
+    SimFlash flash(24);
+    const Layout layout = Layout::for_size(flash.size());
+    EXPECT(layout.readings == 9);
+    std::unique_ptr<HistoryStore> store = open(flash);
+    MadeHouse house(6);
+    Micro first_days = 0;
+    PanelSample silent;
+    for (Poll& poll : house.polls(day_time(0), day_time(40), 1500)) {
+        LiveValues& live = poll.readings.live;
+        if (poll.time > day_time(2)) {
+            live.grid_kwh.reset();
+            if (poll.readings.panel_count == 6) poll.readings.panel_count = 5;
+        }
+        EXPECT(store->add(poll.time, poll.readings) == ReadingStore::Added::kStored);
+        if (poll.time < day_time(2)) {
+            first_days = *store->energy(day_time(0), day_time(2)).solar;
+            if (store->panel_count() == 6) silent = store->panel(5).last;
+        }
+    }
+    for (int round = 0; round < 2; ++round) {
+        EXPECT(store->energy(day_time(0), day_time(2)).solar == first_days);
+        EXPECT(store->first_day() == day_time(0) && store->has_grid() && store->panel_count() == 6);
+        const PanelSample last = store->panel(5).last;
+        EXPECT(last.measured == silent.measured && last.lifetime_kwh == silent.lifetime_kwh);
+        EXPECT(last.temp_c10 == silent.temp_c10 && last.dc_volts10 == silent.dc_volts10);
+        EXPECT(store->panel_day(store->panel(5).id, day_time(1)).kwh > kOne);
+        store = open(flash);
+    }
+}
+
+/// 800 days in 11 sectors: the first ones go, the others stay right.
+void test_first_day_moves_on() {
+    SimFlash flash(24);
+    const auto store = open(flash);
+    std::map<int, Micro> made;
+    Micro counter = 23'000 * kOne;
+    for (int day = 0; day < 800; ++day) {
+        for (int hour : {11, 12}) {
+            Readings readings;
+            readings.live.time = day_time(day, hour);
+            readings.live.solar_kwh = counter;
+            EXPECT(store->add(day_time(day, hour), readings) == ReadingStore::Added::kStored);
+            counter += hour == 11 ? 3 * kOne + day : 0;
+        }
+    }
+    const Time first = *store->first_day();
+    EXPECT(first > day_time(200) && first < day_time(300));
+    for (int day = 0; day < 800; ++day) {
+        const auto solar = store->energy(day_time(day), day_time(day + 1)).solar;
+        EXPECT(solar.has_value() == (day_time(day) >= first) && (!solar || *solar == 3 * kOne + day));
+    }
+}
+
+/// No hour is lost or counted twice when the time zone changes, to the east or to the west.
+void test_time_zone_change() {
+    for (const char* name : {"America/New_York", "Pacific/Honolulu"}) {
+        const TimeZone& other = *TimeZone::find(name);
+        SimFlash flash(48);
+        const std::vector<Poll> polls = MadeHouse(3).polls(day_time(0, 8), day_time(6, 15));
+        const size_t half = polls.size() / 2;
+        add(*open(flash), {polls.begin(), polls.begin() + static_cast<long>(half)});
+        const auto store = open(flash, other);
+        add(*store, {polls.begin() + static_cast<long>(half), polls.end()});
+        const auto same_zone = std::make_unique<SimFlash>(48);
+        const auto expected = open(*same_zone);
+        add(*expected, polls);
+        for (Time hour = day_time(0); hour < day_time(7); hour += 3600) {
+            const Energy a = store->energy(hour, hour + 3600);
+            const Energy b = expected->energy(hour, hour + 3600);
+            EXPECT(a.solar == b.solar && a.home == b.home && a.grid == b.grid && a.complete == b.complete);
+        }
+        const Date tuesday = add_days(kMonday, 1);
+        EXPECT(store->panel_day(store->panel(0).id, other.midnight(tuesday)).kwh ==
+               expected->panel_day(expected->panel(0).id, day_time(1)).kwh);
+        EXPECT(store->first_day() == other.midnight(kMonday));
+    }
+}
+
+/// Values no PVS sends must not make the sums overflow or a stored reading unreadable.
+void test_absurd_values() {
+    SimFlash flash(24);
+    const auto store = open(flash);
+    std::vector<Poll> polls = MadeHouse(2).polls(day_time(0, 9), day_time(0, 12));
+    for (size_t i = 3; i < 12; ++i) {
+        Readings& readings = polls[i].readings;
+        Identity identity;
+        ReadingsCollector collector(readings, identity);
+        const char* const huge = i % 2 ? "9.2e12" : "-9.2e12";
+        for (const char* name : {"pv_en", "site_load_en", "net_en", "pv_p", "site_load_p", "net_p"}) {
+            collector.on_var(std::string("/sys/livedata/") + name, huge);
+        }
+        collector.on_var("/sys/devices/inverter/0/ltea3phsumKwh", huge);
+        EXPECT(!readings.live.solar_kwh && !readings.panels[0].lifetime_kwh);
+        readings.panels[1].measured = i % 2 ? INT64_MAX : INT64_MIN;
+    }
+    add(*store, polls);
+    expect_same(*store, *open(flash));
+    EXPECT(store->panel(1).last.measured == polls.back().time - 45);
+}
+
+/// Opening any flash at all must end well, and the board must be able to go on.
+void test_garbage() {
+    SimFlash good(24);
+    add(*open(good), MadeHouse(4).polls(day_time(0), day_time(5), 900));
+    std::minstd_rand random(3);
+    const Poll poll = MadeHouse(4).poll(day_time(5000, 12), 300);
+    for (int round = 0; round < 600; ++round) {
+        SimFlash flash(24);
+        std::vector<uint8_t>& bytes = flash.bytes();
+        if (round % 6) bytes = good.bytes();
+        const int changes = round % 6 ? round / 6 : static_cast<int>(bytes.size());
+        for (int i = 0; i < changes; ++i) bytes[random() % bytes.size()] = static_cast<uint8_t>(random());
+        if (round % 2) {
+            for (size_t sector = 0; sector < 24; ++sector) {
+                uint8_t* start = &bytes[sector * kSectorBytes];
+                for (size_t at = SectorLog::kSectorHeaderBytes; at + 8 < kSectorBytes;) {
+                    const size_t size = start[at] | start[at + 1] << 8;
+                    if (size == 0 || at + 8 + size > kSectorBytes) break;
+                    if (random() % 50 == 0) start[at + 8 + random() % size] = static_cast<uint8_t>(random());
+                    const uint32_t crc = crc32(start + at + 8, size, crc32(start + at, 3));
+                    for (int i = 0; i < 4; ++i) start[at + 4 + i] = static_cast<uint8_t>(crc >> (8 * i));
+                    at += (8 + size + 3) & ~size_t{3};
+                }
+            }
+        }
+        const auto store = open(flash);
+        store->energy(0, day_time(6000));
+        store->energy(day_time(1, 3), day_time(3, 4));
+        store->peaks(0, day_time(6000));
+        store->panel_peaks(0);
+        Time after = 0;
+        while (store->next_day(after)) {
+        }
+        for (int i = 0; i < store->panel_count(); ++i) store->panel(i);
+        if (store->newest() < poll.time)
+            EXPECT(store->add(poll.time, poll.readings) == ReadingStore::Added::kStored);
+    }
+}
+
+/// The sizes of DESIGN.md section 2 with 48 panels in June.
+void test_sizes() {
+    SimFlash flash(kBoardSectors);
+    const auto store = open(flash);
+    MadeHouse house(48, 14.5);
+    size_t largest = 0;
+    SectorValues previous;
+    for (const Poll& poll : house.polls(day_time(0), day_time(13))) {
+        EXPECT(store->add(poll.time, poll.readings) == ReadingStore::Added::kStored);
+    }
+    Time after = 0;
+    while (const DayRecord* day = store->next_day(after)) {
+        uint8_t bytes[1024];
+        largest = std::max(largest, encode_day(*day, bytes, sizeof bytes));
+    }
+    SectorLog readings(flash, LogKind::kReadings, kFormatVersion);
+    readings.open(4 + 381, 231);
+    SectorLog::Record record;
+    ReadingRecord reading;
+    EXPECT(readings.first(record) && decode_reading(record.payload, record.size, previous, reading));
+    const double kept = static_cast<double>(store->newest() - reading.polled) / 86400;
+    std::printf("48 panels: day records up to %zu bytes, readings of %.1f days\n", largest + 8, kept);
+    EXPECT(largest + 8 <= 408 && kept > 11);
+}
+
+}
+
+int main() {
+    test_layout();
+    test_empty();
+    test_answers();
+    test_reopening_writes_nothing();
+    test_panel_power();
+    test_below_zero();
+    test_hosts();
+    test_an_id_is_used_again();
+    test_a_silent_panel_that_is_still_listed();
+    test_a_panel_replaced_during_an_outage();
+    test_full_rings();
+    test_first_day_moves_on();
+    test_time_zone_change();
+    test_absurd_values();
+    test_garbage();
+    test_sizes();
+}

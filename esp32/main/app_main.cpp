@@ -1,0 +1,76 @@
+#include "clock.hpp"
+#include "esp_log.h"
+#include "history_flash.hpp"
+#include "net.hpp"
+#include "nvs_flash.h"
+#include "pvs_link.hpp"
+#include "pvs_task.hpp"
+#include "scanner.hpp"
+#include "sdkconfig.h"
+#include "settings.hpp"
+#include "setup_mode.hpp"
+#include "solar/history_store.hpp"
+#include "task_lock.hpp"
+#include "watch.hpp"
+#include "web.hpp"
+#if CONFIG_SM_PROBE
+#include "probe.hpp"
+#endif
+
+namespace {
+
+constexpr char kTag[] = "main";
+constexpr uint32_t kOfflineSeconds = 30 * 60;
+
+void start_dashboard(const solar::Settings& settings) {
+    const solar::TimeZone& zone = *solar::TimeZone::find(settings.zone.view());
+    static HistoryFlash flash;
+    static solar::HistoryStore history(flash, zone);
+    flash.open();
+    history.open();
+    history.set_configured_host(settings.pvs_address);
+
+    net::start_station(settings.wifi_name.c_str(), settings.wifi_password.c_str());
+    watch::require("no home network", [] { return net::wait_until_online(0); }, kOfflineSeconds);
+    static BoardClock clock;
+    clock.start_internet_time();
+
+    static TaskLock lock;
+    static pvs::Link link;
+    static HomeScanner scanner;
+    static solar::Readings readings;
+    static solar::PvsClient client(link, clock);
+    static solar::Logger logger(client, link, scanner, history, clock, readings, lock);
+    static solar::LiveFeed live(lock);
+    static solar::PvsWorker worker(logger, live, client, clock);
+    static const solar::CheckTools check_tools{
+        client, link, scanner, clock, logger, history, lock, zone, readings, settings.pvs_address, settings.serial};
+    logger.begin(settings.pvs_address, settings.serial);
+
+    solar::Digest secret;
+    settings::load_secret(secret);
+    static solar::Sessions sessions;
+    sessions.begin(settings.username.view(), settings.password.view(), secret);
+    static const solar::DashboardSettings dashboard_settings{settings.site_name, &zone, web::version(), net::kHomeUrl};
+    static solar::Dashboard dashboard(history, logger, live, clock, lock, sessions, dashboard_settings);
+    pvs_task::start(worker, check_tools);
+    web::start_dashboard(dashboard, pvs_task::check);
+}
+
+}
+
+extern "C" void app_main() {
+    ESP_LOGI(kTag, "Solar Monitor %s", web::version());
+    watch::start();
+    ESP_ERROR_CHECK_WITHOUT_ABORT(nvs_flash_init());
+    static const solar::Settings settings = settings::load();
+    setup_mode::watch_button();
+    if (setup_mode::wanted() || !settings.complete()) {
+        setup_mode::start(settings);
+    } else {
+        start_dashboard(settings);
+    }
+#if CONFIG_SM_PROBE
+    probe::start();
+#endif
+}

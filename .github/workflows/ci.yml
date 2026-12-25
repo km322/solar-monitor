@@ -171,3 +171,46 @@ jobs:
         run: |
           docker logs solar
           docker inspect -f '{{json .State}}' solar
+
+  esp32-tests:
+    name: ESP32 tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Get the code (actions/checkout v7.0.1)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Install Python (actions/setup-python v7.1.0)
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.15"
+      - name: Get the newest time zones, which the tests compare the board's with
+        run: |
+          python -m pip install tzdata
+          python -c 'import tzdata; print(f"TZDIR={tzdata.__path__[0]}/zoneinfo")' >> "$GITHUB_ENV"
+      - name: Run the tests of the board's code
+        run: make -C esp32/components/solar_core -j CXX=clang++ test host headers
+      - name: Compare every answer with the Python app's
+        run: python esp32/tools/contract_test.py
+      - name: Compare the energy of many made-up histories with the Python app's
+        if: success() || failure()
+        run: python esp32/tools/compare_energy.py
+
+  esp32-firmware:
+    name: ESP32 firmware (${{ matrix.chip }})
+    strategy:
+      fail-fast: false
+      matrix:
+        chip: [esp32, esp32s3, esp32c3, esp32c6]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Get the code (actions/checkout v7.0.1)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Build the firmware
+        run: ./esp32/build.sh build ${{ matrix.chip }}
+      - name: Keep the file to flash (actions/upload-artifact v7.0.2)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          path: esp32/dist/solar-monitor-${{ matrix.chip }}.bin
+          archive: false
+          if-no-files-found: error

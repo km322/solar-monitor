@@ -1,0 +1,24 @@
+#pragma once
+
+#include "esp_partition.h"
+#include "solar/flash.hpp"
+
+/// The "history" flash partition.
+class HistoryFlash final : public solar::Flash {
+   public:
+    /// Finds the partition and maps it for reading. Without one, size() is 0 and nothing can be stored.
+    void open();
+
+    const uint8_t* data() const override { return data_; }
+    size_t size() const override { return data_ ? partition_->size : 0; }
+    bool write(size_t offset, const void* bytes, size_t length) override;
+    bool erase_sector(size_t offset) override;
+
+   private:
+    void map();
+    bool finish(esp_err_t result);
+
+    const esp_partition_t* partition_ = nullptr;
+    esp_partition_mmap_handle_t mapping_ = 0;
+    const uint8_t* data_ = nullptr;
+};

@@ -1,0 +1,57 @@
+#pragma once
+
+#include <string_view>
+
+#include "solar/api.hpp"
+#include "solar/http.hpp"
+#include "solar/sign_in.hpp"
+
+namespace solar {
+
+struct DashboardSettings {
+    Text<64> site_name;
+    const TimeZone* zone = nullptr;
+    std::string_view version;
+    /// "http://solar-monitor.local"
+    std::string_view home_url;
+};
+
+/// Runs on the web server's one task.
+class Dashboard {
+   public:
+    Dashboard(const HistoryReader& history, const Logger& logger, LiveFeed& live, const Clock& clock, Lock& lock,
+              const Sessions& sessions, const DashboardSettings& settings)
+        : history_(history),
+          logger_(logger),
+          live_(live),
+          clock_(clock),
+          lock_(lock),
+          sessions_(sessions),
+          settings_(settings) {}
+
+    /// kRunCheck: nothing has been sent yet, and the caller must have the connection test answer the request.
+    enum class Next : uint8_t { kDone, kRunCheck };
+    Next answer(const Request& request, Response& response);
+
+   private:
+    void answer_get(const Request& request, std::string_view path, Response& response);
+    Next answer_post(const Request& request, std::string_view path, Response& response);
+    void answer_api(const Request& request, std::string_view path, Response& response);
+    void sign_in(const Request& request, Response& response);
+    void send_signin_page(Response& response, int status, std::string_view error, std::string_view username,
+                          bool remember) const;
+    void send_csv(Response& response, std::string_view name) const;
+    void send_misdirected(Response& response, std::string_view path) const;
+    bool signed_in(const Request& request) const;
+
+    const HistoryReader& history_;
+    const Logger& logger_;
+    LiveFeed& live_;
+    const Clock& clock_;
+    Lock& lock_;
+    const Sessions& sessions_;
+    const DashboardSettings& settings_;
+    Throttle throttle_;
+};
+
+}

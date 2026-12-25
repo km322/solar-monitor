@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    cat <<'END'
+Build the ESP32 firmware, or try it in an emulator, with nothing installed but Docker.
+
+  ./build.sh [build] [chip|all]     make dist/solar-monitor-<chip>.bin, the one file to flash
+  ./build.sh qemu [chip] [options]  run the firmware in QEMU against a practice PVS; the dashboard
+                                    opens at http://127.0.0.1:18080 (Ctrl+C stops it)
+      --port N      another port on this computer
+      --panels N    a practice PVS with N panels (default 48)
+      --fresh       start with an empty flash; otherwise settings and history are kept, as they
+                    are when a board is updated over USB
+      --detach      run in the background: "docker logs -f solar-monitor-qemu-<port>" shows the
+                    board's log, "docker stop solar-monitor-qemu-<port>" stops it
+  ./build.sh size [chip]            what takes up flash and RAM
+  ./build.sh clean                  throw away the build cache
+
+Chips: esp32 (default), esp32s3, esp32c3, esp32c6. QEMU has no esp32c6.
+END
+}
+fail() { echo "build.sh: $*" >&2; exit 2; }
+
+image="espressif/idf:v6.1.1"
+volume="solar-monitor-esp32"
+here="$(cd "$(dirname "$0")" && pwd)"
+repo="$(dirname "$here")"
+
+command="build"
+case "${1:-}" in
+    build|qemu|size|clean) command="$1"; shift ;;
+    -h|--help|help) usage; exit 0 ;;
+esac
+chips=(esp32)
+case "${1:-}" in
+    esp32|esp32s3|esp32c3|esp32c6) chips=("$1"); shift ;;
+    all) chips=(esp32 esp32s3 esp32c3 esp32c6); shift ;;
+    ""|--*) ;;
+    *) fail "unknown chip or command '$1' (see ./build.sh --help)" ;;
+esac
+[ "$command" = build ] || [ "${#chips[@]}" = 1 ] || fail "'$command' takes one chip"
+[ "$command ${chips[0]}" != "qemu esp32c6" ] || fail "QEMU has no esp32c6; try esp32, esp32s3 or esp32c3"
+
+port=18080
+panels=48
+fresh=""
+terminal=()
+if [ -t 0 ] && [ -t 1 ]; then terminal=(-it); fi
+while [ $# -gt 0 ]; do
+    [ "$command" = qemu ] || fail "'$command' has no option '$1' (see ./build.sh --help)"
+    case "$1" in
+        --port) port="${2:?--port needs a number}"; shift 2 ;;
+        --panels) panels="${2:?--panels needs a number}"; shift 2 ;;
+        --fresh) fresh="fresh"; shift ;;
+        --detach) terminal=(-d); shift ;;
+        *) fail "unknown option '$1' (see ./build.sh --help)" ;;
+    esac
+done
+command -v docker >/dev/null || fail "Docker is needed: https://docs.docker.com/get-docker/"
+
+mkdir -p "$here/dist" "$here/managed_components"
+in_docker() {
+    docker run --rm --init \
+        -v "$repo:/work:ro" -v "$volume:/cache" -v "$here/dist:/dist" \
+        -v "$here/managed_components:/work/esp32/managed_components" \
+        -e "OWNER=$(id -u):$(id -g)" "$@"
+}
+
+case "$command" in
+    build|size)
+        in_docker "$image" /work/esp32/tools/in_docker.sh "$command" "${chips[@]}"
+        ;;
+    qemu)
+        echo "Dashboard: http://127.0.0.1:$port (once the board says it is ready)"
+        in_docker ${terminal[@]+"${terminal[@]}"} --name "solar-monitor-qemu-$port" -p "127.0.0.1:$port:8080" \
+            "$image" /work/esp32/tools/in_docker.sh qemu "${chips[0]}" "$port" "$panels" "$fresh"
+        ;;
+    clean)
+        docker volume rm "$volume"
+        ;;
+esac

@@ -1,0 +1,19 @@
+menu "Solar Monitor"
+
+    choice SM_NETWORK
+        prompt "Network"
+        default SM_NETWORK_WIFI
+
+        config SM_NETWORK_WIFI
+            bool "Wi-Fi"
+
+        config SM_NETWORK_QEMU
+            bool "Ethernet of the QEMU emulator, for testing without a board"
+            select ETH_USE_OPENETH
+    endchoice
+
+    config SM_PROBE
+        bool "Report memory at /probe (testing only)"
+        default n
+
+endmenu

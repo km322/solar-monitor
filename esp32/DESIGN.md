@@ -1,0 +1,497 @@
+# The ESP32 version: how it stores, adds up and answers
+
+The board does by itself what the Python app does: read the PVS every 5 minutes, keep the history,
+serve the dashboard. `main/` is a thin layer over ESP-IDF; everything that decides something is in
+`components/solar_core`, plain C++17 without ESP-IDF, heap use, exceptions or RTTI, tested on a
+computer. The headers in `include/solar/` are the contract; this file says why they are the way they are.
+
+**No real board has run this yet.** Everything measured here comes from a computer or from the QEMU emulator with
+the practice PVS. The Wi-Fi, the setup network with its DNS server, the scan for Wi-Fi names and the BOOT button
+have only been compiled for a chip, because the emulator has none of them.
+
+Left out on the board: money, the PG&E check and its outage fill, battery values, updates over the air.
+
+| Task | Does | Stack | Lock |
+| --- | --- | --- | --- |
+| PVS task (`PvsWorker`) | polls, live readings, search, connection test: one PVS connection at a time | 10 KB | only while storing |
+| Web server task (`Dashboard`) | every answer, one after the other | 8 KB | for an answer, 20 s at most; for CSV a day at a time |
+| Watch (timer) | restarts the board when it can't go on by itself | | none |
+
+## 1. What is stored, and when
+
+**The readings are the only truth.** Day records are worked out from them, by the same code after a
+restart as while running.
+
+| Log | One record | Written | Kept |
+| --- | --- | --- | --- |
+| readings | one poll: site values, and every panel with a new measurement | after each good poll | 8 to 32 days |
+| days | one local day: hourly solar, home, grid; each panel's kWh; totals | once, when the day has been over for 3 hours | 11 to 16 years |
+| state | panel serials and models, PVS addresses, layout | a new panel, a panel silent for a day, a new address | the newest |
+
+RAM holds the running counters and the open days. After a restart it is rebuilt by replaying the
+readings, so there is nothing to save when the power goes.
+
+### One new reading (`HistoryStore::add`)
+
+1. If a panel is new: write a state record, so that no reading ever refers to an unknown panel.
+2. Append the reading.
+3. Count it, and append the record of each day that is over.
+
+A power cut before 2 is complete loses this reading. After it, the replay at the next start does the rest.
+
+### When a reading becomes final
+
+A counter that suddenly shows almost nothing has either started over or sent a few bad reads. Only what
+comes next tells which. Python always knows what comes next. The board waits: a reading is **final 2.5
+hours after it was taken**. Until then the last hours are worked out again with every new reading, from a
+window of at most 40 readings in RAM (`EnergyEngine::update`), and that is what the dashboard shows.
+
+A day is written 3 hours after it ends. 2.5 hours plus the longest regular interval (25 minutes) is less,
+so it is made of final hours only and **never has to be changed**.
+
+### Energy math
+
+All kW and kWh are whole millionths in 64 bits (`Micro`), the PVS's own resolution. When an interval
+is shared over an hour edge, the first part is rounded and the second is the rest, so sums are exact
+and equal on every chip.
+
+Everything is kept per hour, because all History charts are sums of whole local hours. Local hours
+are UTC hours in every zone offered (whole-hour offsets only), so 23- and 25-hour days need nothing special.
+
+| Python rule | Here, one reading at a time (`SiteSums`, `EnergyEngine`) |
+| --- | --- |
+| up to 25 min between readings: shared over the hours by time | the same |
+| longer: all of it in the hour the data resumes, "estimated" from 1 Wh | the hour of `t1 - 1`, also when it's in another day |
+| `complete`: regular solar intervals cover the bucket | seconds covered per hour; an hour is full at 3600, a day when all its hours are |
+| change of source: interval lost, every bucket it touches estimated | counters start over; every hour of an open day from the last reading to this one is flagged |
+| faster than 100 kW (site) or 1 kW (panel): dropped | the same; a fall of up to 0.01 kWh counts as 0 |
+| a drop below a tenth, back at nine tenths later: bad reads | the same, if it is back within the window |
+| a counter's first reading below a tenth of the next one, which is over 1 kWh: a bad read | the same; counting starts at the second |
+| net = home - solar, else the grid counter | per interval, see below |
+| panel day: baseline from at most 3 days before | the same; a panel's energy goes to the local day of `t1 - 1` |
+
+**Grid.** With a valid solar and home interval over the same `[t0, t1]`, grid = home - solar, hour by
+hour. If not, the grid counter's own change over `[t0, t1]` counts when it is believable, no part of it
+already has a home - solar value, and one of these holds: solar or home had no value at `t0` or `t1`, or
+both have a valid interval around `[t0, t1]`. While both are in the same bad run nothing is taken:
+home - solar will cover it.
+
+**Panels** are counted once, when the reading comes. A drop is taken as a reset, but the day's numbers
+from before it are kept. If the counter is back at nine tenths while it is still that day, they are put
+back and the energy is counted from there. Still low 2.5 hours after the first low reading: it did start over.
+
+**Red panels.** Producing time `G` grows by `min(gap, 25 min)` with each reading above 0.05 kW. Each
+panel remembers `G` when it last had made more than 1 Wh. Red needs 24 h of `G` since then; a panel
+without any interval in those 24 h is not judged.
+
+**Chart scales** read only the 40-byte day totals: best hour and best day that aren't estimated, from
+two years back, with the panels' rating as the floor. They are worked out for each answer, not kept.
+**Home below zero** keeps the lowest value, last time and count per hour for 169 hours.
+
+### Worked examples
+
+Each was worked out by hand and then checked with the Python app and the model described below: all the
+same. Each is a test in `tests/test_energy.cpp`. "Gap" is an interval over 25 minutes.
+
+1. **PVS restart over midnight** (it restarts every night). Home counter 9000.1 at 23:50:45 and 9000.5 at
+   00:10:45: 20 minutes, 0.4 kWh. To midnight are 555 of 1200 s: 0.185 kWh go to 11 PM, the other 0.215 to
+   12 AM. Not estimated.
+2. **Longer outage over midnight.** 9000.1 at 23:40:45 and 9003.9 at 06:10:45: a gap. All 3.8 kWh go to the
+   6 AM hour of the new day, estimated. The day before gets nothing after 23:40:45; neither day is complete.
+3. **Clocks forward.** Readings at 1:50:45 and 3:05:45 are 15 real minutes apart, so no gap: 555 of 900 s go
+   to 1 AM and 345 to 3 AM. The day has 23 hours, and all of them can be full.
+4. **Clocks back.** The day has 25 hours. The two 1 AM hours are different UTC hours and stay apart.
+5. **Reset.** Solar counter 23000.5 at 1:00 PM, 0.02 at 1:05, 0.42 at 1:10. Those 5 minutes give no solar and
+   no home - solar, so the 1 PM hour is not complete. Counting goes on from 0.02.
+6. **One bad read.** 23000.5 at 1:00 PM, 0 at 1:05, 23001.3 at 1:10. For 5 minutes it looks like example 5. Then
+   the change from 1:00 to 1:10 counts as one interval: 0.8 kWh, the hour full, grid = home - solar.
+
+### How far this is checked
+
+`tools/compare_energy.py` gives the same histories to the Python app and to the board's code (`tests/host`), asks both
+at several moments, and compares every hour, day, month, year, panel day and panel color. The board is restarted
+before every other question.
+
+- 21 situations: normal days, both time changes, outages (20 min, 6 h, 4 days, over midnight), resets at 3:00, 13:00
+  and 23:00, one panel's reset, bad reads, missing values, changes of source, no home meter, dead, silent and new
+  panels. No difference above 0.000002 kWh.
+- 200 random weeks with 3 to 7 faults each, the same ones in every run: no difference.
+- The hours come from one pass of the Python app over all readings, not from its day chart, and the random bad reads
+  of a panel are kept off the night and off its last readings of a day: the table says why.
+
+The chart scales and home below zero are compared by the contract test only.
+
+### Where the answers differ from the Python app
+
+| What | When | Why it is fine |
+| --- | --- | --- |
+| kWh differ by up to 0.000002 | an interval crosses an hour | rounding once instead of never; far below what is shown |
+| Day chart, hours next to midnight | bad reads or missing values across midnight | Python's day chart sees only 3 readings before and 1 after the day, and then disagrees with its own week chart. The board always agrees with the week chart |
+| a drop stays a reset | the counter comes back after more than 2.5 h | bad reads last minutes. Python looks ahead without limit: once a counter that did start over passes nine tenths of its old value, it drops all energy in between |
+| a panel's energy around bad reads | they go on over midnight, or are its last readings of a day | one panel, one day. The board finds the way back to the good value, Python only if it is among the 3 readings before the day |
+| a gap of exactly 1 Wh is estimated | always | Python's floats often make it a hair less |
+| a panel reading is ignored | it is over 10 minutes in the future, or it is a 65th serial number while no panel has been silent for a day | the PVS's clock is wrong; more panels than any PVS6 has |
+| a value above 10^9 kW or kWh counts as missing | always | it can only be garbage |
+| "estimated" after exactly 0.001 kWh | a gap brought exactly that much | the board flags it; for Python, 709.060563 - 709.059563 is a little less than 0.001 |
+| hours not flagged estimated | days without any reading, before a change of source | the page shows "No data" for them either way |
+| late panel reading is ignored | it arrives over 3 h after midnight for a day already written | the PVS reports every 5 minutes; after an outage the days are written only after the panels were added |
+| red takes 24 h of producing time again | the board restarted and fewer sunny hours are still kept (dark winter weeks) | errs to "not red" |
+| home below zero counts whole hours | the edge at 7 days | up to an hour more |
+| best panel day counts whole days | the 30-day edge | the scale changes by at most one day's best |
+| first `/api/live` answers `{"ok": false}` | nobody had Home open | the page shows the 5-minute values until the next request 5 s later |
+| `/api/check`: "steps" first, other tips, no MAC address | always | it is sent while it runs. A second one at the same time gets 503 |
+| `/api/` answers 503 | the clock isn't set yet | seconds after a start; without internet, until the PVS has answered |
+| temperature to 0.1 degrees | always | the page shows whole degrees |
+| a panel's day says 0 where Python has no value | no reading of that day gave an interval, after one that did the day before | Python sees only the 3 readings before the day. Neither side counts any energy |
+| username: only A to Z in any case | a username with accents | setup is the only place to type it |
+| last poll's error | gone after a restart | the next poll sets it |
+| scale of week and month charts | the time zone was changed | a day already written stays a day of the old zone, so the best day so far may differ a little |
+| time zones | only whole-hour ones of the US, Canada, Mexico, by the rules of tzdata 2026f | the PVS is sold in the US; a change of the law needs new firmware |
+
+## 2. On flash
+
+Partition `history`: 616 sectors of 4096 bytes, split by `Layout::for_size` into 4 for the state, 381
+for days and 231 for readings. The split in use is in the state record, so later firmware keeps it.
+
+Each log is a ring of sectors (`sector_log.hpp`), written front to back:
+
+```
+sector  'S' kind version FF | u32 sequence | u32 time of first record | u32 crc    16 bytes
+record  u16 size | u8 0 | u8 FF, else withdrawn | u32 crc | payload | FF to a multiple of 4
+```
+
+Sequence n is always in sector (n - 1) mod the ring's size. A record never crosses a sector. The record's crc covers its
+first three bytes and the payload; the sector's covers the 12 bytes before it.
+
+All numbers are little-endian. `uv` is an unsigned number with 7 bits in a byte, low bits first; `sv` is the `uv` of
+`(n << 1) ^ (n >> 63)`, so small negative numbers stay short. kW and kWh are millionths, times are unix seconds. A
+**panel's id** is its place in the state's list, 0 to 63. When all are taken, a new serial gets the id of the panel that
+has been silent for longest, if that is over a day and it has no new measurement in the same poll; what was stored before
+its "first seen" then belongs to nobody.
+
+A **reading**. A panel costs about 8 bytes. The differences start over in each sector, so any sector can be read on
+its own:
+
+```
+u32  polled at
+u8   bit 0 from the meters, 1 has site values, 2 has PVS time, 3 has panels, 4 some panels have flags
+u8   bit 0 solar kW, 1 grid kW, 2 home kW, 3 solar kWh, 4 grid kWh, 5 home kWh: which site values there are
+sv   PVS time - polled at                                          if bit 2
+sv   each kW, then each kWh - the same one before it in this sector
+     the rest only if bit 3:
+sv   measured at - polled at                                       the time that most panels share
+u8   n, then n bytes: bit i = panel id i has a new measurement
+n    bytes: bit i = panel id i starts with flags                   if bit 4
+     each panel by id:
+u8     flags: bit 0 no power, 1 no lifetime, 2 no temperature, 3 no volts, 4 own time
+sv     its own time - the shared one                               if its bit 4
+sv     power
+sv     lifetime kWh, 0.1 degrees C, 0.1 V: each - the one before it in this sector
+```
+
+A **day**. Its first 40 bytes are all that totals and scales need:
+
+```
+u32  start           u8  hours (23 to 25)     u8  full hours
+u16  flags: 1 solar, 2 home, 4 grid, 8 estimated, 16 hours have flags of their own, 32 panels, 64 best hour
+i40  solar, home, grid                        u8  0
+u32  best hour       u32 highest panel power  u32 best panel     u32 site readings
+u8   flags of all hours, or one byte for each hour (kHour... in records.hpp)
+     each hour: uv solar, uv home, sv grid; grid is left out where it is home - solar
+u8   n, then n bytes: bit i = panel id i had a reading             if there are panels
+u8   bit 0 n bytes follow for the estimated ones, 1 n bytes for those without a known energy
+sv   each known energy - the one before it
+```
+
+The **state**, 3656 bytes, always complete:
+
+```
+u16  sectors of the state, the days and the readings
+u8   1 = a grid counter has been seen         u8  number of panels
+64   bytes the PVS's address from the settings, 64 bytes where it last answered
+8 x  24 bytes: model names
+64 x u16 model  24 bytes serial  u32 first seen  u32 last seen  i32 power  i64 lifetime kWh  i16 0.1 degrees C
+     u16 0.1 V  u16 which of these four are known (bits 0 to 3)
+```
+
+A panel's last reading in the state only matters once it has been silent for a day; for the others the readings have
+newer ones.
+
+| Simulated counters | Readings | 230 sectors hold | Day record | 380 sectors hold |
+| --- | --- | --- | --- | --- |
+| 20 panels, June | 37 KB a day, up to 292 B each | 24.6 days | 240 to 256 B | 15.6 years |
+| 20 panels, December | 29 KB | 32.2 days | 228 to 240 B | 17.7 years |
+| 48 panels, June | 75 KB, up to 628 B | 12.2 days | 332 to 340 B | 12.5 years |
+| 48 panels of 420 W, big home, June | 79 KB | 11.7 days | 356 to 364 B | 11.4 years |
+| 64 serials (48 + 16 replaced, all reporting) | 109 KB, up to 824 B | 8.4 days | 408 to 416 B | 9.4 years |
+
+One sector of each ring is always the one being erased or filled, so 230 and 380 count. Sizes include the
+8-byte header. **A day record of 48 panels must stay at or below 408 bytes**: then 10 fit in a sector and
+380 sectors hold 10.4 years. A day with an outage has a byte of flags per hour and a stored grid value for
+some; only if every single day were like that would 48 panels keep 8.3 years.
+
+**Finding a time.** The partition is mapped into memory, so records are read in place. `seek()` looks
+at the headers of one log (under 400) and starts at the right sector. A year or lifetime chart decodes
+only day totals, but checks the crc of every record: 1.3 MB for ten years, 34 ms on the emulated board.
+
+**Power cuts.** A write that is cut leaves the 256-byte pages before it done; in the page being written any
+of the bits may be missing. An erase that is cut may leave anything. A torn record has a wrong crc: it is
+skipped and the next record starts a new sector. A torn sector header makes the sector count as empty; sectors
+are always erased before use. After a start, a newest sector without a single good record is used again, so cuts in a
+row cannot eat up the ring. A record that does not read back right is written again; if both copies turn out to be
+good, the second one is skipped.
+
+`tests/test_power_cuts.cpp` simulates this for the whole store: 3 days with a time change, an outage and bad reads
+over midnight and a new panel, cut at every write and erase, 5 kinds of damage each, and a second cut during the
+recovery for one in five. 2,532 runs: each ends with the days, hours and panels of an uncut run, or of one without the
+reading that was being stored.
+
+**Wrong clock.** `drop_after` first writes a state without panel readings from the future, or a panel would seem
+silent until that day. Then it withdraws records that lie in the future by clearing one byte each, newest first, **day
+records before readings**. The other way round, a cut in between left a day closed for good with only part of its
+readings. The same test covers it: 2,634 runs, none wrong.
+
+**Wear.** A reading sector is erased once per trip around the ring: every 11.7 days, about 310 times
+in 10 years. Flash is rated for 100,000.
+
+**Versions.** Each sector has its format's version. New firmware must read all older ones; a new
+version starts with the next sector. Unknown versions are skipped, never erased early.
+
+**A backup** is `esptool read-flash 0x198000 0x268000 history.bin`; `write-flash 0x198000` puts it back, also on
+another board. Over the network, `/export/hours.csv` and `/export/panel-days.csv` have everything kept for years.
+
+## 3. Memory
+
+Measured on the emulated classic ESP32 (the smallest one: 520 KB RAM, no PSRAM), with the real Wi-Fi driver, mDNS,
+the stacks above, a static block as big as all of solar_core, a poll of 48 panels over TLS every few
+seconds, and whole page loads by several browsers at once:
+
+| Free heap | Bytes |
+| --- | --- |
+| at rest | 140,000 to 152,000, largest block 110,592 |
+| lowest, 1 browser and polls | 96,708 |
+| lowest, 4 browsers and polls | 80,820; largest block never below 69,632 |
+| lowest, 8 browsers and polls | 68,232; largest block never below 65,536 |
+
+No allocation failed. One TLS request needs 20 to 22 KB for its short life, which these numbers include. What is
+left is the reserve for slow radio links, where more Wi-Fi buffers wait: at most 26 KB for sending and 51 KB for
+receiving. Eight browsers loading at once is more than the board serves well: one of 600 requests timed out after 30 s.
+
+| solar_core, static (sizes from the ESP32's compiler) | Bytes |
+| --- | --- |
+| `HistoryStore`, with 10.1 KB of `EnergyEngine` and 9.8 KB of scratch records | 27,568 |
+| `Readings`, what one poll gathers | 7,224 |
+| `Dashboard`, `Sessions`, form buffer | 4,053 |
+| `PvsClient`, `Logger`, `LiveFeed`, `PvsWorker`, `VarsParser`, `Settings` and the rest | 1,590 |
+| **All** | **40,435** |
+
+Each browser connection may hold 2,880 bytes that are on their way (`CONFIG_LWIP_TCP_SND_BUF_DEFAULT`), half of
+ESP-IDF's default. The finished firmware has Ethernet in the emulator; with a full history and 4 browsers that loaded
+200 pages in 4 minutes, it had 131,748 bytes free at the lowest in one run and 134,356 in another, and no failed
+allocation.
+
+Nothing grows with the length of the history or a reply, and solar_core allocates nothing. **Stack** is what to watch:
+
+- The web task had 3,260 (esp32), 2,924 (esp32s3, with a short history) and 3,832 (esp32c3) of its 8,192 bytes left
+  after every method at every address, with 48 panels and 11 years of history. At least 1.5 KB must stay
+  free. `Out` alone takes 1.0 KB, so there must never be two at a time: `send_json_error` works without one.
+- No function there keeps a `ReadingRecord` (2.7 KB) or `DayRecord` (1.6 KB) of its own: use the store's.
+- The PVS task had 2,564 (esp32), 2,836 (esp32s3) and 2,484 (esp32c3) of its 10,240 bytes left after connection
+  tests, which take the most; with polls only, 4,180 (esp32).
+
+`/api/panels/<sn>` and the seven-day average need two passes over the same records (first the peak or the
+count, then the values) where JSON puts a sum before its parts. That is cheaper than a buffer.
+
+**Flash.** The app is 1,023 KB (esp32), 1,018 (esp32s3), 1,080 (esp32c3) and 1,166 KB (esp32c6) of 1,472.
+
+## 4. Numbers as Python prints them
+
+`json_number(n, decimals)` prints `n / 10^decimals` from the whole number: strip trailing zeros but keep
+one decimal (`3.0`); below 0.0001 use Python's exponent form (`5e-05`, `1.2e-05`); zero is `0.0`. Watts are
+the same whole number with 3 decimals instead of 6. Compared with `json.dumps(round(x, 6))` for 1.4 million
+values up to 10^9: no difference. Three places where Python has its own type:
+
+- `power_w` is the integer `0` for a panel that isn't reporting, else a decimal number.
+- Sums of nothing (`total_power_w`, `today_kwh` of `/api/panels`) are `0.0`.
+- `energy_mix` is an integer, rounded half to even (`percent()`).
+
+Members come in Python's order, with `", "` and `": "`.
+
+## 5. The PVS side
+
+- **Requests.** `request_allowed()` is checked by the firmware's connection code itself, before a connection is
+  opened: a plain GET of the login or of variables by name. There is no function that sends anything else.
+- **Session.** Every poll starts with a new login, so the serial is checked each time, not only when a session
+  has ended. The session id goes back to the PVS in a header line; one with a character that could end that line
+  is refused.
+- **Password.** Only `PvsClient::login()` builds the header with it, and it asks for the serial number itself just
+  before. A search asks for serial numbers only. A device that pretends to be the PVS would have to know the last
+  five characters of the serial, which are the password. The PVS's certificate vouches for nothing, so somebody who
+  controls the home network could still listen in between, as with the Python app.
+- **Encryption.** ESP-IDF 6 offers TLS 1.2 with ECDHE only. A PVS that has only the older RSA or DHE key exchange could
+  not be read; that is unknown until a board meets a real one. The way out would be ESP-IDF 5.5, which has both.
+- **When.** As the Python app: 45 s after each 5-minute mark, again after 1, 2 and 5 minutes, a search after 3
+  minutes of failures, live readings at most every 4 s while someone has Home open.
+- **Search.** 4 addresses at a time, half a second each: a home network of 254 takes 32 s, the most (1024) 2 minutes.
+  The addresses that answer on port 443 are asked for their serial one after the other.
+- **Clock.** The chip's clock starts in 1970 after a power cut and goes on through a restart, so it counts as set
+  when it is later than the firmware's build. Internet time first. Without it, the PVS's own time sets an unset clock, and
+  corrects one that has had no internet time for a day and is over 30 s off. Never to a time before the firmware was
+  built, and never to one more than 10 minutes before the newest stored reading: then the PVS's clock may be the wrong
+  one. An unset clock stays unset in that case, and the board waits for internet time.
+- **Readings from the future** (over 10 minutes) mean that the clock was wrong when they were stored, or is now. They are
+  dropped only when internet time came within the last day and the PVS's time agrees with it: two clocks that know nothing
+  of each other. The PVS alone is not enough, because the board's clock may have been set from it. Until then every poll
+  fails and says why. So a wrong PVS clock cannot delete good history.
+
+## 6. The firmware (`main/`)
+
+**Start.** Watch, settings from NVS, then one of two modes. They share the web server, never the sites:
+
+| | Normal | Setup |
+| --- | --- | --- |
+| When | settings are complete | they aren't, or BOOT was held for 5 s |
+| Network | the home's Wi-Fi, as `solar-monitor.local` | its own: "Solar Monitor setup", password `solarpanels`, 2 phones at most |
+| Answers | `Dashboard` | `SetupSite` |
+| Also runs | history, PVS task, internet time | a DNS server that answers every name with the board's address, so that phones open the page |
+| Ends | | settings saved, or 10 minutes without a request when settings are complete: restart |
+
+- BOOT is GPIO 0 on the esp32 and esp32s3, GPIO 9 on the others. It counts only after it was seen released once,
+  because some boards (and the emulator) always read "pressed". It is read while the board runs; held during a
+  reset it would start the chip's own loader. The wish for setup mode is kept in RTC memory over the restart, so
+  after a power cut the board is in normal mode.
+- A lost home network never opens the setup network: anyone could cause that.
+- The Wi-Fi names for the setup page are scanned once, before the board's own network starts.
+- The setup password is the same for every board. With WPA3 it still encrypts each phone's traffic, so nobody
+  nearby can read the home's Wi-Fi password while it is typed in.
+- The board runs from a USB charger, so its radio never sleeps: power saving slows the dashboard.
+- Saving makes a new secret for the dashboard's cookies, so it signs everybody out.
+- NVS is erased only when saving settings fails otherwise, never at the start.
+- `HistoryStore::open()` runs before the other tasks start. With a full partition the emulated board is ready 0.4 s
+  later than with an empty one.
+
+**Restarts** (`watch::require`), because nobody is there to do it:
+
+| When | For |
+| --- | --- |
+| no address on the home network | 30 minutes |
+| no poll was started (`PvsWorker::stuck`) | 17 minutes |
+| the largest free block of memory is below 20 KB | 5 minutes |
+| the web server's task does nothing at all | 3 minutes |
+| a step of the PVS task hangs (the chip's own watchdog; `Transport` feeds it at each network step) | 1 minute |
+
+**Web server.** 11 browser connections and 9 other sockets, of which the search for the PVS uses up to 4 at a time.
+Every answer closes its connection, and one that was never used is closed after 10 s: browsers open some in advance,
+and each holds a socket that somebody else needs. The other 9 sockets: 3 of the web server itself, 2 for DNS and
+internet time, 4 for the PVS.
+
+- Browsers ask over 6 connections each, and 8 can wait beside the one being answered. With 4 browsers at once some are
+  turned away and ask again: computers and phones after a second, the emulator's network after 6, 18 and 42 s. So in the
+  emulator about 2 in 100 requests take over 5 s, and once in a while one goes over the 30 s that `load_test.py` waits.
+  24 waiting places end that, but then the lowest free heap is 106 KB instead of 129.
+- The status line and all headers go out as one piece, so a short answer takes two packets, not fifteen.
+- `Response` stops after 15 s per answer, for CSV per day, and a request must have arrived 15 s after its first byte. A
+  network step that is under way then may take 5 s more. The connection test runs on the PVS task and has a limit of its
+  own.
+- One task means that a long answer holds up the others: the panels' CSV of 11 years with 48 panels is 8.4 MB and
+  takes 26 s in the emulator. A browser that took 4 minutes for it got the whole file, and the polls went on.
+- For the test, hand the request over with `httpd_req_async_handler_begin`. The sweep for unused connections
+  must leave that socket alone, and the handler must not "fail" then, which would close it.
+
+**Logs** never show a password or a whole serial number (`masked_serial`).
+
+### What can change what
+
+- Anyone on the home network, when sign-in is off: read the dashboard, start a connection test. Nothing else: the
+  only POST addresses are `/login`, `/logout` and `/api/check`, and none of them writes a setting.
+- Settings: only with the board in hand (BOOT, or USB), and on its own network. Whoever is in range at that
+  moment and knows the password from the manual could fill in the form first.
+- A device on the home network that means harm can keep the web server busy with requests that never end, 20 s for each.
+  Others then wait for the dashboard, but the polls go on and the board does not restart.
+- A web page elsewhere: nothing. Host names other than an IP address, `localhost` or `.local` are refused, and a
+  POST must come from the board's own page.
+- Sign-in cookies have an end that is part of their signature. One that ends more than 7 days from now is refused too:
+  while the clock is not set the board thinks it is 1970, and cookies that ended long ago would count again. Signing in
+  works meanwhile, but only until the clock is set.
+- Whoever holds the board can read the Wi-Fi password, the serial and the dashboard's username and password from its
+  flash. `esptool erase-flash` before giving it away.
+
+## 7. The build
+
+`build.sh` runs ESP-IDF v6.1.1 in Docker. The repository is mounted read-only; a build writes only `dist/`,
+`managed_components/` and its cache volume.
+
+- **One file from address 0** holds the bootloader, the partition table and the app, with the gaps filled. The settings
+  (`nvs`), the crash report and the history come after the app, so an update leaves them alone. That is why the
+  **offsets in `partitions.csv` must never change**.
+- ESP-IDF applies `sdkconfig.defaults` only to a new `sdkconfig`. The build keeps a checksum of the defaults and starts
+  a new one when they change.
+- The one managed component (mDNS) has a pinned version, so ESP-IDF's lock file stays in the build folder: there would
+  be one per chip that only repeats it.
+- The firmware has the version number of the Python app, whose dashboard files it contains, compressed.
+
+Why `sdkconfig.defaults` differs from ESP-IDF's own:
+
+| Setting | Reason |
+| --- | --- |
+| TLS: client only, 16 KB to receive, dynamic buffers | the PVS may send full 16 KB records; the buffer exists only while one is read. No certificate bundle, as the PVS's certificate vouches for nothing |
+| no IPv6 | the PVS and the search need IPv4 only |
+| 20 sockets, 8 connections waiting | 11 for browsers and 9 others. The queue must not be smaller than the web server's backlog: lwIP resets connections that have no room |
+| 32 TCP connections, short times for closed ones | every answer closes its connection |
+| 2,880 bytes to send per connection, 16 Wi-Fi buffers to send | both half of the usual: a few slow phones can hold 26 KB at most. The 32 for receiving stay, clearly more than browser connections and backlog together (19) |
+| 2 KB of request headers | phones send the cookies of other pages at the same address |
+| mDNS: one service, no console | only the name is announced |
+| restart after a crash or hang, report in flash | nobody is there to do it |
+
+The emulator's settings (`sdkconfig.qemu*`) use Ethernet instead of Wi-Fi and add `/probe`, which reports memory. It gets
+16 Ethernet buffers, as it drops frames under load with 4. mDNS must not name the Wi-Fi interfaces: that alone links the
+Wi-Fi driver, whose calibration never ends on the emulated esp32c3. The emulated esp32s3 has no USB console, and waiting
+for its clock hangs the start. The emulated esp32s3 and esp32c3 also show old contents of mapped flash after a write, so
+there `HistoryFlash` maps the partition again each time.
+
+## 8. The tests
+
+| Test | Checks |
+| --- | --- |
+| `make -j test host headers` in `components/solar_core` | each source file by itself, with ASan and UBSan; every fixture of `solar_monitor/dev/fixtures` cut in two at every byte; random bytes for every decoder; power cuts; that each header compiles alone |
+| `tools/compare_energy.py` | the energy math against the Python app's (section 1) |
+| `tools/contract_test.py` | every answer against the Python app's (below) |
+| `tools/web_test.py` | a running board against the Python app's web server: every method at every address, headers, host names, files; a request that never ends |
+| `tools/load_test.py` | a running board with several browsers at once |
+
+GitHub Actions runs the first three and builds the firmware for all four chips. The other two need the emulator
+(`./build.sh qemu`) or a board. The number to watch there is the lowest free heap with 4 browsers: 120 KB on the
+emulator's Ethernet, because Wi-Fi takes about 57 KB more and at least 60 KB should stay free.
+
+**The contract test** makes one history, gives it to the Python app and to `tests/host` (all of solar_core over a
+simulated flash, with the commands that `host.cpp` lists on stdin), asks both for every address at the same moments, and
+compares the JSON: same members, same order, same types, kWh within 0.000002, everything else equal. It clears the Python
+app's `api.scales._scale_cache` before each question, because the board works the scales out every time. At the end of
+each case the board restarts and must give every answer again, byte for byte. Where the table in section 1 says that the
+answers differ, it checks for the board's own.
+
+1. **Normal days**: June and December, 20 and 48 panels; every range, previous and next; each hour of one day.
+2. **Night**: resting, no new panel readings, panel values from the evening; sunrise with panels waking one by one.
+3. **New install**: nothing yet; first poll failed (offline); one reading; a panel's first reading; first day, week, month.
+4. **Outages**: a 20-minute restart; 6 hours; over midnight; 4 days, with panels that stopped on different days.
+5. **Offline now**: 19, 21 minutes and 25 hours after the last reading.
+6. **Daylight saving**: both changes, each with an outage across the change; the 23- and 25-hour day charts.
+7. **Resets**: solar, home and grid counters each alone and together; at 3:00 and 23:58; one panel's; a counter that
+   started over and later passes nine tenths of its old value.
+8. **Bad reads**: 1, 3, 7 and 24 in a row, zero or tiny; solar only, home only, all; across midnight; as
+   the very first reading, also of a nearly new counter; still going on when asked; for 3 hours (a reset here); one panel's; a panel's
+   evening reading that comes after its day was written.
+9. **Missing values**: `nan` for each site value in turn; solar meter only (no home, no grid); a panel's day
+   without any energy value.
+10. **Change of source**: live data to meters and back, with and without an outage of 2 days.
+11. **Panels**: dead for 1, 23, 25, 47 and 49 h; producing 0 for 24 h of sun (red) and just less; replaced
+    (number passes on after 24 h, not before); added; two replaced at once; 48 panels, 16 replaced; red
+    again only after more sun when few readings were kept over a restart.
+12. **Home below zero**: now, this week only, 6 days 23 hours ago, 8 days ago.
+13. **Scales**: the floor of a new install; best hour in an estimated hour; best day 730 and 731 days ago.
+14. **Numbers**: values below 0.0001, whole numbers, 6 decimals, counters above 100,000 kWh.
+15. **Power cuts**: at every write and erase of a day with a change of day, bad reads and a new panel, then
+    the same answers as without the cut, at most one reading short.
+16. **Full rings**: 13 years of days; the first day moves on, answers stay right.
+17. **Settings**: another time zone (no hour counted twice), another PVS address, sign-in on.
+18. **Web**: every status code and header of `tests/test_web.py` and `test_auth.py` that applies.

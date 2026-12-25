@@ -1,0 +1,188 @@
+#include "solar/setup.hpp"
+
+#include <string>
+
+#include "expect.hpp"
+#include "fake_response.hpp"
+#include "solar/timezone.hpp"
+
+using namespace solar;
+
+namespace {
+
+constexpr std::string_view kGood =
+    "wifi_name=Home+Net&wifi_password=made-up-pass&serial=+ZT000000000000X1234+&pvs_address=&site_name=&"
+    "zone=America%2FLos_Angeles&username=&password=";
+
+Settings saved() {
+    Settings settings;
+    EXPECT(!read_setup_form(kGood, settings));
+    return settings;
+}
+
+std::string with(std::string_view name, std::string_view value) {
+    std::string form(kGood);
+    const size_t start = form.find(std::string(name) + "=") + name.size() + 1;
+    return form.replace(start, form.find('&', start) - start, value);
+}
+
+bool has(const std::string& text, std::string_view part) { return text.find(part) != std::string::npos; }
+
+void test_a_good_form() {
+    EXPECT(!Settings().complete());
+    const Settings settings = saved();
+    EXPECT(settings.complete());
+    EXPECT(settings.wifi_name.view() == "Home Net");
+    EXPECT(settings.wifi_password.view() == "made-up-pass");
+    EXPECT(settings.serial.view() == "ZT000000000000X1234");
+    EXPECT(settings.site_name.view() == "Our Solar");
+}
+
+void test_what_is_refused() {
+    const auto refused = [](const std::string& form) {
+        Settings settings;
+        return read_setup_form(form, settings) != nullptr;
+    };
+    EXPECT(refused(""));
+    EXPECT(refused(with("wifi_name", "")));
+    EXPECT(refused(with("wifi_name", std::string(33, 'x'))));
+    EXPECT(!refused(with("wifi_name", std::string(32, 'x'))));
+    EXPECT(!refused(with("wifi_password", "")));
+    EXPECT(refused(with("wifi_password", "1234567")));
+    EXPECT(!refused(with("wifi_password", std::string(63, 'x'))));
+    EXPECT(refused(with("wifi_password", std::string(64, 'x'))));
+    EXPECT(refused(with("wifi_password", std::string(65, 'x'))));
+    EXPECT(refused(with("serial", "1234")));
+    EXPECT(!refused(with("serial", "X1234")));
+    EXPECT(refused(with("serial", "X12-34")));
+    EXPECT(refused(with("serial", std::string(24, '1'))));
+    EXPECT(refused(with("zone", "")));
+    EXPECT(refused(with("zone", "America%2FSt_Johns")));
+    EXPECT(refused(with("username", "family")));
+    EXPECT(refused(std::string(kGood) + "secret"));
+    EXPECT(!refused(with("username", "family") + "secret"));
+}
+
+void test_the_pvs_address_is_on_the_home_network() {
+    const auto accepted = [](std::string_view address) {
+        Settings settings;
+        return !read_setup_form(with("pvs_address", address), settings);
+    };
+    for (const char* address : {"192.168.1.50", "10.0.2.2:18443", "172.16.0.1", "172.31.255.255", "pvs.local",
+                                "my-pvs.local:443"}) {
+        EXPECT(accepted(address));
+    }
+    for (const char* address : {"8.8.8.8", "172.32.0.1", "172.15.0.1", "192.169.1.1", "pvs.example.com", ".local",
+                                "192.168.1.50:", "192.168.1.50:0", "192.168.1.50:65536", "192.168.1.50:99999999999",
+                                "evil.example/x.local", "192.168.1.50/x"}) {
+        EXPECT(!accepted(address));
+    }
+}
+
+void test_blank_passwords_stay_with_their_name() {
+    Settings settings = saved();
+    EXPECT(!read_setup_form(with("wifi_password", ""), settings));
+    EXPECT(settings.wifi_password.view() == "made-up-pass");
+    std::string other = with("wifi_password", "");
+    other.replace(other.find("Home+Net"), 8, "Open+Net");
+    EXPECT(!read_setup_form(other, settings));
+    EXPECT(settings.wifi_password.empty());
+
+    EXPECT(!read_setup_form(with("username", "family") + "secret", settings));
+    EXPECT(!read_setup_form(with("username", "family"), settings));
+    EXPECT(settings.password.view() == "secret");
+    EXPECT(read_setup_form(with("username", "parents"), settings));
+    settings = saved();
+    EXPECT(!read_setup_form(kGood, settings));
+    EXPECT(settings.password.empty());
+}
+
+Settings g_saved;
+bool g_can_save = true;
+bool save(const Settings& settings) {
+    if (g_can_save) g_saved = settings;
+    return g_can_save;
+}
+
+struct Site {
+    Settings settings;
+    Text<33> networks[2] = {Text<33>("Caf\xC3\xA9 <1>"), Text<33>("Home Net")};
+    SetupSite site{settings, {networks, 2}, "http://192.168.4.1", "http://solar-monitor.local", save};
+    FakeResponse response;
+
+    bool ask(Method method, std::string_view target, std::string_view host, std::string_view body = "",
+             std::optional<std::string_view> origin = std::nullopt) {
+        response = {};
+        Request request;
+        request.method = method;
+        request.target = target;
+        request.host = host;
+        request.body = body;
+        request.origin = origin;
+        return site.answer(request, response);
+    }
+};
+
+void test_the_page() {
+    Site site;
+    EXPECT(!site.ask(Method::kGet, "/", "192.168.4.1"));
+    EXPECT(site.response.status == 200);
+    EXPECT(has(site.response.body, "<option value=\"Caf\xC3\xA9 &lt;1&gt;\">"));
+    EXPECT(has(site.response.body, "<option value=\"America/Los_Angeles\">"));
+    EXPECT(!has(site.response.body, "keep the saved password"));
+    EXPECT(!has(site.response.body, "role=\"alert\">"));
+}
+
+void test_other_addresses_lead_to_the_page() {
+    Site site;
+    for (const char* target : {"/generate_204", "/hotspot-detect.html", "/api/now", "/?x"}) {
+        EXPECT(!site.ask(Method::kGet, target, "192.168.4.1"));
+        EXPECT(site.response.status == 303 && site.response.headers == "Location: http://192.168.4.1/\r\n");
+    }
+    site.ask(Method::kGet, "/", "captive.apple.com");
+    EXPECT(site.response.status == 303);
+}
+
+void test_only_its_own_form_saves() {
+    Site site;
+    EXPECT(!site.ask(Method::kPost, "/", "192.168.4.1", kGood, "http://evil.example"));
+    EXPECT(!site.ask(Method::kPost, "/", "evil.example", kGood, "http://evil.example"));
+    EXPECT(!site.ask(Method::kPost, "/save", "192.168.4.1", kGood));
+    EXPECT(!site.ask(Method::kOther, "/", "192.168.4.1", kGood));
+    EXPECT(!g_saved.complete());
+    EXPECT(site.ask(Method::kPost, "/", "192.168.4.1", kGood, "http://192.168.4.1"));
+    EXPECT(g_saved.complete());
+    EXPECT(has(site.response.body, "http://solar-monitor.local"));
+}
+
+void test_a_mistake_keeps_what_was_typed_but_saves_nothing() {
+    Site site;
+    site.settings = saved();
+    EXPECT(!site.ask(Method::kPost, "/", "192.168.4.1", with("serial", "%22%3E1") + "&site_name=x"));
+    EXPECT(!g_saved.complete());
+    EXPECT(has(site.response.body, "The serial number of the PVS has 5 to 23 letters and digits."));
+    EXPECT(has(site.response.body, "value=\"&quot;&gt;1\""));
+    EXPECT(has(site.response.body, "keep the saved password of Home Net"));
+    EXPECT(!has(site.response.body, "made-up-pass"));
+}
+
+void test_a_board_that_cannot_save_says_so() {
+    Site site;
+    g_can_save = false;
+    EXPECT(!site.ask(Method::kPost, "/", "192.168.4.1", kGood));
+    EXPECT(has(site.response.body, "could not save the settings"));
+}
+
+}
+
+int main() {
+    test_a_good_form();
+    test_what_is_refused();
+    test_the_pvs_address_is_on_the_home_network();
+    test_blank_passwords_stay_with_their_name();
+    test_the_page();
+    test_other_addresses_lead_to_the_page();
+    test_a_mistake_keeps_what_was_typed_but_saves_nothing();
+    test_only_its_own_form_saves();
+    test_a_board_that_cannot_save_says_so();
+}

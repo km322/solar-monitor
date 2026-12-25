@@ -1,0 +1,310 @@
+#include "solar/records.hpp"
+
+#include <algorithm>
+
+#include "bytes.hpp"
+
+namespace solar {
+namespace {
+
+constexpr uint8_t kFromMeters = 1, kHasSite = 2, kHasPvsTime = 4, kHasPanels = 8, kSomeIncomplete = 16;
+constexpr uint8_t kNoPower = 1, kNoLifetime = 2, kNoTemperature = 4, kNoVolts = 8, kOwnTime = 16;
+constexpr uint8_t kEstimatedPanels = 1, kUnknownPanels = 2;
+constexpr int64_t kMaxTime = UINT32_MAX;
+constexpr Micro kMaxDay = (Micro{1} << 39) - 1;
+
+class PanelSet {
+   public:
+    void add(int id) { bits_ |= uint64_t{1} << id; }
+    bool has(int id) const { return bits_ >> id & 1; }
+    bool empty() const { return bits_ == 0; }
+    int bytes() const {
+        int count = 0;
+        while (count < 8 && bits_ >> (8 * count)) ++count;
+        return count;
+    }
+    void write(ByteWriter& out, int bytes) const { out.fixed(bits_, bytes); }
+    void read(ByteReader& in, int bytes) { bits_ = in.fixed(bytes); }
+
+   private:
+    uint64_t bits_ = 0;
+};
+
+uint32_t most_common_time(const ReadingRecord& reading) {
+    uint32_t common = 0;
+    int most = 0;
+    for (int i = 0; i < reading.panel_count; ++i) {
+        const uint32_t time = reading.panels[i].measured;
+        int same = 0;
+        for (int j = 0; j < reading.panel_count; ++j) same += reading.panels[j].measured == time;
+        if (same > most) {
+            most = same;
+            common = time;
+        }
+    }
+    return common;
+}
+
+uint8_t incomplete(const PanelSample& panel, uint32_t common_time) {
+    uint8_t flags = 0;
+    if (!panel.power_kw) flags |= kNoPower;
+    if (!panel.lifetime_kwh) flags |= kNoLifetime;
+    if (!panel.temp_c10) flags |= kNoTemperature;
+    if (!panel.dc_volts10) flags |= kNoVolts;
+    if (panel.measured != common_time) flags |= kOwnTime;
+    return flags;
+}
+
+void write_panels(ByteWriter& out, const ReadingRecord& reading, const SectorValues& previous,
+                  uint32_t common_time, const PanelSet& flagged) {
+    PanelSet reporting;
+    for (int i = 0; i < reading.panel_count; ++i) reporting.add(reading.panels[i].id);
+    out.signed_varint(int64_t{common_time} - reading.polled);
+    out.fixed(reporting.bytes(), 1);
+    reporting.write(out, reporting.bytes());
+    if (!flagged.empty()) flagged.write(out, reporting.bytes());
+    for (int i = 0; i < reading.panel_count; ++i) {
+        const PanelSample& panel = reading.panels[i];
+        const auto& before = previous.panels[panel.id];
+        if (flagged.has(panel.id)) out.fixed(incomplete(panel, common_time), 1);
+        if (panel.measured != common_time) out.signed_varint(int64_t{panel.measured} - common_time);
+        if (panel.power_kw) out.signed_varint(*panel.power_kw);
+        if (panel.lifetime_kwh) out.signed_varint(*panel.lifetime_kwh - before.lifetime_kwh);
+        if (panel.temp_c10) out.signed_varint(*panel.temp_c10 - before.temp_c10);
+        if (panel.dc_volts10) out.signed_varint(*panel.dc_volts10 - before.dc_volts10);
+    }
+}
+
+bool read_panels(ByteReader& in, bool some_flagged, SectorValues& previous, ReadingRecord& reading) {
+    const auto common_time = static_cast<uint32_t>(in.difference(reading.polled, 0, kMaxTime));
+    const auto bytes = static_cast<int>(in.fixed(1));
+    if (bytes > 8) return false;
+    PanelSet reporting, flagged;
+    reporting.read(in, bytes);
+    if (some_flagged) flagged.read(in, bytes);
+    for (int id = 0; id < kMaxPanels; ++id) {
+        if (!reporting.has(id)) continue;
+        PanelSample& panel = reading.panels[reading.panel_count++];
+        auto& before = previous.panels[id];
+        const auto missing = static_cast<uint8_t>(flagged.has(id) ? in.fixed(1) : 0);
+        panel = PanelSample{};
+        panel.id = static_cast<uint8_t>(id);
+        panel.measured =
+            missing & kOwnTime ? static_cast<uint32_t>(in.difference(common_time, 0, kMaxTime)) : common_time;
+        if (!(missing & kNoPower))
+            panel.power_kw = static_cast<int32_t>(in.difference(0, INT32_MIN, INT32_MAX));
+        if (!(missing & kNoLifetime)) {
+            before.lifetime_kwh = in.difference(before.lifetime_kwh, -kMaxStored, kMaxStored);
+            panel.lifetime_kwh = before.lifetime_kwh;
+        }
+        if (!(missing & kNoTemperature)) {
+            before.temp_c10 = static_cast<int16_t>(in.difference(before.temp_c10, INT16_MIN, INT16_MAX));
+            panel.temp_c10 = before.temp_c10;
+        }
+        if (!(missing & kNoVolts)) {
+            before.dc_volts10 = static_cast<uint16_t>(in.difference(before.dc_volts10, 0, UINT16_MAX));
+            panel.dc_volts10 = before.dc_volts10;
+        }
+    }
+    return true;
+}
+
+uint8_t stored_flags(const HourRecord& hour) {
+    constexpr uint8_t kAll = kHourSolar | kHourHome | kHourGrid;
+    const bool derived = (hour.flags & kAll) == kAll && hour.grid == hour.home - hour.solar;
+    return derived ? hour.flags | kHourGridDerived : hour.flags;
+}
+
+void write_panel_days(ByteWriter& out, const PanelDayRecord (&panels)[kMaxPanels]) {
+    PanelSet reported, estimated, unknown;
+    for (int id = 0; id < kMaxPanels; ++id) {
+        if (!panels[id].reported) continue;
+        reported.add(id);
+        if (panels[id].estimated) estimated.add(id);
+        if (!panels[id].known) unknown.add(id);
+    }
+    out.fixed(reported.bytes(), 1);
+    reported.write(out, reported.bytes());
+    out.fixed((estimated.empty() ? 0 : kEstimatedPanels) | (unknown.empty() ? 0 : kUnknownPanels), 1);
+    if (!estimated.empty()) estimated.write(out, reported.bytes());
+    if (!unknown.empty()) unknown.write(out, reported.bytes());
+    int32_t before = 0;
+    for (const PanelDayRecord& panel : panels) {
+        if (!panel.reported || !panel.known) continue;
+        out.signed_varint(int64_t{panel.energy} - before);
+        before = panel.energy;
+    }
+}
+
+bool read_panel_days(ByteReader& in, PanelDayRecord (&panels)[kMaxPanels]) {
+    const auto bytes = static_cast<int>(in.fixed(1));
+    if (bytes > 8) return false;
+    PanelSet reported, estimated, unknown;
+    reported.read(in, bytes);
+    const uint64_t maps = in.fixed(1);
+    if (maps & kEstimatedPanels) estimated.read(in, bytes);
+    if (maps & kUnknownPanels) unknown.read(in, bytes);
+    int32_t before = 0;
+    for (int id = 0; id < kMaxPanels; ++id) {
+        PanelDayRecord& panel = panels[id];
+        panel.reported = reported.has(id);
+        panel.known = panel.reported && !unknown.has(id);
+        panel.estimated = panel.reported && estimated.has(id);
+        if (panel.known)
+            before = panel.energy = static_cast<int32_t>(in.difference(before, INT32_MIN, INT32_MAX));
+    }
+    return true;
+}
+
+}
+
+size_t encode_reading(const ReadingRecord& reading, SectorValues& previous, uint8_t* out, size_t room) {
+    const SiteReading site = reading.site.value_or(SiteReading{});
+    const std::optional<Micro> powers[] = {site.solar_kw, site.grid_kw, site.home_kw};
+    const std::optional<Micro> counters[] = {site.solar_kwh, site.grid_kwh, site.home_kwh};
+    const uint32_t common_time = most_common_time(reading);
+    PanelSet flagged;
+    for (int i = 0; i < reading.panel_count; ++i) {
+        if (incomplete(reading.panels[i], common_time)) flagged.add(reading.panels[i].id);
+    }
+    uint8_t flags = site.source == Source::kMeters ? kFromMeters : 0;
+    if (reading.site) flags |= kHasSite;
+    if (site.pvs_time) flags |= kHasPvsTime;
+    if (reading.panel_count) flags |= kHasPanels;
+    if (!flagged.empty()) flags |= kSomeIncomplete;
+    uint8_t present = 0;
+    for (int i = 0; i < 3; ++i) present |= (powers[i] ? 1 << i : 0) | (counters[i] ? 8 << i : 0);
+
+    ByteWriter writer(out, room);
+    writer.fixed(reading.polled, 4);
+    writer.fixed(flags, 1);
+    writer.fixed(present, 1);
+    if (site.pvs_time) writer.signed_varint(*site.pvs_time - reading.polled);
+    for (const auto& power : powers) {
+        if (power) writer.signed_varint(*power);
+    }
+    for (int i = 0; i < 3; ++i) {
+        if (counters[i]) writer.signed_varint(*counters[i] - previous.site_kwh[i]);
+    }
+    if (reading.panel_count) write_panels(writer, reading, previous, common_time, flagged);
+    if (!writer.size()) return 0;
+
+    for (int i = 0; i < 3; ++i) previous.site_kwh[i] = counters[i].value_or(previous.site_kwh[i]);
+    for (int i = 0; i < reading.panel_count; ++i) {
+        const PanelSample& panel = reading.panels[i];
+        auto& before = previous.panels[panel.id];
+        before.lifetime_kwh = panel.lifetime_kwh.value_or(before.lifetime_kwh);
+        before.temp_c10 = panel.temp_c10.value_or(before.temp_c10);
+        before.dc_volts10 = panel.dc_volts10.value_or(before.dc_volts10);
+    }
+    return writer.size();
+}
+
+bool decode_reading(const uint8_t* payload, size_t size, SectorValues& previous, ReadingRecord& reading) {
+    ByteReader in(payload, size);
+    reading.polled = static_cast<uint32_t>(in.fixed(4));
+    reading.site.reset();
+    reading.panel_count = 0;
+    const uint64_t flags = in.fixed(1);
+    const uint64_t present = in.fixed(1);
+    SiteReading site;
+    std::optional<Micro>* const powers[] = {&site.solar_kw, &site.grid_kw, &site.home_kw};
+    std::optional<Micro>* const counters[] = {&site.solar_kwh, &site.grid_kwh, &site.home_kwh};
+    if (flags & kFromMeters) site.source = Source::kMeters;
+    if (flags & kHasPvsTime) site.pvs_time = in.difference(reading.polled, 0, kMaxTime);
+    for (int i = 0; i < 3; ++i) {
+        if (present >> i & 1) *powers[i] = in.difference(0, -kMaxStored, kMaxStored);
+    }
+    for (int i = 0; i < 3; ++i) {
+        if (!(present >> (3 + i) & 1)) continue;
+        previous.site_kwh[i] = in.difference(previous.site_kwh[i], -kMaxStored, kMaxStored);
+        *counters[i] = previous.site_kwh[i];
+    }
+    if (flags & kHasSite) reading.site = site;
+    if (flags & kHasPanels && !read_panels(in, flags & kSomeIncomplete, previous, reading)) return false;
+    return in.done();
+}
+
+size_t encode_day(const DayRecord& day, uint8_t* out, size_t room) {
+    const DayTotals& totals = day.totals;
+    const uint8_t first_flags = stored_flags(day.hours[0]);
+    uint8_t flags = totals.flags & ~(DayTotals::kMixedHours | DayTotals::kPanels);
+    for (int i = 1; i < totals.hours; ++i) {
+        if (stored_flags(day.hours[i]) != first_flags) flags |= DayTotals::kMixedHours;
+    }
+    for (const PanelDayRecord& panel : day.panels) {
+        if (panel.reported) flags |= DayTotals::kPanels;
+    }
+    ByteWriter writer(out, room);
+    writer.fixed(totals.start, 4);
+    writer.fixed(totals.hours, 1);
+    writer.fixed(totals.full_hours, 1);
+    writer.fixed(flags, 2);
+    for (Micro sum : {totals.solar, totals.home, totals.grid}) {
+        writer.fixed(static_cast<uint64_t>(std::clamp(sum, -kMaxDay, kMaxDay)), 5);
+    }
+    writer.fixed(0, 1);
+    writer.fixed(totals.top_hour, 4);
+    writer.fixed(totals.top_power, 4);
+    writer.fixed(totals.top_panel, 4);
+    writer.fixed(totals.readings, 4);
+
+    const bool mixed = flags & DayTotals::kMixedHours;
+    for (int i = 0; i < (mixed ? totals.hours : 1); ++i) writer.fixed(stored_flags(day.hours[i]), 1);
+    for (int i = 0; i < totals.hours; ++i) {
+        const HourRecord& hour = day.hours[i];
+        const uint8_t has = stored_flags(hour);
+        if (has & kHourSolar) writer.varint(static_cast<uint64_t>(hour.solar));
+        if (has & kHourHome) writer.varint(static_cast<uint64_t>(hour.home));
+        if (has & kHourGrid && !(has & kHourGridDerived)) writer.signed_varint(hour.grid);
+    }
+    if (flags & DayTotals::kPanels) write_panel_days(writer, day.panels);
+    return writer.size();
+}
+
+DayTotals decode_totals(const uint8_t* payload) {
+    ByteReader in(payload, DayTotals::kBytes);
+    DayTotals totals;
+    totals.start = static_cast<uint32_t>(in.fixed(4));
+    totals.hours = static_cast<uint8_t>(in.fixed(1));
+    totals.full_hours = static_cast<uint8_t>(in.fixed(1));
+    totals.flags = static_cast<uint8_t>(in.fixed(2));
+    totals.solar = in.fixed_signed(5);
+    totals.home = in.fixed_signed(5);
+    totals.grid = in.fixed_signed(5);
+    in.take(1);
+    totals.top_hour = static_cast<uint32_t>(in.fixed(4));
+    totals.top_power = static_cast<uint32_t>(in.fixed(4));
+    totals.top_panel = static_cast<uint32_t>(in.fixed(4));
+    totals.readings = static_cast<uint16_t>(in.fixed(4));
+    return totals;
+}
+
+bool decode_day(const uint8_t* payload, size_t size, DayRecord& day) {
+    ByteReader in(payload, size);
+    if (!in.take(DayTotals::kBytes)) return false;
+    day.totals = decode_totals(payload);
+    const int hours = day.totals.hours;
+    if (hours < 23 || hours > 25) return false;
+    std::fill(std::begin(day.hours), std::end(day.hours), HourRecord{});
+    std::fill(std::begin(day.panels), std::end(day.panels), PanelDayRecord{});
+    const bool mixed = day.totals.flags & DayTotals::kMixedHours;
+    const auto first_flags = static_cast<uint8_t>(in.fixed(1));
+    for (int i = 0; i < hours; ++i) {
+        day.hours[i].flags = mixed && i > 0 ? static_cast<uint8_t>(in.fixed(1)) : first_flags;
+    }
+    for (int i = 0; i < hours; ++i) {
+        HourRecord& hour = day.hours[i];
+        if (hour.flags & kHourSolar) hour.solar = in.varint(kMaxStored);
+        if (hour.flags & kHourHome) hour.home = in.varint(kMaxStored);
+        if (hour.flags & kHourGridDerived) {
+            hour.grid = hour.home - hour.solar;
+        } else if (hour.flags & kHourGrid) {
+            hour.grid = in.difference(0, -kMaxStored, kMaxStored);
+        }
+    }
+    if (day.totals.flags & DayTotals::kPanels && !read_panel_days(in, day.panels)) return false;
+    return in.done();
+}
+
+}

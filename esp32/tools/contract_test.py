@@ -1,0 +1,1169 @@
+"""Compare the board's answers with the Python app's, over the same made-up histories.
+
+``make -C esp32/components/solar_core host`` builds the board's side, then
+``python3 esp32/tools/contract_test.py`` runs every group of DESIGN.md section 8, and
+``contract_test.py 7 8`` only those two. Each case runs in a process of its own.
+"""
+
+import argparse
+import contextlib
+import dataclasses
+import http.client
+import json
+import logging
+import re
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from collections.abc import Callable, Iterable
+from concurrent.futures import ProcessPoolExecutor
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlencode, urlsplit
+from zoneinfo import ZoneInfo
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO))
+
+from made_up_home import POLL_OFFSET, POLL_SECONDS, UNIT, Home, Reading  # noqa: E402
+
+from solar_monitor import api, store, web  # noqa: E402
+from solar_monitor.api import scales  # noqa: E402
+from solar_monitor.live import LiveFeed  # noqa: E402
+
+HOST_PROGRAM = REPO / "esp32/components/solar_core/build/host"
+FLASH_SECTORS = 616
+MAX_DIFFERENCE = 0.000002
+KWH = {
+    "production",
+    "consumption",
+    "net",
+    "max_kwh",
+    "today_kwh",
+    "kwh",
+    "today_kwh_max",
+    "daily_kwh_max",
+    "seven_day_average_kwh",
+}
+SITE_VALUES = ("solar_kw", "home_kw", "grid_kw", "solar_kwh", "home_kwh", "grid_kwh")
+COUNTERS = ("solar_kwh", "home_kwh", "grid_kwh")
+Change = Callable[[Reading], None]
+Problems = list[str]
+
+
+class Board:
+    """``tests/host``: all of the board's code that decides something, with simulated flash."""
+
+    def __init__(self, zone: str, login: tuple[str, str] = ("", ""), sectors: int = FLASH_SECTORS):
+        self.process = subprocess.Popen(
+            [HOST_PROGRAM, str(sectors)], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+        )
+        self.start(zone, login)
+
+    def command(self, *words: object) -> str:
+        self.process.stdin.write("\t".join(map(str, words)).encode() + b"\n")
+        self.process.stdin.flush()
+        reply = self.process.stdout.readline()
+        if not reply:
+            raise RuntimeError(f"tests/host ended at {words[:2]}")
+        return reply.decode().rstrip("\n")
+
+    def start(self, zone: str, login: tuple[str, str] = ("", ""), address: str = "192.168.1.50") -> int:
+        """Turn the board on; the flash keeps what it has. Returns the writes and erases so far."""
+        return int(self.command("start", zone, address, *login))
+
+    def poll(self, reading: Reading) -> bool:
+        """False if the power went while the reading was being stored."""
+        reply = self.command("poll", reading.ts, *reading.for_board())
+        return reply.split(" ")[1] == "1"
+
+    def ask(
+        self, now: int, path: str, method: str = "GET", **headers: str
+    ) -> tuple[int, dict[str, str], str]:
+        """Status, headers and body. ``body`` among the headers is a form."""
+        sent = {"Host": "localhost", **headers}
+        sizes = self.command("ask", now, method, path, *(f"{name}={value}" for name, value in sent.items()))
+        head_size, body_size = map(int, sizes.split())
+        head = self.process.stdout.read(head_size).decode()
+        body = self.process.stdout.read(body_size).decode()
+        received = dict(line.split(": ", 1) for line in head.splitlines())
+        return int(received.pop("Status")), received, body
+
+    def close(self) -> None:
+        self.process.stdin.close()
+        self.process.wait(10)
+        self.process.stdout.close()
+
+
+class PythonApp:
+    """The Python app's own store and answers, over a database in memory."""
+
+    def __init__(self, zone: str):
+        self.zone = ZoneInfo(zone)
+        self.conn = store.connect(Path(":memory:"))
+
+    def poll(self, reading: Reading) -> None:
+        store.record_poll(self.conn, reading.ts, "192.168.1.50", reading.for_python())
+
+    def fail(self, now: int) -> None:
+        store.record_poll(self.conn, now, None, None, error="PVSUnreachable: no answer")
+
+    def ask(self, now: int, path: str) -> object:
+        scales._scale_cache.clear()
+        url = urlsplit(path)
+        if url.path == "/api/now":
+            return api.now(self.conn, self.zone, now, "Test Home")
+        if url.path == "/api/panels":
+            return api.panels(self.conn, self.zone, now)
+        if url.path == "/api/history":
+            today = datetime.fromtimestamp(now, self.zone).date()
+            kind, anchor = web.parse_history_query(parse_qs(url.query), today)
+            return api.history(self.conn, kind, anchor, self.zone, today)
+        return api.panel_detail(self.conn, url.path.rpartition("/")[2], self.zone, now)
+
+
+def differences(expected: object, got: object, where: str = "") -> Iterable[str]:
+    """Where the two answers differ, each as one line."""
+    if type(expected) is not type(got):
+        yield f"{where}: expected {expected!r}, got {got!r}"
+    elif isinstance(expected, dict):
+        if list(expected) != list(got):
+            yield f"{where}: expected members {list(expected)}, got {list(got)}"
+            return
+        for name in expected:
+            yield from differences(expected[name], got[name], f"{where}.{name}")
+    elif isinstance(expected, list):
+        if len(expected) != len(got):
+            yield f"{where}: expected {len(expected)} entries, got {len(got)}"
+            return
+        for index, pair in enumerate(zip(expected, got, strict=True)):
+            yield from differences(*pair, f"{where}[{index}]")
+    elif expected != got:
+        name = re.search(r"\.(\w+)$", where)
+        if not (name and name[1] in KWH and abs(expected - got) <= MAX_DIFFERENCE * 1.01):
+            yield f"{where}: expected {expected!r}, got {got!r}"
+
+
+class Case:
+    """One home watched by both the Python app and the board."""
+
+    def __init__(self, start: str, panels: int = 3, zone: str = "America/Los_Angeles", **board: object):
+        self.zone = ZoneInfo(zone)
+        self.board = Board(zone, **board)
+        self.python = PythonApp(zone)
+        self.first = self.now = self.at(start)
+        self.home = Home(self.now, self.zone, panels)
+        self.problems: Problems = []
+        self.adjust: Callable[[object], None] | None = None
+        """Turns Python's answer into the board's own, where DESIGN.md says that they differ."""
+
+    def at(self, moment: str) -> int:
+        return int(datetime.fromisoformat(moment).replace(tzinfo=self.zone).timestamp())
+
+    def day(self, ts: int) -> date:
+        return datetime.fromtimestamp(ts, self.zone).date()
+
+    def run(self, until: str | int, change: Change | None = None) -> None:
+        """Poll every 5 minutes until then; ``change`` edits each reading first."""
+        end = self.at(until) if isinstance(until, str) else until
+        ts = (self.now - POLL_OFFSET) // POLL_SECONDS * POLL_SECONDS + POLL_OFFSET + POLL_SECONDS
+        while ts <= end:
+            self.poll(ts, change)
+            ts += POLL_SECONDS
+        self.now = end
+
+    def poll(self, ts: int, change: Change | None = None) -> None:
+        self.home.pass_to(ts)
+        reading = self.home.reading()
+        if change:
+            change(reading)
+        self.python.poll(reading)
+        self.board.poll(reading)
+        self.now = ts
+
+    def polls(self, count: int, change: Change | None = None) -> None:
+        self.run(self.now + count * POLL_SECONDS, change)
+
+    def skip(self, until: str, step: int = POLL_SECONDS) -> None:
+        """An outage of the logger."""
+        self.now = self.at(until)
+        self.home.pass_to(self.now, step)
+
+    def fail(self) -> None:
+        self.board.command("fail", self.now)
+        self.python.fail(self.now)
+
+    def answer(self, path: str) -> dict:
+        """The board's own answer."""
+        status, _, body = self.board.ask(self.now, path)
+        self.expect(status, 200, path)
+        return json.loads(body)
+
+    def expect(self, got: object, wanted: object, what: str) -> None:
+        if got != wanted:
+            self.problems.append(f"{what}: expected {wanted!r}, got {got!r}")
+
+    def compare(self, *paths: str) -> None:
+        """Ask both now, for ``paths`` or else for every address."""
+        moment = datetime.fromtimestamp(self.now, self.zone).strftime("%Y-%m-%d %H:%M")
+        for path in paths or self.addresses():
+            expected = self.python.ask(self.now, path)
+            if self.adjust:
+                self.adjust(expected)
+            _, _, body = self.board.ask(self.now, path)
+            got = json.loads(body)
+            found = [f"{moment} {path} {line}" for line in differences(expected, got)]
+            if expected == got and body != json.dumps(expected):
+                found = [f"{moment} {path}: the numbers are written differently"]
+            self.problems += found
+
+    def addresses(self) -> list[str]:
+        """Every address, with each period from the one before the first reading to today."""
+        serials = [row[0] for row in self.python.conn.execute("SELECT sn FROM panels ORDER BY sn")]
+        today, day = self.day(self.now), self.day(self.first) - timedelta(days=1)
+        periods = {"range=lifetime": None}
+        while day <= today:
+            for kind, start in (
+                ("day", day),
+                ("week", day - timedelta(days=(day.weekday() + 1) % 7)),
+                ("month", day.replace(day=1)),
+                ("year", day.replace(month=1, day=1)),
+            ):
+                periods[f"range={kind}&date={start}"] = None
+            day += timedelta(days=1)
+        return [
+            "/api/now",
+            "/api/panels",
+            *(f"/api/panels/{serial}" for serial in serials),
+            *(f"/api/history?{period}" for period in periods),
+        ]
+
+    def energy(self, series: str, period: str = "range=lifetime") -> int:
+        """The board's total for a period, in millionths."""
+        return round(self.answer(f"/api/history?{period}")["totals"][series] * UNIT)
+
+    def expect_energy(self, got: int, wanted: int, what: str) -> None:
+        if abs(got - wanted) > 2:
+            self.problems.append(f"{what}: expected {wanted} millionths of a kWh, got {got}")
+
+    def restart(self, zone: str | None = None, **settings: object) -> int:
+        return self.board.start(zone or self.zone.key, **settings)
+
+    def finish(self) -> Problems:
+        """After a restart the board must still answer the same."""
+        before = {path: self.board.ask(self.now, path) for path in self.addresses()}
+        self.restart()
+        for path, answer in before.items():
+            self.expect(self.board.ask(self.now, path), answer, f"after a restart, {path}")
+        return self.close()
+
+    def close(self) -> Problems:
+        self.board.close()
+        self.python.conn.close()
+        return self.problems
+
+
+CASES: list[tuple[int, str, Callable[..., Problems], tuple]] = []
+
+
+def case(group: int, *variants: tuple):
+    """Register a function as a case of ``group``, once for each tuple of arguments."""
+
+    def register(function: Callable[..., Problems]):
+        for arguments in variants or ((),):
+            words = " ".join(str(argument) for argument in arguments)
+            CASES.append((group, f"{function.__name__} {words}".strip(), function, arguments))
+        return function
+
+    return register
+
+
+@case(1, ("2026-06-03", 20), ("2026-12-09", 20), ("2026-06-03", 48), ("2026-12-09", 48))
+def normal_days(first_day: str, panels: int) -> Problems:
+    c = Case(f"{first_day} 10:02", panels)
+    c.run(c.now + 7 * 86400)
+    today = f"/api/history?range=day&date={c.day(c.now) + timedelta(days=1)}"
+    for _ in range(24):
+        c.run(c.now + 3600)
+        c.compare("/api/now", "/api/panels", "/api/panels/E00000000000001", "/api/history?range=day", today)
+    c.compare()
+    return c.finish()
+
+
+@case(2)
+def night_and_sunrise() -> Problems:
+    c = Case("2026-11-10 09:00", 20)
+    for moment in ("2026-11-10 17:32", "2026-11-10 23:58", "2026-11-11 00:01", "2026-11-11 04:00"):
+        c.run(moment)
+        c.compare()
+    c.run("2026-11-11 05:40")
+    for _ in range(24):
+        c.polls(1)
+        c.compare("/api/now", "/api/panels", "/api/panels/E00000000000020")
+    return c.finish()
+
+
+@case(3)
+def new_install() -> Problems:
+    c = Case("2026-11-28 13:01", 4)
+    c.compare()
+    c.fail()
+    c.compare()
+    c.polls(1)
+    c.compare()
+    c.polls(1)
+    c.compare()
+    c.home.add_panel("E00000000000099")
+    c.polls(1)
+    c.compare()
+    for moment in ("2026-11-29 00:03", "2026-12-01 09:00", "2026-12-06 12:00"):
+        c.run(moment)
+        c.compare()
+    return c.finish()
+
+
+@case(
+    4,
+    ("2026-07-08 13:05", "2026-07-08 13:25"),
+    ("2026-07-08 23:50", "2026-07-09 00:10"),
+    ("2026-07-08 09:05", "2026-07-08 15:05"),
+    ("2026-07-08 23:40", "2026-07-09 06:10"),
+)
+def outage(start: str, end: str) -> Problems:
+    c = Case("2026-07-07 08:00")
+    c.run(start)
+    c.skip(end)
+    c.compare()
+    c.polls(1)
+    c.compare()
+    c.run("2026-07-10 12:00")
+    c.compare()
+    return c.finish()
+
+
+@case(4)
+def outage_of_four_days_with_panels_that_stopped() -> Problems:
+    c = Case("2026-07-05 08:00", 5)
+    panels = list(c.home.panels.values())
+    c.run("2026-07-06 12:00")
+    panels[0].reports = False
+    c.run("2026-07-07 12:00")
+    panels[1].reports = False
+    c.run("2026-07-08 12:00")
+    c.skip("2026-07-12 12:00")
+    panels[0].reports = True
+    c.run("2026-07-14 12:00")
+    c.compare()
+    panels[1].reports = True
+    c.run("2026-07-16 12:00")
+    c.compare()
+    return c.finish()
+
+
+@case(5)
+def offline_now() -> Problems:
+    c = Case("2026-09-01 08:00")
+    c.run("2026-09-03 12:00")
+    last = c.now // POLL_SECONDS * POLL_SECONDS - POLL_SECONDS + POLL_OFFSET
+    for seconds in (19 * 60, 20 * 60, 20 * 60 + 1, 21 * 60, 24 * 3600, 24 * 3600 + 1, 25 * 3600):
+        c.now = last + seconds
+        c.fail()
+        c.compare()
+    return c.finish()
+
+
+@case(6, ("2026-03-08", False), ("2026-03-08", True), ("2026-11-01", False), ("2026-11-01", True))
+def daylight_saving(change_day: str, with_outage: bool) -> Problems:
+    before = date.fromisoformat(change_day) - timedelta(days=1)
+    c = Case(f"{before} 12:00")
+    c.run(f"{change_day} 00:40")
+    if with_outage:
+        c.skip(f"{change_day} 05:10")
+    c.run(f"{change_day} 12:00")
+    c.compare()
+    c.run(f"{date.fromisoformat(change_day) + timedelta(days=2)} 12:00")
+    c.compare()
+    return c.finish()
+
+
+@case(
+    7,
+    *(((counter,), hour) for counter in COUNTERS for hour in ("03:00", "13:00", "23:58")),
+    (COUNTERS, "03:00"),
+    (COUNTERS, "13:00"),
+    (COUNTERS, "23:58"),
+)
+def reset(counters: tuple[str, ...], hour: str) -> Problems:
+    c = Case("2026-08-04 08:00")
+    c.run(f"2026-08-05 {hour}")
+    for counter in counters:
+        setattr(c.home, counter, 0)
+    c.run("2026-08-07 12:00")
+    c.compare()
+    return c.finish()
+
+
+@case(7)
+def reset_of_one_panel() -> Problems:
+    c = Case("2026-08-04 08:00")
+    c.run("2026-08-05 13:00")
+    c.home.panels["E00000000000002"].kwh = 0
+    c.run("2026-08-05 17:00")
+    c.compare()
+    c.run("2026-08-07 12:00")
+    c.compare()
+    return c.finish()
+
+
+@case(7)
+def counter_that_passes_its_old_value_again() -> Problems:
+    """Python then takes everything since the reset for bad reads; the board keeps it."""
+    c = Case("2026-08-04 08:00")
+    c.home.solar_kwh = 3 * UNIT
+    c.polls(1)
+    first = c.home.solar_kwh
+    c.run("2026-08-04 13:00")
+    before = c.home.solar_kwh
+    c.home.solar_kwh = 0
+    c.polls(1)
+    after = c.home.solar_kwh
+    c.run("2026-08-04 16:00")
+    c.compare("/api/now", "/api/history?range=day")
+    c.run("2026-08-06 12:00")
+    c.expect(c.home.solar_kwh > before, True, "the counter passed its old value")
+    c.expect_energy(c.energy("production"), before - first + c.home.solar_kwh - after, "solar")
+    return c.finish()
+
+
+@case(
+    8,
+    *(
+        (count, kwh, kind)
+        for count in (1, 3, 7, 24)
+        for kwh in (0, 20_000)
+        for kind in ("solar", "home", "all")
+    ),
+)
+def bad_reads(count: int, kwh: int, kind: str) -> Problems:
+    """During them, right after them and for days after them."""
+    names = COUNTERS if kind == "all" else (f"{kind}_kwh",)
+
+    def break_it(reading: Reading) -> None:
+        for name in names:
+            setattr(reading, name, kwh)
+
+    c = Case("2026-08-04 08:00")
+    c.run("2026-08-05 13:20")
+    c.polls(count, break_it)
+    c.polls(1)
+    c.compare()
+    c.run("2026-08-07 12:00")
+    c.compare()
+    return c.finish()
+
+
+@case(8, (0, 5_000), (20_000, 5_000), (0, 5), (400_000, 5), (600_000, 5))
+def bad_first_reading(kwh: int, counters: int) -> Problems:
+    """``counters``: the kWh they really show. A nearly new PVS's could have gone up that much in an hour."""
+    c = Case("2026-08-04 08:00")
+    c.home.solar_kwh = c.home.home_kwh = c.home.grid_kwh = counters * UNIT
+    c.polls(1, lambda reading: [setattr(reading, name, kwh) for name in COUNTERS])
+    c.compare()
+    c.skip("2026-08-04 09:10")
+    c.polls(1)
+    c.compare()
+    c.run("2026-08-05 13:20")
+    c.compare()
+    return c.finish()
+
+
+@case(8, (1,), (7,))
+def bad_reads_over_midnight(count: int) -> Problems:
+    """Python's own day chart does not agree with its week chart then, the board's does."""
+    c = Case("2026-08-04 08:00")
+    c.run(c.at("2026-08-06") - (count + 1) // 2 * POLL_SECONDS)
+    c.polls(count, lambda reading: [setattr(reading, name, 0) for name in COUNTERS])
+    c.run("2026-08-07 12:00")
+    c.compare(*(path for path in c.addresses() if "range=day" not in path))
+    week = c.answer("/api/history?range=week&date=2026-08-02")["buckets"]
+    for bucket in week[2:6]:
+        hours = f"range=day&date={c.day(bucket['start'])}"
+        for series in ("production", "consumption", "net"):
+            c.expect_energy(c.energy(series, hours), round(bucket[series] * UNIT), f"{hours} {series}")
+    return c.finish()
+
+
+@case(8)
+def bad_reads_for_three_hours() -> Problems:
+    """Too long for the board, which takes them for a reset: their energy is lost, all other is there."""
+    c = Case("2026-08-04 08:00")
+    c.polls(1)
+    first = c.home.solar_kwh
+    c.run("2026-08-05 11:00")
+    before = c.home.solar_kwh
+    c.polls(36, lambda reading: setattr(reading, "solar_kwh", 0))
+    c.polls(1)
+    after = c.home.solar_kwh
+    c.run("2026-08-07 12:00")
+    c.expect_energy(c.energy("production"), before - first + c.home.solar_kwh - after, "solar")
+    c.compare("/api/now", "/api/panels", "/api/history?range=day")
+    return c.finish()
+
+
+def bad_panel(reading: Reading) -> None:
+    measured, kw, _ = reading.panels["E00000000000002"]
+    reading.panels["E00000000000002"] = (measured, kw, 0)
+
+
+@case(8)
+def bad_reads_of_one_panel() -> Problems:
+    c = Case("2026-08-04 08:00")
+    c.run("2026-08-05 13:20")
+    c.polls(3, bad_panel)
+    c.compare()
+    c.run("2026-08-07 12:00")
+    c.compare()
+    return c.finish()
+
+
+@case(8)
+def bad_first_reading_of_a_panel() -> Problems:
+    c = Case("2026-08-04 05:50")
+    for panel in c.home.panels.values():
+        panel.kwh = 3 * UNIT
+    c.polls(1, lambda reading: reading.panels.update(E00000000000002=(reading.ts - 45, 0, 0)))
+    c.skip("2026-08-04 13:20")
+    c.polls(1)
+    c.compare()
+    c.run("2026-08-06 12:00")
+    c.compare()
+    return c.finish()
+
+
+@case(8)
+def bad_reads_of_one_panel_over_midnight() -> Problems:
+    """They stay a reset for the board: the first good reading of the new day does not count."""
+    c = Case("2026-08-04 08:00")
+    panel = c.home.panels["E00000000000002"]
+    c.run("2026-08-05 17:00")
+    before = panel.kwh
+    c.run("2026-08-06 08:00", bad_panel)
+    c.polls(1)
+    after = panel.kwh
+    c.run("2026-08-06 20:00")
+    days = {day["date"]: day["kwh"] for day in c.answer("/api/panels/E00000000000002")["daily"]}
+    c.expect_energy(round(days["2026-08-06"] * UNIT), panel.kwh - after, "the day after")
+    c.expect(days["2026-08-05"] * UNIT <= before, True, "the day before")
+    return c.finish()
+
+
+@case(8)
+def late_reading_of_a_stored_day() -> Problems:
+    """A panel's evening reading that comes after 3 AM counts for Python only."""
+    c = Case("2026-08-04 08:00")
+    panel = c.home.panels["E00000000000002"]
+    c.run("2026-08-04 15:00")
+    c.polls(1)
+    path, on_time = "/api/panels/E00000000000002", c.answer("/api/panels/E00000000000002")["daily"][-1]
+    panel.reports = False
+    c.run("2026-08-05 03:30")
+    evening = c.at("2026-08-04 20:00")
+    c.polls(1, lambda reading: reading.panels.update(E00000000000002=(evening, 0, panel.kwh)))
+    python, board = c.python.ask(c.now, path)["daily"][-2], c.answer(path)["daily"][-2]
+    c.expect(python["kwh"] > on_time["kwh"], True, "Python counts the late reading")
+    c.expect(board, on_time, "the day as it was stored")
+    panel.reports = True
+    c.run("2026-08-05 12:00")
+    c.compare("/api/now", "/api/panels")
+    return c.finish()
+
+
+@case(9)
+def panel_day_without_any_energy_value() -> Problems:
+    """Python looks for the value before the day in 3 readings only, the board in all of them."""
+    c = Case("2026-08-04 23:29")
+    path, last = "/api/panels/E00000000000002", c.home.panels["E00000000000002"].kwh
+    c.polls(2, lambda reading: reading.panels.update(E00000000000002=(reading.ts - 45, 0, last)))
+    c.polls(7, lambda reading: reading.panels.update(E00000000000002=(reading.ts - 45, 0, None)))
+    c.expect(c.python.ask(c.now, path)["daily"][-1]["kwh"], None, "Python's value")
+    c.expect(c.answer(path)["daily"][-1]["kwh"], 0.0, "the board's value")
+    return c.finish()
+
+
+@case(9, *((name,) for name in SITE_VALUES))
+def missing_value(name: str) -> Problems:
+    c = Case("2026-08-04 08:00")
+    c.run("2026-08-05 13:20")
+    c.polls(1, lambda reading: setattr(reading, name, None))
+    c.compare()
+    c.polls(2)
+    c.polls(5, lambda reading: setattr(reading, name, None))
+    c.compare()
+    c.run("2026-08-07 12:00")
+    c.compare()
+    return c.finish()
+
+
+@case(9)
+def solar_meter_only() -> Problems:
+    def leave_out_the_rest(reading: Reading) -> None:
+        reading.has_live = reading.has_consumption_meter = False
+
+    c = Case("2026-08-04 08:00")
+    c.run("2026-08-06 13:20", leave_out_the_rest)
+    c.compare()
+    return c.finish()
+
+
+@case(10, (False,), (True,))
+def change_of_source(with_outage: bool) -> Problems:
+    c = Case("2026-08-04 08:00")
+    unread = (c.at("2026-08-06"), c.at("2026-08-09"))
+
+    def not_estimated_without_readings(answer: dict) -> None:
+        for bucket in answer.get("buckets", []):
+            if with_outage and any(day <= bucket["start"] and bucket["end"] <= day + 86400 for day in unread):
+                bucket["estimated"] = False
+
+    c.adjust = not_estimated_without_readings
+    c.run("2026-08-05 13:20")
+    c.home.source_live = False
+    if with_outage:
+        c.skip("2026-08-07 13:20")
+    c.run("2026-08-08 09:00")
+    c.compare()
+    c.home.source_live = True
+    if with_outage:
+        c.skip("2026-08-10 09:00")
+    c.run("2026-08-11 12:00")
+    c.compare()
+    return c.finish()
+
+
+@case(11, (0.2,), (0.3,), (1,), (23,), (25,), (47,), (49,))
+def silent_panel(hours: float) -> Problems:
+    c = Case("2026-08-01 08:00", 6)
+    c.run(c.at("2026-08-06 13:03") - int(hours * 3600))
+    c.home.panels["E00000000000002"].reports = False
+    c.run("2026-08-06 13:03")
+    c.compare()
+    return c.finish()
+
+
+@case(11)
+def panel_that_makes_nothing_turns_red() -> Problems:
+    c = Case("2026-08-01 08:00", 6)
+    c.run("2026-08-04 12:00")
+    c.home.panels["E00000000000002"].works = False
+    seen = set()
+    while c.now < c.at("2026-08-06 20:00"):
+        c.polls(6)
+        c.compare("/api/panels")
+        seen |= {panel["status"] for panel in c.answer("/api/panels")["panels"] if panel["number"] == 2}
+    c.expect("red" in seen and "grey" in seen, True, f"both states were tested, not only {seen}")
+    c.compare()
+    return c.finish()
+
+
+@case(11)
+def red_after_a_restart_with_few_readings_kept() -> Problems:
+    """A small flash forgets the sunny hours that made the panel red, so the count starts over."""
+    c = Case("2026-08-01 08:00", 20, sectors=16)
+
+    def status() -> str:
+        return c.answer("/api/panels")["panels"][1]["status"]
+
+    c.run("2026-08-02 12:00")
+    c.home.panels["E00000000000002"].works = False
+    c.run("2026-08-05 13:00")
+    c.expect(status(), "red", "before the restart")
+    c.restart()
+    c.expect(status(), "grey", "after the restart")
+    c.run("2026-08-07 13:00")
+    c.expect(status(), "red", "two sunny days later")
+    return c.close()
+
+
+@case(11)
+def replaced_and_added_panels() -> Problems:
+    c = Case("2026-08-01 08:00", 6)
+    c.run("2026-08-03 12:00")
+    c.home.panels["E00000000000002"].reports = False
+    c.run("2026-08-03 14:00")
+    c.home.add_panel("E00000000000102")
+    for moment in ("2026-08-04 10:00", "2026-08-04 11:50", "2026-08-04 12:10", "2026-08-05 09:00"):
+        c.run(moment)
+        c.compare("/api/now", "/api/panels", "/api/history?range=day")
+    c.home.add_panel("E00000000000103")
+    for serial in ("E00000000000004", "E00000000000005"):
+        c.home.panels[serial].reports = False
+    c.run("2026-08-05 15:00")
+    c.home.add_panel("E00000000000104")
+    c.home.add_panel("E00000000000105")
+    c.run("2026-08-07 12:00")
+    c.compare()
+    return c.finish()
+
+
+@case(11)
+def a_big_roof_with_many_replaced_panels() -> Problems:
+    c = Case("2026-08-01 08:00", 48)
+    c.run("2026-08-02 12:00")
+    for number in range(1, 17):
+        c.home.panels[f"E{number:014d}"].reports = False
+    c.run("2026-08-02 14:00")
+    for number in range(101, 117):
+        c.home.add_panel(f"E{number:014d}")
+    c.run("2026-08-04 12:00")
+    c.compare()
+    return c.finish()
+
+
+@case(12, ("2026-08-03 14:00",), ("2026-08-06 09:00",), ("2026-08-10 11:30",), ("2026-08-11 13:00",))
+def home_below_zero_until(asked: str) -> Problems:
+    """Now, and then some hours, 3 days, 6 days 23 hours and 8 days later."""
+    c = Case("2026-08-01 08:00")
+    c.run("2026-08-03 12:33")
+    c.polls(3, lambda reading: setattr(reading, "home_kw", -7_123_456))
+    c.compare()
+    c.run(asked)
+    c.compare()
+    return c.finish()
+
+
+@case(13)
+def scale_of_an_estimated_best_hour() -> Problems:
+    c = Case("2026-08-01 08:00")
+    c.run("2026-08-02 08:00")
+    c.home.home_kwh += 50 * UNIT
+    c.skip("2026-08-02 14:00")
+    c.run("2026-08-04 12:00")
+    c.compare()
+    return c.finish()
+
+
+@case(13, (730,), (731,))
+def scale_of_an_old_best_day(days: int) -> Problems:
+    c = Case("2026-08-01 08:00")
+    c.run("2026-08-03 00:10")
+    for _ in range(24):
+        c.home.home_kwh += 8 * UNIT
+        c.polls(12)
+    best = c.day(c.now) - timedelta(days=1)
+    c.run("2026-08-05 12:00")
+    c.skip(f"{best + timedelta(days=days)} 09:00", step=86400)
+    c.run(c.now + 4 * 3600)
+    c.compare(
+        "/api/now",
+        "/api/panels",
+        *(f"/api/history?range={kind}" for kind in api.RANGES),
+        f"/api/history?range=week&date={best}",
+    )
+    return c.finish()
+
+
+@case(14, (12, 0), (1_000_000, 5_000_000), (123_456_789_123, 987_654_321))
+def numbers(kwh: int, kw: int) -> Problems:
+    def change(reading: Reading) -> None:
+        reading.solar_kw, reading.home_kw, reading.grid_kw = kw, kw + 12, 12
+
+    c = Case("2026-08-01 08:00")
+    c.home.solar_kwh = c.home.home_kwh = c.home.grid_kwh = kwh
+    c.run("2026-08-02 13:00", change)
+    c.compare()
+    return c.finish()
+
+
+@case(12)
+def home_below_zero_just_over_a_week_ago() -> Problems:
+    """The board counts whole hours, so it warns up to an hour longer."""
+    c = Case("2026-08-01 08:00")
+    c.run("2026-08-03 12:33")
+    c.polls(1, lambda reading: setattr(reading, "home_kw", -UNIT))
+    c.run("2026-08-10 12:55")
+    c.expect(c.python.ask(c.now, "/api/now")["home_alert"], None, "Python's warning")
+    c.expect(c.answer("/api/now")["home_alert"]["count"], 1, "the board's warning")
+    c.run("2026-08-10 13:05")
+    c.compare("/api/now")
+    return c.finish()
+
+
+@case(13, (28,), (32,))
+def scale_of_an_old_best_panel_day(days: int) -> Problems:
+    c = Case("2026-06-20 02:00")
+    c.home.panels["E00000000000002"].share = 2
+    c.run("2026-06-21 02:00")
+    c.home.panels["E00000000000002"].share = 0.9
+    c.run("2026-06-22 02:00")
+    c.skip(f"{date(2026, 6, 20) + timedelta(days=days)} 13:00", step=86400)
+    c.run(c.now + 2 * 3600)
+    c.compare("/api/panels", "/api/panels/E00000000000001", "/api/panels/E00000000000002")
+    return c.finish()
+
+
+@case(15, (0,), (1,), (2,), (3,), (4,))
+def power_cuts(damage: int) -> Problems:
+    """At every write and erase from evening until a day is stored: at most that one reading is missing."""
+    zone = "America/Los_Angeles"
+    c = Case("2026-08-04 18:00")
+    readings: list[Reading] = []
+
+    def play(cut: tuple[int, int] | None = None, without: int | None = None) -> tuple[int, dict[str, str]]:
+        """The number of the reading that the cut hit, and the answers at the end."""
+        board = Board(zone, sectors=16)
+        hit = -1
+        for index, reading in enumerate(readings):
+            if index == cut_from and cut:
+                board.command("cut", *cut)
+            if index != without and not board.poll(reading):
+                hit = index
+                board.start(zone)
+        if cut and hit < 0:
+            board.close()
+            return hit, {}
+        board.start(zone)
+        answers = {path: board.ask(c.now, path)[2] for path in paths}
+        board.close()
+        return hit, answers
+
+    def keep(reading: Reading) -> None:
+        if c.at("2026-08-04 23:52") < reading.ts < c.at("2026-08-05 00:12"):
+            reading.solar_kwh = reading.home_kwh = reading.grid_kwh = 0
+        readings.append(reading)
+
+    c.run("2026-08-04 19:00", keep)
+    cut_from = len(readings)
+    c.home.add_panel("E00000000000099")
+    c.run("2026-08-05 03:30", keep)
+    paths = c.addresses()
+    whole = play()[1]
+    missing: dict[int, dict[str, str]] = {}
+    operation = 1
+    while (played := play((operation, damage)))[0] >= 0:
+        hit, answers = played
+        if answers != whole:
+            if hit not in missing:
+                missing[hit] = play(without=hit)[1]
+            c.expect(
+                answers == missing[hit], True, f"the same answers after cut {operation} at reading {hit}"
+            )
+        operation += 1
+    c.expect(operation > len(readings) - cut_from, True, "every reading was cut")
+    return c.finish()
+
+
+@case(16)
+def full_rings() -> Problems:
+    """13 years of days on a smaller flash: the oldest are gone, everything since is right."""
+    c = Case("2026-08-01 08:00", 8, sectors=128)
+    c.home.pass_to(c.at("2026-08-01 11:50"))
+    for days in range(13 * 365):
+        day = date(2026, 8, 1) + timedelta(days=days)
+        c.skip(f"{day} 11:50", step=6 * 3600)
+        c.polls(3)
+    c.run(c.now + 86400)
+    first = c.answer("/api/history?range=lifetime")["buckets"][0]["start"]
+    kept = next(
+        bucket["start"]
+        for month in c.answer(f"/api/history?range=year&date={c.day(first)}")["buckets"]
+        if month["has_data"]
+        for bucket in c.answer(f"/api/history?range=month&date={c.day(month['start'])}")["buckets"]
+        if bucket["has_data"]
+    )
+    c.expect(c.first + 365 * 86400 < kept < c.now - 3 * 365 * 86400, True, "the first day moved on")
+    before = c.python.conn.execute("SELECT MAX(ts) FROM site WHERE ts < ?", (kept,)).fetchone()[0]
+    c.python.conn.execute("DELETE FROM site WHERE ts < ?", (before,))
+    c.python.conn.execute("UPDATE site SET ts = ? WHERE ts = ?", (kept, before))
+    c.first = c.now - 100 * 86400
+    c.compare()
+    c.first = c.now
+    c.compare(*(f"/api/history?range=year&date={year}-01-01" for year in range(c.day(kept).year + 1, 2039)))
+    return c.finish()
+
+
+@case(17, ("America/New_York",), ("Pacific/Honolulu",))
+def another_time_zone(zone: str) -> Problems:
+    """Hours already stored stay the hours they were. The best day so far stays one of the old zone."""
+    c = Case("2026-08-01 08:00")
+    c.run("2026-08-03 11:58")
+    c.home.home_kwh += 5 * UNIT
+    c.run("2026-08-05 13:00")
+    best_day = c.answer("/api/history?range=week")["scale"]
+
+    def keep_best_day(answer: dict) -> None:
+        if answer.get("range") in ("week", "month"):
+            answer["scale"] = best_day
+
+    c.compare("/api/history?range=week")
+    c.adjust = keep_best_day
+    c.restart(zone)
+    c.zone = c.python.zone = ZoneInfo(zone)
+    c.run(c.now + 2 * 86400)
+    c.compare("/api/now", *(path for path in c.addresses() if "history" in path))
+    return c.finish()
+
+
+@case(17)
+def another_pvs_address() -> Problems:
+    c = Case("2026-08-01 08:00")
+    c.run("2026-08-02 13:00")
+    c.restart(address="192.168.1.77")
+    c.run("2026-08-03 13:00")
+    c.compare()
+    return c.finish()
+
+
+METHODS = ("GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS")
+ADDRESSES = (
+    *("/", "/index.html", "/login", "/logout", "/nothing", "/%2e%2e/config.toml"),
+    *(f"/static/{name}" for name in web.static_files()),
+    *("/static/", "/static/../web.py", "/static/%2e%2e/web.py", "/static/app.js%00.png", "/static//app.js"),
+    *("/static/%5c..%5cweb.py", "/static/%5c%5cexample.com%5cshare%5cx", "/static/app%2Ejs"),
+    *("/api/", "/api/nothing", "/api/session", "/api/now", "/api/panels", "/api/panels/", "/api/panels/nope"),
+    *("/api/panels/E00000000000001", "/api/panels/E0000000000000%31?x=1", "/api/check", "/api/pge"),
+    *("/api/history", "/api/history?range=week", "/api/history?range=day&date=2999-01-01"),
+    *("/api/history?range=decade", "/api/history?range=day&date=not-a-date", "/api/history?date=1999-12-31"),
+    *("/api/history?range=month&date=0001-01-15", "/api/history?range=ye%61r&range=day&date="),
+)
+HOST_NAMES = (
+    *("127.0.0.1", "127.0.0.1:80", "192.168.4.20:8080", "[::1]", "[fe80::1]:80", "localhost", "LOCALHOST:80"),
+    *("Solar-Monitor.local", "solar-monitor.local:80", "solar-monitor.local.", "attacker.example", ""),
+    *("local", "rebind.attacker.example.com:80", "localhost.attacker.example", "127.0.0.1.attacker.example"),
+    *("solar-monitor.local.attacker.example", "[not-an-ip]"),
+)
+ORIGINS = (
+    {},
+    {"Origin": "http://localhost"},
+    {"Origin": "https://localhost"},
+    {"Origin": "http://LOCALHOST"},
+    {"Origin": "http://localhost:81"},
+    {"Origin": "http://attacker.example"},
+    {"Origin": "null"},
+    {"Origin": "http://attacker.example", "Sec-Fetch-Site": "same-origin"},
+    {"Sec-Fetch-Site": "same-origin"},
+    {"Sec-Fetch-Site": "none"},
+    {"Sec-Fetch-Site": "same-site"},
+    {"Sec-Fetch-Site": "cross-site"},
+)
+LOGIN = ("Family", "sun shine 42")
+Answer = tuple[int, dict[str, str], str]
+
+
+def request(
+    server: str, method: str, path: str, body: str = "", **headers: str
+) -> tuple[int, dict[str, str], bytes]:
+    """Ask a real web server. Redirects are not followed."""
+    connection = http.client.HTTPConnection(server, timeout=30)
+    connection.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+    for name, value in {"Host": "localhost", **headers}.items():
+        connection.putheader(name, value)
+    if body:
+        connection.putheader("Content-Length", str(len(body)))
+    connection.endheaders(body.encode())
+    reply = connection.getresponse()
+    received = reply.read()
+    connection.close()
+    return reply.status, dict(reply.getheaders()), received
+
+
+def unsigned_cookie(headers: dict[str, str]) -> str:
+    """Set-Cookie without the signed value, which differs between the two."""
+    return re.sub(r"=\d+\.[^;]+", "=...", headers.get("Set-Cookie", ""))
+
+
+class WebPair:
+    """The Python app's web server and the board's, with the same history and settings."""
+
+    def __init__(self, login: tuple[str, str] | None = None):
+        self.case = Case("2026-08-01 08:00", 2)
+        self.case.run("2026-08-02 13:00")
+        self.folder = tempfile.TemporaryDirectory()
+        database = Path(self.folder.name) / "solar.db"
+        with contextlib.closing(sqlite3.connect(database)) as copy:
+            self.case.python.conn.backup(copy)
+        self.server = web.make_server(
+            database,
+            self.case.zone,
+            "127.0.0.1",
+            0,
+            "Test Home",
+            clock=lambda: self.case.now,
+            login=login,
+            check=lambda: {},
+            live=object(),
+            home_url="http://solar-monitor.local",
+        )
+        self.address = f"127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.case.restart(login=login or ("", ""))
+        self.cookies = ("", "")
+
+    def ask(self, method: str, path: str, body: str = "", **headers: str) -> tuple[Answer, Answer]:
+        """Both answers, compared. Static files are compared by ``web_test.py``, on the real firmware."""
+        what = f"{method} {path} {headers} {body[:60]}"
+        python_cookie, board_cookie = ({"Cookie": cookie, **headers} for cookie in self.cookies)
+        status, received, content = request(self.address, method, path, body, **python_cookie)
+        expected = status, received, content.decode("utf-8", "replace")
+        got = self.case.board.ask(self.case.now, path, method, **board_cookie, body=body)
+        self.case.expect(got[0], expected[0], f"{what} status")
+        if expected[0] == 303:
+            self.case.expect(got[1].get("Location"), expected[1]["Location"], f"{what} Location")
+        elif expected[0] != 501:
+            for name in ("Content-Type", "Cache-Control"):
+                self.case.expect(got[1].get(name), expected[1].get(name), f"{what} {name}")
+        self.case.expect(
+            *(unsigned_cookie(headers) for _, headers, _ in (got, expected)), f"{what} Set-Cookie"
+        )
+        own = expected[0] in (501, 421) or expected[1]["Cache-Control"] == "no-cache" or path == "/api/check"
+        if not own and expected[2].startswith("{"):
+            self.case.problems += differences(json.loads(expected[2]), json.loads(got[2]), what)
+        elif not own:
+            self.case.expect(got[2], expected[2], f"{what} body")
+        return expected, got
+
+    def sign_in(self, username: str = LOGIN[0], password: str = LOGIN[1], remember: bool = False) -> int:
+        """The status. A session is kept for the requests that follow."""
+        fields = {"username": username, "password": password, "remember": int(remember)}
+        answers = self.ask("POST", "/login", urlencode(fields))
+        cookies = tuple(answer[1].get("Set-Cookie", "").partition(";")[0] for answer in answers)
+        if all(cookies):
+            self.cookies = cookies
+        return answers[0][0]
+
+    def finish(self) -> Problems:
+        self.server.shutdown()
+        self.server.server_close()
+        self.folder.cleanup()
+        return self.case.close()
+
+
+@case(18, (None, False), (LOGIN, False), (LOGIN, True))
+def every_method_at_every_address(login: tuple[str, str] | None, signed_in: bool) -> Problems:
+    """None of them changes anything on the flash."""
+    pair = WebPair(login)
+    writes = pair.case.restart(login=login or ("", ""))
+    if signed_in:
+        pair.sign_in()
+    for method in METHODS:
+        for path in ADDRESSES:
+            if (method, path) != ("POST", "/logout"):
+                pair.ask(method, path)
+    pair.ask("POST", "/logout")
+    pair.case.expect(pair.case.restart(), writes, "writes to the flash")
+    return pair.finish()
+
+
+@case(18)
+def host_names_and_origins() -> Problems:
+    pair = WebPair()
+    for host in HOST_NAMES:
+        for path in ("/", "/static/app.js", "/nothing", "/api/now", "/api/nothing"):
+            pair.ask("GET", path, Host=host)
+        pair.ask("POST", "/logout", Host=host)
+    for headers in ORIGINS:
+        for path in ("/login", "/logout", "/api/check", "/api/now"):
+            pair.ask("POST", path, **headers)
+    for path in ("/login", "/api/check"):
+        pair.ask("POST", path, "username=" + "x" * 5000)
+    _, (status, _, page) = pair.ask("GET", "/", Host="solar-monitor.lan")
+    pair.case.expect(status, 421, "another host name")
+    pair.case.expect('<a href="http://solar-monitor.local/">' in page, True, "the page names the address")
+    _, (_, _, body) = pair.ask("POST", "/api/check")
+    pair.case.expect(next(iter(json.loads(body))), "steps", "the first member of the connection test")
+    return pair.finish()
+
+
+@case(18)
+def signing_in() -> Problems:
+    pair = WebPair(LOGIN)
+    case = pair.case
+    for username, password in (("family", "wrong"), ('"<b>&', "sun shine 42"), ("", ""), ("someone", "x")):
+        case.expect(pair.sign_in(username, password, remember=True), 200, "a wrong try")
+    case.expect(pair.sign_in(" FAMILY "), 303, "any case and spaces around the username")
+    case.expect(pair.sign_in(password="Sun shine 42"), 200, "another case of the password")
+    case.now += 12 * 3600 - 1
+    pair.ask("GET", "/api/now")
+    pair.ask("GET", "/login")
+    case.now += 1
+    case.expect(pair.ask("GET", "/api/now")[0][0], 401, "after 12 hours")
+    pair.sign_in(remember=True)
+    case.restart(login=LOGIN)
+    case.now += 7 * 86400 - 1
+    case.expect(pair.ask("GET", "/api/now")[0][0], 200, "just before a week")
+    case.now += 1
+    case.expect(pair.ask("GET", "/api/now")[0][0], 401, "after a week")
+    pair.sign_in()
+    for cookie in ("solar_session=", "solar_session=1", "solar_session=9999999999.abc", "other=1"):
+        pair.ask("GET", "/api/now", Cookie=cookie)
+    for wrong_try in range(6):
+        case.expect(pair.sign_in(password="no"), 200 if wrong_try < 4 else 429, f"wrong try {wrong_try + 1}")
+    case.expect(pair.sign_in(), 429, "the right password while locked out")
+    case.now += 15 * 60
+    case.expect(pair.sign_in(), 303, "after 15 minutes")
+    case.restart(login=(LOGIN[0], "a new password"))
+    status = case.board.ask(case.now, "/api/now", Cookie=pair.cookies[1])[0]
+    case.expect(status, 401, "after a new password")
+    return pair.finish()
+
+
+@case(18)
+def live_readings() -> Problems:
+    """The board's first answer is never live, the next ones are the Python app's."""
+    c = Case("2026-08-01 08:00")
+    c.run("2026-08-01 13:00")
+    reading = c.home.reading()
+    client = SimpleNamespace(livedata=reading.live)
+    feed = LiveFeed(lambda: "192.168.1.50", None, lambda: c.now, lambda *_, **__: client, lambda: c.now)
+    c.expect(c.answer("/api/live"), {"ok": False}, "the first answer")
+    for changes in (
+        {},
+        {"home_kw": -7 * UNIT},
+        {"solar_kw": 0, "grid_kw": 2_345_678},
+        {"grid_kw": None, "home_kw": None},
+        {"solar_kw": -12, "grid_kw": 49_999},
+    ):
+        c.now += 5
+        changed = dataclasses.replace(reading, live_time=c.now - 60, **changes)
+        client.livedata = changed.live
+        c.board.command("live", c.now, changed.for_board()[0])
+        c.expect(json.dumps(c.answer("/api/live")), json.dumps(feed.read()), f"live reading with {changes}")
+    c.now += 1
+    c.expect(c.answer("/api/live"), {"ok": False}, "a reading of 61 seconds ago")
+    return c.finish()
+
+
+def run_case(index: int) -> tuple[Problems, float]:
+    logging.disable()
+    _, _, function, arguments = CASES[index]
+    started = time.monotonic()
+    return function(*arguments), time.monotonic() - started
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("groups", nargs="*", type=int, help="all of them if none is named")
+    args = parser.parse_args()
+    chosen = [i for i, (group, *_) in enumerate(CASES) if not args.groups or group in args.groups]
+    failed = 0
+    with ProcessPoolExecutor() as pool:
+        longest_first = sorted(chosen, key=lambda i: CASES[i][0] not in (1, 15, 16))
+        running = {index: pool.submit(run_case, index) for index in longest_first}
+        for index in chosen:
+            group, name, *_ = CASES[index]
+            problems, seconds = running[index].result()
+            result = f"{len(problems)} differences" if problems else "ok"
+            print(f"{group:2} {name}: {result} ({seconds:.1f} s)")
+            for problem in problems[:10]:
+                print("     ", problem)
+            failed += bool(problems)
+    print(f"{len(chosen)} cases, {failed} failed")
+    if failed:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()
