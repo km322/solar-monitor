@@ -101,7 +101,7 @@ Each guide goes from start to finish. On a computer, you connect the PVS to your
 | [Windows 10 or 11](docs/install-windows.md) | A PC that stays on |
 | [Linux or Raspberry Pi](docs/install-linux.md) | A Raspberry Pi is enough |
 | [Docker](docs/install-docker.md) | For a Linux computer that already uses Docker |
-| [ESP32 board](esp32/README.md) | For hobbyists: a board for about $10, so no computer has to stay on. You make its software yourself with Docker and copy it over USB. Not yet tested on a real board. No dollars, no PG&E check and no battery values |
+| [ESP32 board](esp32/README.md) | For hobbyists: a board for about $10, so no computer has to stay on. You make its software yourself with Docker and copy it over USB. Not yet tested on a real board. An SD card can keep every reading. No dollars, no PG&E check and no battery values |
 
 The Mac version has been in use the longest; the others are new. If a step doesn't work for you, please [open an issue](https://github.com/km322/solar-monitor/issues).
 

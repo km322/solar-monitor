@@ -6,4 +6,4 @@ Press **Replay a day** on the **Panels** screen to watch every panel at work thr
 
 The two buttons above the panels choose what the colors show. With **Energy so far** the panels fill up through the day; with **Power then** they brighten and dim with the sun. The colors mean the same on every day, so a cloudy day looks dimmer than a sunny one. A striped panel with `--` sent no reading at that time, as in an outage or before it woke up. **Back to now** returns to the live numbers.
 
-You can go back to the first day the logger recorded. An ESP32 board goes back 8 days with 48 panels, or about three weeks with 20.
+You can go back to the first day the logger recorded. An ESP32 board goes back 8 days with 48 panels, or about three weeks with 20. With an [SD card](../esp32/README.md#save-everything-on-an-sd-card) it goes back to the first day on the card.

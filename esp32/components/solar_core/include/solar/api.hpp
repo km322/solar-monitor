@@ -3,6 +3,7 @@
 #include <optional>
 #include <string_view>
 
+#include "solar/card.hpp"
 #include "solar/history.hpp"
 #include "solar/json.hpp"
 #include "solar/logger.hpp"
@@ -16,6 +17,8 @@ struct ApiContext {
     const PollStatus& polls;
     std::string_view site_name;
     Time now;
+    /// Null without an SD card reader.
+    const CardStatus* card = nullptr;
 };
 
 enum class Range : uint8_t { kDay, kWeek, kMonth, kYear, kLifetime };
@@ -28,8 +31,8 @@ struct HistoryQuery {
 const char* parse_date(std::string_view query, Date today, Date& date);
 const char* parse_history_query(std::string_view query, Date today, HistoryQuery& parsed);
 
-/// The answers have the same members in the same order as solar_monitor/api, without the money ones. They are
-/// written while the history is read, so the lock must be held.
+/// The answers have the same members in the same order as solar_monitor/api, without the money ones, and
+/// with "card" when there is an SD card reader. They are written while the history is read, so the lock must be held.
 void write_now(Json& json, const ApiContext& context);
 void write_live(Json& json, const std::optional<LiveReading>& reading);
 void write_history(Json& json, const ApiContext& context, const HistoryQuery& query);

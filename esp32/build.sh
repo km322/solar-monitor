@@ -11,6 +11,8 @@ Build the ESP32 firmware, or try it in an emulator, with nothing installed but D
       on its setup page: any Wi-Fi name, serial ZT000000000000T0001, PVS address 10.0.2.2:18443
       --port N      another port on this computer
       --panels N    a practice PVS with N panels (default 48)
+      --card FILE   an SD card: the image of a FAT32 disk, whose size is a power of 2 (esp32 only).
+                    Type any pins on the setup page
       --fresh       start with an empty flash; otherwise settings and history are kept, as they
                     are when a board is updated over USB
       --detach      run in the background: "docker logs -f solar-monitor-qemu-<port>" shows the
@@ -46,6 +48,7 @@ esac
 port=18080
 panels=48
 fresh=""
+card=()
 terminal=()
 if [ -t 0 ] && [ -t 1 ]; then terminal=(-it); fi
 while [ $# -gt 0 ]; do
@@ -53,6 +56,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --port) port="${2:?--port needs a number}"; shift 2 ;;
         --panels) panels="${2:?--panels needs a number}"; shift 2 ;;
+        --card) card=(-v "$(cd "$(dirname "${2:?--card needs a file}")" && pwd)/$(basename "$2"):/card.img"); shift 2 ;;
         --fresh) fresh="fresh"; shift ;;
         --detach) terminal=(-d); shift ;;
         *) fail "unknown option '$1' (see ./build.sh --help)" ;;
@@ -74,7 +78,7 @@ case "$command" in
         ;;
     qemu)
         echo "Dashboard: http://127.0.0.1:$port (once the board says it is ready)"
-        in_docker ${terminal[@]+"${terminal[@]}"} --name "solar-monitor-qemu-$port" -p "127.0.0.1:$port:8080" \
+        in_docker ${terminal[@]+"${terminal[@]}"} ${card[@]+"${card[@]}"} --name "solar-monitor-qemu-$port" -p "127.0.0.1:$port:8080" \
             "$image" /work/esp32/tools/in_docker.sh qemu "${chips[0]}" "$port" "$panels" "$fresh"
         ;;
     clean)

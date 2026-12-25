@@ -434,6 +434,32 @@ class Check {
     Report& report_;
 };
 
+void show_card(const CheckTools& tools, Report& report) {
+    CardStatus card;
+    {
+        const Guard guard(tools.lock);
+        card = *tools.card;
+    }
+    report.step("SD card");
+    switch (card.state) {
+        case CardState::kStarting: return report.add_text(Kind::kNote, "The board is still looking at the card.");
+        case CardState::kSaving:
+            return report.add(Kind::kOk, "Every reading is saved on the card. %s GB free",
+                              shown_number(static_cast<Micro>(card.free_bytes / 1000), 1).text);
+        case CardState::kNoCard:
+            return report.add_text(Kind::kWarn, "No card found. Check that it is all the way in and how the reader is "
+                                                "connected, and that the pins on the setup page are right.");
+        case CardState::kWrongFormat:
+            return report.add_text(Kind::kWarn, "The card can't be read. Format it as FAT32 on a computer, which "
+                                                "deletes everything on it.");
+        case CardState::kFull:
+            return report.add_text(Kind::kWarn, "The card is full. Copy its files to a computer and delete old ones.");
+        case CardState::kFailing:
+            return report.add_text(Kind::kWarn, "The card doesn't take the readings. Check how the reader is connected, "
+                                                "or try another card.");
+    }
+}
+
 void write_logger(const CheckTools& tools, Json& json, Time now) {
     const PollStatus& polls = tools.logger.status();
     const Host& host = tools.logger.host();
@@ -478,6 +504,7 @@ void run_check(const CheckTools& tools, Json& json) {
     json.begin_object();
     Report report(json);
     const bool finished = Check(tools, report).run();
+    if (tools.card) show_card(tools, report);
     report.finish();
     tools.client.use(tools.logger.host(), tools.serial);
 

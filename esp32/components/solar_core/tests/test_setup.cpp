@@ -56,6 +56,9 @@ void test_what_is_refused() {
     EXPECT(!refused(with("serial", "X1234")));
     EXPECT(refused(with("serial", "X12-34")));
     EXPECT(refused(with("serial", std::string(24, '1'))));
+    EXPECT(!refused(std::string(kGood) + "&card_pins=5,18,+23,19"));
+    EXPECT(refused(std::string(kGood) + "&card_pins=5,18,23"));
+    EXPECT(refused(std::string(kGood) + "&card_pins=5,18,23,19,20,21,22,23"));
     EXPECT(refused(with("zone", "")));
     EXPECT(refused(with("zone", "America%2FSt_Johns")));
     EXPECT(refused(with("username", "family")));
@@ -107,7 +110,8 @@ bool save(const Settings& settings) {
 struct Site {
     Settings settings;
     Text<33> networks[2] = {Text<33>("Caf\xC3\xA9 <1>"), Text<33>("Home Net")};
-    SetupSite site{settings, {networks, 2}, "http://192.168.4.1", "http://solar-monitor.local", save};
+    SetupSite site{settings, {networks, 2}, "http://192.168.4.1", "http://solar-monitor.local", "5, 18, 23, 19",
+                   [](const CardPins& pins) { return pins.cs != 6; }, save};
     FakeResponse response;
 
     bool ask(Method method, std::string_view target, std::string_view host, std::string_view body = "",

@@ -25,6 +25,7 @@ void for_each_field(Settings& settings, Visit visit) {
     visit("zone", settings.zone);
     visit("username", settings.username);
     visit("password", settings.password);
+    visit("card_pins", settings.card_pins);
 }
 
 esp_err_t write(const solar::Settings& settings) {

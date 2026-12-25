@@ -2,6 +2,7 @@
 
 #include <string_view>
 
+#include "solar/card.hpp"
 #include "solar/http.hpp"
 #include "solar/types.hpp"
 
@@ -20,6 +21,8 @@ struct Settings {
     /// Of the dashboard; empty: no sign-in.
     Text<64> username;
     Text<64> password;
+    /// Those of an SD card reader, see parse_card_pins(); empty: none.
+    Text<24> card_pins;
 
     /// Enough to start: a Wi-Fi name, a serial and a known zone.
     bool complete() const;
@@ -40,16 +43,25 @@ struct Networks {
 /// nothing of the dashboard: the firmware starts one or the other, never both.
 class SetupSite {
    public:
-    /// `address` is the board's own, "http://192.168.4.1". `save` keeps good settings; false if it could not.
+    /// `address` is the board's own, "http://192.168.4.1". `usual_pins` are an example for an SD card reader, and
+    /// `usable` says whether this chip can use others. `save` keeps good settings; false if it could not.
     SetupSite(const Settings& settings, Networks networks, std::string_view address, std::string_view home_url,
-              bool (*save)(const Settings& settings))
-        : settings_(settings), networks_(networks), address_(address), home_url_(home_url), save_(save) {}
+              std::string_view usual_pins, bool (*usable)(const CardPins& pins), bool (*save)(const Settings& settings))
+        : settings_(settings),
+          networks_(networks),
+          address_(address),
+          home_url_(home_url),
+          usual_pins_(usual_pins),
+          usable_(usable),
+          save_(save) {}
 
     /// GET / is the page and POST / takes the form, from this page only. Any other address is sent on to the
     /// page, so phones open it by themselves. True once good settings are saved: the firmware then restarts.
     bool answer(const Request& request, Response& response);
 
    private:
+    /// A message, or null when the pins are right or there are none.
+    const char* pins_error(const Settings& typed) const;
     void send_page(Response& response, const Settings& typed, const char* error) const;
     void send_done_page(Response& response) const;
 
@@ -57,6 +69,8 @@ class SetupSite {
     Networks networks_;
     std::string_view address_;
     std::string_view home_url_;
+    std::string_view usual_pins_;
+    bool (*usable_)(const CardPins& pins);
     bool (*save_)(const Settings& settings);
 };
 

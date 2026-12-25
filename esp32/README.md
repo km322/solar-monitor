@@ -14,13 +14,15 @@ Compared with the version for a Mac, Windows PC, Linux computer or Docker, the b
 - only US, Canadian and Mexican time zones that are whole hours from UTC;
 - a history of its own. It starts empty, and one made by the computer version can't be copied to it.
 
-It keeps the energy of every hour, and of every panel on every day, for over ten years (at least eight in the worst case), and single 5-minute readings for one to four weeks. **Replay a day** needs those readings: it goes back about three weeks with 20 panels and 8 days with 48.
+It keeps the energy of every hour, and of every panel on every day, for over ten years (at least eight in the worst case), and single 5-minute readings for one to four weeks. **Replay a day** needs those readings: it goes back about three weeks with 20 panels and 8 days with 48. With an [SD card](#save-everything-on-an-sd-card) the board keeps every reading for good.
 
 ## What to buy
 
 - **A board** with one of these chips and at least **4 MB of flash**: **ESP32**, **ESP32-S3**, **ESP32-C3** or **ESP32-C6**. Good choices are Espressif's own ESP32-DevKitC, or any "ESP32 development board" with a USB socket and a button marked **BOOT**. An ESP32-S2, ESP32-C2, ESP32-H2 or ESP8266 does not work.
 - **A USB cable** that fits the board and carries data. Many cables that came with small gadgets only charge.
 - **A USB charger**, such as an old phone charger.
+
+- **If you like, an SD card and a reader** to [keep every reading](#save-everything-on-an-sd-card): a microSD card of up to 32 GB, a "microSD card module" with SPI pins, and six jumper wires. Some boards have a card slot already.
 
 You also need:
 
@@ -96,6 +98,37 @@ The first numbers come within 5 minutes, and energy after the second reading. To
 
 **If there are no readings,** open **Troubleshoot** at the bottom of the dashboard. It tests the connection to the PVS and says what to try.
 
+## Save everything on an SD card
+
+This is optional. The board copies every 5-minute reading of your home and of each panel to the card, in files that open in Excel, Numbers or Google Sheets.
+
+1. **Format the card as FAT32** on a computer. Cards of up to 32 GB usually are already. This deletes everything on the card. The board itself never formats a card.
+2. **Connect the reader** while the board has no power. These pins are free on most boards:
+
+   | Reader | ESP32 | ESP32-S3 | ESP32-C3 | ESP32-C6 |
+   | --- | --- | --- | --- | --- |
+   | CS | 5 | 10 | 7 | 18 |
+   | SCK (CLK) | 18 | 12 | 4 | 19 |
+   | MOSI (DI) | 23 | 11 | 6 | 20 |
+   | MISO (DO) | 19 | 13 | 5 | 21 |
+   | GND | GND | GND | GND | GND |
+   | VCC | see below | see below | see below | see below |
+
+   **VCC:** a reader marked 3.3 V goes to the board's **3V3** pin. One that needs 5 V goes to **5V** (or VIN), and only if it has its own voltage converter, because a card and the board's pins take 3.3 V. The seller's page says which one yours is.
+3. **Put the card in, and tell the board the pins:** hold BOOT for 5 seconds, open the setup page as in [step 3](#3-set-it-up-with-your-phone) and fill in **SD card**, for example `5, 18, 23, 19`. For a board with its own slot, look up the four pins in its manual.
+
+Then open **Troubleshoot** on the dashboard: it says whether the card works and how much room is left. If the card stops working, Home shows a warning.
+
+In the folder `solar` on the card are:
+
+- `2026/2026-12-25.csv`: a day's readings, with a row for each panel, and for solar, home and grid. `lifetime_kwh` is the counter since the device was installed. Grid power is negative while you send power out.
+- `events.csv`: when the board started, and when the PVS stopped and started answering.
+- `replay/`: finished days for **Replay a day**, which then goes back to the first day on the card.
+
+A day takes about 0.4 MB with 20 panels and 0.8 MB with 48, so 32 GB last for over a hundred years.
+
+**You can take the card out** to copy its files, best with the board unplugged. The board goes on without it, and later adds what the card missed, as far back as its own memory has single readings (one to four weeks). A new, empty card gets those too.
+
 ## Update without losing history
 
 1. [Make the new file](#1-make-the-firmware-file): run `git pull` in the `solar-monitor` folder, then `./esp32/build.sh` as before.
@@ -130,7 +163,7 @@ The file has your energy history, the panels' serial numbers and the PVS's addre
 
 ## Before you give the board away
 
-The board holds your Wi-Fi password, the dashboard's username and password, the PVS's serial number and your history. Anyone who has the board can read them. This deletes all of it, and the program too:
+The board holds your Wi-Fi password, the dashboard's username and password, the PVS's serial number and your history. Anyone who has the board can read them. An SD card has your readings and the panels' serial numbers, so take it out. This deletes everything on the board, and the program too:
 
 ```sh
 esptool erase-flash

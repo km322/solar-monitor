@@ -114,6 +114,15 @@ function belowZeroText(now) {
   return { label: `${times} ${period}, lowest ${signedKw(alert.lowest_kw)} kW`, asOf: `last ${fmtRecent(alert.last_ts, serverNow())}` };
 }
 
+/** What Home says while an ESP32's SD card is not getting the readings, by /api/now's card: the row's label and what to do. */
+const CARD_PROBLEMS = {
+  missing: ["No card found", "Push the card all the way in. If it is in, check the wires of the card reader."],
+  format: ["Can't be read", "Format the card as FAT32 on a computer. That deletes everything on it."],
+  full: ["Full", "Copy the card's files to a computer, then delete the old ones from the card."],
+  failing: ["Not saving", "Check the wires of the card reader, or try another card."],
+};
+const CARD_SAFE = "The board keeps saving your readings in its own memory. Once the card works, it gets what it missed.";
+
 let warningsKey = null;
 
 /**
@@ -132,6 +141,12 @@ function warningButton({ key, name, label, asOf, said, trailing, ...attrs }) {
   ]);
 }
 
+/** A warning row that explains itself when it is tapped. */
+function whyRow({ said, ...row }, lines) {
+  const button = warningButton({ ...row, said: `${said}. Why?`, trailing: "info" });
+  return el("li", {}, [wirePopover(button, row.name, () => lines.map((line) => el("p", { text: line })))]);
+}
+
 /** A row for one of the check against PG&E's warnings (pge-warnings.js homeRows); it opens the PG&E window. */
 function pgeRow(row) {
   const said = `${row.name}: ${row.label}${row.asOf ? `, ${row.asOf}` : ""}. Open Check against PG&E.`;
@@ -145,7 +160,7 @@ function refocus(box, key) {
 }
 
 /**
- * The one warnings card under the picture: the sensor warning (tap for why), the check against PG&E's warnings
+ * The one warnings card under the picture: the sensor and SD card warnings (tap for why), the check against PG&E's warnings
  * (tap to open its window; only while that check is on) and panel problems, or one calm panel line. Live
  * readings redraw it only when the sensor warning's text changes (force: always). Focus on the card stays on it.
  */
@@ -159,9 +174,12 @@ function renderWarnings(now, force = false) {
   const focused = box.contains(document.activeElement) ? document.activeElement : null;
   const warnings = [];
   if (text) {
-    const said = `Home use below zero: ${text.label}${text.asOf ? `, ${text.asOf}` : ""}. Why?`;
-    const button = warningButton({ key: "below-zero", name: "Home use below zero", label: text.label, asOf: text.asOf, said, trailing: "info" });
-    warnings.push(el("li", {}, [wirePopover(button, "Home use below zero", () => BELOW_ZERO_WHY.map((line) => el("p", { text: line })))]));
+    const said = `Home use below zero: ${text.label}${text.asOf ? `, ${text.asOf}` : ""}`;
+    warnings.push(whyRow({ key: "below-zero", name: "Home use below zero", said, ...text }, BELOW_ZERO_WHY));
+  }
+  if (CARD_PROBLEMS[now.card]) {
+    const [label, help] = CARD_PROBLEMS[now.card];
+    warnings.push(whyRow({ key: "card", name: "SD card", label, said: `SD card: ${label}` }, [help, CARD_SAFE]));
   }
   warnings.push(...homeRows(now.pge_check, serverNow()).map(pgeRow));
   renderHealth(box, now.state === "waiting" ? null : state.panels, { linkToPanels: true, onOpenPanel: openPanel, nowTs: serverNow(), warnings });

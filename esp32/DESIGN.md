@@ -15,6 +15,7 @@ Left out on the board: money, the PG&E check and its outage fill, battery values
 | --- | --- | --- | --- |
 | PVS task (`PvsWorker`) | polls, live readings, search, connection test: one PVS connection at a time | 10 KB | only while storing |
 | Web server task (`Dashboard`) | every answer, one after the other | 8 KB | for an answer, 20 s at most; for CSV a day at a time, for a replay a frame |
+| Card task (`CardCopy`), only with an SD card | copies what the card lacks, every 10 s | 6 KB | for a reading, or a frame of a replay |
 | Watch (timer) | restarts the board when it can't go on by itself | | none |
 
 ## 1. What is stored, and when
@@ -277,6 +278,37 @@ version starts with the next sector. Unknown versions are skipped, never erased 
 **A backup** is `esptool read-flash 0x198000 0x268000 history.bin`; `write-flash 0x198000` puts it back, also on
 another board. Over the network, `/export/hours.csv` and `/export/panel-days.csv` have everything kept for years.
 
+### On the SD card
+
+The card is a copy, never the history: `CardCopy` asks the store for the readings after the newest one on the card. So a
+card that was away, is new or was full for a while needs no case of its own, and nothing that happens to a card can
+touch the flash or stop a poll.
+
+```
+solar/2026/2026-12-25.csv          a row for each panel's reading, then always solar, home and grid
+solar/events.csv                   board started, no reading, PVS answers again
+solar/replay/2026/2026-12-25.json  "panels" and "frames" of /api/timelapse, once the day is over for 3 hours
+```
+
+- **Where it left off.** After each start and each new card, `find_copied()` looks for the newest day's file and in its
+  last 12 KB for the last row called `grid`. That row ends every reading, so what comes after it was cut off by a power
+  cut and is removed. `unix_time` in it says when the reading was polled; the local times of the last hour in autumn
+  come twice.
+- **A file without such a row** near its end was changed by a person. It is renamed to `.old` and the day written again.
+- **Replays** are written as `replay/new.json` and then renamed, so one that has its name is whole. The web server sends
+  the file as it is, after the date, the neighbours and the scale of now. "scale" comes before "panels" there. A day in
+  between that the card lacks has no frames.
+- **Readings dropped** because the clock had been wrong stay on the card. The next ones are added behind them.
+- **Reading and writing** share one lock in `SdCard`, so a card is never unmounted while a browser gets a file from it.
+- **States:** `/api/now` has "card" only with a card reader: `saving`, `starting`, or for Home's warning `missing`,
+  `format` (no FAT file system), `full` (under 1 MB left) or `failing`. After any error the card is mounted anew.
+- **4 MHz**, a fifth of what cards can do, because jumper wires carry it safely. 11 days of 48 panels, 7 MB, take under a
+  minute in the emulator.
+
+`tests/test_card_copy.cpp` cuts the power at every change of a card in turn: after the next start all files are the same
+as without the cut. In the emulator, which has an SD host instead of SPI, a card image got the same files after seven
+hard stops while it was written.
+
 ## 3. Memory
 
 Measured on the emulated classic ESP32 (the smallest one: 520 KB RAM, no PSRAM), with the real Wi-Fi driver, mDNS,
@@ -308,6 +340,11 @@ ESP-IDF's default. The finished firmware has Ethernet in the emulator; with a fu
 200 pages in 4 minutes, it had 131,748 bytes free at the lowest in one run and 134,356 in another, and no failed
 allocation.
 
+**An SD card** takes 16 KB more at rest: 5 KB to write replays, 6 KB of stack, and the file system. With it and 4
+browsers the lowest was 99,764 bytes, and 117,068 without it in the same test. Less the 57 KB for Wi-Fi, that is 43 KB:
+under the 60 that should stay free (section 8), so a real board with a card and slow phones is the first thing to watch.
+The card task had 2,600 of its 6,144 bytes left.
+
 Nothing grows with the length of the history or a reply, and solar_core allocates nothing. **Stack** is what to watch:
 
 - The web task had 3,064 (esp32), 2,832 (esp32s3) and 3,624 (esp32c3) of its 8,192 bytes left after `web_test.py`, with
@@ -321,7 +358,8 @@ Nothing grows with the length of the history or a reply, and solar_core allocate
 `/api/panels/<sn>` and the seven-day average need two passes over the same records (first the peak or the
 count, then the values) where JSON puts a sum before its parts. That is cheaper than a buffer.
 
-**Flash.** The app is 1,065 KB (esp32), 1,060 (esp32s3), 1,122 (esp32c3) and 1,208 KB (esp32c6) of 1,472.
+**Flash.** The app is 1,161 KB (esp32), 1,158 (esp32s3), 1,226 (esp32c3) and 1,313 KB (esp32c6) of 1,472. About 90 of
+them are for the SD card.
 
 ## 4. Numbers as Python prints them
 
@@ -388,6 +426,9 @@ Members come in Python's order, with `", "` and `": "`.
 - NVS is erased only when saving settings fails otherwise, never at the start. The roof drawing is put back then.
 - `HistoryStore::open()` runs before the other tasks start. With a full partition the emulated board is ready 0.4 s
   later than with an empty one.
+
+**The SD card** is on only when its pins are in the settings. Pins that the flash or the BOOT button uses are refused on
+the setup page and ignored at the start: driving those would keep the board from starting.
 
 **The roof drawing** (`roof.hpp`, `RoofFlash`) says where each panel is on the roof. The page makes, reads and draws it;
 the board only checks it and keeps it.

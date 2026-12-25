@@ -113,6 +113,7 @@ const char* read_setup_form(std::string_view form, Settings& settings) {
     const bool zone = read_trimmed(form, "zone", settings.zone);
     const bool username = read_trimmed(form, "username", settings.username);
     const bool password = read_password(form, "password", settings.username, old.username, settings.password);
+    const bool card_pins = read_trimmed(form, "card_pins", settings.card_pins);
 
     if (wifi_name != Field::kRead || settings.wifi_name.empty()) return "Type the name of your home's Wi-Fi network.";
     const size_t length = settings.wifi_password.view().size();
@@ -134,7 +135,16 @@ const char* read_setup_form(std::string_view form, Settings& settings) {
     if (settings.username.empty() != settings.password.empty()) {
         return "To sign in on the dashboard, type both a username and a password. Leave both empty to do without.";
     }
+    if (!card_pins || !(settings.card_pins.empty() || parse_card_pins(settings.card_pins.view()))) {
+        return "For an SD card, type the four different GPIO numbers of CS, SCK, MOSI and MISO, with commas between "
+               "them. Leave it empty without a card.";
+    }
     return nullptr;
+}
+
+const char* SetupSite::pins_error(const Settings& typed) const {
+    const std::optional<CardPins> pins = parse_card_pins(typed.card_pins.view());
+    return pins && !usable_(*pins) ? "This board can't use those pins for an SD card." : nullptr;
 }
 
 bool SetupSite::answer(const Request& request, Response& response) {
@@ -143,6 +153,7 @@ bool SetupSite::answer(const Request& request, Response& response) {
         Settings typed = settings_;
         const char* error =
             request.body_too_large ? "That is too much text." : read_setup_form(request.body, typed);
+        if (!error) error = pins_error(typed);
         if (!error && !save_(typed)) error = "The board could not save the settings. Try once more.";
         if (error) {
             send_page(response, typed, error);
@@ -203,6 +214,12 @@ void SetupSite::send_page(Response& response, const Settings& typed, const char*
     write_value(out, typed.username.view());
     out.put(R"(<label for="password">Password</label>)");
     write_password(out, "password", settings_.username.view());
+    out.put(R"(</fieldset><fieldset><legend>SD card</legend><p>Only if you connected a card reader. The card then )"
+            R"(gets every reading.</p><label for="card_pins">Pins of CS, SCK, MOSI and MISO<small>The usual ones are )");
+    out.put(usual_pins_);
+    out.put(R"(. Leave it empty without a card.</small></label><input id="card_pins" name="card_pins" maxlength="23" )"
+            R"(autocomplete="off")");
+    write_value(out, typed.card_pins.view());
     out.put(R"(</fieldset><button type="submit">Save and start</button></form>)");
     out.put(kPageEnd);
     out.finish();

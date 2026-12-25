@@ -12,11 +12,16 @@ void write_date(Json& json, const char* name, std::optional<Date> date) {
     date ? json.string(to_iso(*date).view()) : json.null();
 }
 
+}
+
+Time first_whole_day(const HistoryReader& history) {
+    const std::optional<Time> gone = history.readings_gone_before();
+    return gone ? *gone + kPanelLookback : 0;
+}
+
 bool has_panels(const DayRecord& day) {
     return std::any_of(std::begin(day.panels), std::end(day.panels),
                        [](const PanelDayRecord& panel) { return panel.reported; });
-}
-
 }
 
 Timelapse::Timelapse(const ApiContext& context, Date date, Panel (&panels)[kMaxPanels])
@@ -29,22 +34,17 @@ Timelapse::Timelapse(const ApiContext& context, Date date, Panel (&panels)[kMaxP
     std::fill(std::begin(panels), std::end(panels), Panel{});
 }
 
-void Timelapse::write_start(Json& json) {
-    json.begin_object();
-    write_date(json, "date", date_);
-    json.key("title").string(long_date(date_).view());
-    write_neighbours(json);
+bool Timelapse::is_whole() const { return start_ >= first_whole_day(context_.history); }
+
+void Timelapse::write_day(Json& json) {
     write_panels(json);
     json.key("frames").begin_array();
-    if (whole_) prepare();
+    if (is_whole()) prepare();
 }
 
 bool Timelapse::write_next(Json& json) {
     if (frame_ > last_frame_) {
         json.end_array();
-        json.key("scale");
-        write_panel_scale(json, context_);
-        json.end_object();
         return false;
     }
     if (count_frame()) write_frame(json);
@@ -52,13 +52,21 @@ bool Timelapse::write_next(Json& json) {
     return true;
 }
 
-void Timelapse::write_neighbours(Json& json) {
-    const std::optional<Time> gone = context_.history.readings_gone_before();
-    const Time first_whole = gone ? *gone + kPanelLookback : 0;
-    whole_ = start_ >= first_whole;
+void Timelapse::write_scale(Json& json) const {
+    json.key("scale");
+    write_panel_scale(json, context_);
+}
+
+void Timelapse::write_dates(Json& json) {
+    write_date(json, "date", date_);
+    json.key("title").string(long_date(date_).view());
+    Time first_shown = first_whole_day(context_.history);
+    if (context_.card && context_.card->first_replay) {
+        first_shown = std::min(first_shown, context_.zone.midnight(*context_.card->first_replay));
+    }
     const Date today = context_.zone.date(context_.now);
     std::optional<Date> first, previous, next;
-    Time midnight = first_whole - 1;
+    Time midnight = first_shown - 1;
     while (const DayRecord* day = context_.history.next_day(midnight)) {
         const Date date = context_.zone.date(midnight + 12 * kHourSeconds);
         if (!has_panels(*day) || today < date) continue;

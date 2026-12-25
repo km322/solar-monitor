@@ -51,7 +51,9 @@ case "$command" in
         fi
         dd "if=$build/merged.bin" "of=$flash" conv=notrunc bs=64K status=none
         python3 "$project/tools/practice_pvs.py" --port 18443 --panels "$panels" &
+        card=""
+        [ ! -f /card.img ] || card=" -drive file=/card.img,if=sd,format=raw"
         exec idf.py -C "$project" -B "$build" "-DSDKCONFIG=$build/sdkconfig" qemu --flash-file "$flash" \
-            --qemu-extra-args "-nic user,model=open_eth,hostfwd=tcp::8080-:80"
+            --qemu-extra-args "-nic user,model=open_eth,hostfwd=tcp::8080-:80$card"
         ;;
 esac

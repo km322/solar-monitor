@@ -31,6 +31,19 @@ std::string_view query_of(const Request& request) {
     return question == std::string_view::npos ? "" : request.target.substr(question + 1);
 }
 
+/// Gives the browser more time for each piece.
+class Patient final : public Sink {
+   public:
+    explicit Patient(Response& response) : response_(response) {}
+    bool write(std::string_view piece) override {
+        response_.allow_more_time();
+        return response_.write(piece);
+    }
+
+   private:
+    Response& response_;
+};
+
 void send_roof(Response& response, std::string_view layout) {
     response.start(200, kJsonType, kNoStore, "");
     response.write(layout);
@@ -125,7 +138,7 @@ void Dashboard::answer_api(const Request& request, std::string_view path, Respon
     if (!clock_.is_set()) return send_json_error(response, 503, kClockNotSet);
 
     const Guard guard(lock_);
-    const ApiContext context{history_, *settings_.zone, logger_.status(), settings_.site_name.view(), clock_.now()};
+    const ApiContext context = this->context();
     if (is_history) {
         HistoryQuery query;
         const char* error = parse_history_query(query_of(request), context.zone.date(context.now), query);
@@ -219,7 +232,7 @@ void Dashboard::send_csv(Response& response, std::string_view name) const {
 
 void Dashboard::send_timelapse(const Request& request, Response& response) {
     if (!clock_.is_set()) return send_json_error(response, 503, kClockNotSet);
-    const ApiContext context{history_, *settings_.zone, logger_.status(), settings_.site_name.view(), clock_.now()};
+    const ApiContext context = this->context();
     Date date;
     const char* error = parse_date(query_of(request), context.zone.date(context.now), date);
     if (error) return send_json_error(response, 400, error);
@@ -227,9 +240,20 @@ void Dashboard::send_timelapse(const Request& request, Response& response) {
     Out out(response);
     Json json(out);
     Timelapse timelapse(context, date, replayed_);
+    bool from_card = settings_.card && settings_.card->has_replay(date);
+    json.begin_object();
     {
         const Guard guard(lock_);
-        timelapse.write_start(json);
+        from_card = from_card && !timelapse.is_whole();
+        timelapse.write_dates(json);
+        from_card ? timelapse.write_scale(json) : timelapse.write_day(json);
+    }
+    if (from_card) {
+        out.put(", ");
+        out.finish();
+        Patient patient(response);
+        settings_.card->send_replay(date, patient);
+        return;
     }
     bool more = true;
     while (more && !out.failed()) {
@@ -237,6 +261,11 @@ void Dashboard::send_timelapse(const Request& request, Response& response) {
         const Guard guard(lock_);
         more = timelapse.write_next(json);
     }
+    {
+        const Guard guard(lock_);
+        timelapse.write_scale(json);
+    }
+    json.end_object();
     out.finish();
 }
 
@@ -255,6 +284,11 @@ void Dashboard::send_misdirected(Response& response, std::string_view path) cons
     out.put(settings_.home_url);
     out.put("</a> instead, or use the board's IP address.</p></body></html>");
     out.finish();
+}
+
+ApiContext Dashboard::context() const {
+    return {history_,    *settings_.zone, logger_.status(), settings_.site_name.view(),
+            clock_.now(), settings_.card ? &settings_.card->status() : nullptr};
 }
 
 bool Dashboard::signed_in(const Request& request) const {

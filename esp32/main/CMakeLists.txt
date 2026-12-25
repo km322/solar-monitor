@@ -1,11 +1,12 @@
-set(sources app_main.cpp clock.cpp history_flash.cpp net_common.cpp net_qemu.cpp net_wifi.cpp probe.cpp pvs_link.cpp
-    pvs_task.cpp scanner.cpp settings.cpp setup_mode.cpp timer.cpp watch.cpp web.cpp)
+set(sources app_main.cpp card_task.cpp clock.cpp history_flash.cpp net_common.cpp net_qemu.cpp net_wifi.cpp probe.cpp pvs_link.cpp
+    pvs_task.cpp scanner.cpp sd_card.cpp settings.cpp setup_mode.cpp timer.cpp watch.cpp web.cpp)
 
 idf_component_register(
     SRCS ${sources}
     INCLUDE_DIRS "."
     REQUIRES solar_core esp_wifi esp_eth esp_netif esp_event nvs_flash esp_partition esp_http_server http_parser
-             mbedtls esp_timer esp_driver_gpio espcoredump lwip mdns)
+             mbedtls esp_timer esp_driver_gpio esp_driver_sdmmc esp_driver_sdspi esp_driver_spi espcoredump
+             fatfs lwip mdns)
 
 target_compile_options(${COMPONENT_LIB} PRIVATE -std=gnu++17 -Wall -Wextra)
 string(TIMESTAMP built_at "%s" UTC)

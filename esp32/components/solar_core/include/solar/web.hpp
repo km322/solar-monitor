@@ -3,6 +3,7 @@
 #include <string_view>
 
 #include "solar/api.hpp"
+#include "solar/card_copy.hpp"
 #include "solar/http.hpp"
 #include "solar/roof.hpp"
 #include "solar/sign_in.hpp"
@@ -16,6 +17,8 @@ struct DashboardSettings {
     std::string_view version;
     /// "http://solar-monitor.local"
     std::string_view home_url;
+    /// Null without an SD card reader.
+    const CardCopy* card = nullptr;
 };
 
 /// Runs on the web server's one task.
@@ -48,6 +51,8 @@ class Dashboard {
     void send_timelapse(const Request& request, Response& response);
     void send_misdirected(Response& response, std::string_view path) const;
     bool signed_in(const Request& request) const;
+    /// Needs the lock while it is used.
+    ApiContext context() const;
 
     const HistoryReader& history_;
     const Logger& logger_;

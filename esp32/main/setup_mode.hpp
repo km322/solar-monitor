@@ -1,8 +1,16 @@
 #pragma once
 
+#include "driver/gpio.h"
+#include "sdkconfig.h"
 #include "solar/setup.hpp"
 
 namespace setup_mode {
+
+#if CONFIG_IDF_TARGET_ESP32 || CONFIG_IDF_TARGET_ESP32S3
+inline constexpr gpio_num_t kBootButton = GPIO_NUM_0;
+#else
+inline constexpr gpio_num_t kBootButton = GPIO_NUM_9;
+#endif
 
 /// Restarts the board into setup mode when BOOT is held for 5 seconds.
 void watch_button();

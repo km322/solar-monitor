@@ -1,6 +1,5 @@
 #include "setup_mode.hpp"
 
-#include "driver/gpio.h"
 #include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_system.h"
@@ -8,7 +7,7 @@
 #include "freertos/task.h"
 #include "lwip/sockets.h"
 #include "net.hpp"
-#include "sdkconfig.h"
+#include "sd_card.hpp"
 #include "settings.hpp"
 #include "solar/dns.hpp"
 #include "timer.hpp"
@@ -29,11 +28,6 @@ constexpr int kMaxNetworks = 20;
 constexpr uint32_t kIdleSeconds = 10 * 60;
 constexpr uint64_t kRestartDelayUs = 3'000'000;
 
-#if CONFIG_IDF_TARGET_ESP32 || CONFIG_IDF_TARGET_ESP32S3
-constexpr gpio_num_t kBootButton = GPIO_NUM_0;
-#else
-constexpr gpio_num_t kBootButton = GPIO_NUM_9;
-#endif
 constexpr uint64_t kButtonEveryUs = 100'000;
 constexpr int kButtonChecks = 50;
 
@@ -102,7 +96,8 @@ void start(const solar::Settings& settings) {
     if (settings.complete()) {
         watch::require("nobody uses the setup page", [] { return web::idle_seconds() < kIdleSeconds; }, 1);
     }
-    static solar::SetupSite site(settings, {g_networks, count}, kAddress, net::kHomeUrl, settings::save);
+    static solar::SetupSite site(settings, {g_networks, count}, kAddress, net::kHomeUrl, SdCard::usual_pins(),
+                                 SdCard::usable, settings::save);
     web::start_setup(site, restart_soon);
 }
 

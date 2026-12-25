@@ -66,6 +66,10 @@ void write_no_power(Json& json, const char* state, const char* message) {
     for (const char* name : {"solar_kw", "home_kw", "grid_kw", "grid_direction"}) json.key(name).null();
 }
 
+void write_card(Json& json, const ApiContext& context) {
+    if (context.card) json.key("card").string(to_text(context.card->state));
+}
+
 void write_home_alert(Json& json, const ApiContext& context, bool now) {
     const auto below = context.history.home_below_zero(context.now - kBelowZeroDays * kDaySeconds);
     if (!below) {
@@ -385,6 +389,7 @@ void write_now(Json& json, const ApiContext& context) {
         json.null();
         write_no_power(json, context.polls.last && !context.polls.ok ? "offline" : "waiting", nullptr);
         for (const char* name : {"today", "lifetime_production", "home_alert", "pge_check"}) json.key(name).null();
+        write_card(json, context);
         json.end_object();
         return;
     }
@@ -409,6 +414,7 @@ void write_now(Json& json, const ApiContext& context) {
     json.key("home_alert");
     write_home_alert(json, context, current && reads_below_zero(site.home_kw));
     json.key("pge_check").null();
+    write_card(json, context);
     json.end_object();
 }
 

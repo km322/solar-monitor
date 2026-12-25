@@ -24,10 +24,14 @@ std::string timelapse(const HistoryReader& history, Date date, Time now, Meanwhi
     static Timelapse::Panel panels[kMaxPanels];
     return json_text([&](Json& json) {
         Timelapse answer(context, date, panels);
-        answer.write_start(json);
+        json.begin_object();
+        answer.write_dates(json);
+        answer.write_day(json);
         do {
             meanwhile();
         } while (answer.write_next(json));
+        answer.write_scale(json);
+        json.end_object();
     });
 }
 
