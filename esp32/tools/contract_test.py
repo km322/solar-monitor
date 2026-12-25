@@ -556,6 +556,8 @@ def bad_reads_of_one_panel_over_midnight() -> Problems:
     """They stay a reset for the board: the first good reading of the new day does not count."""
     c = Case("2026-08-04 08:00")
     panel = c.home.panels["E00000000000002"]
+    c.run("2026-08-04 23:59")
+    midnight = panel.kwh
     c.run("2026-08-05 17:00")
     before = panel.kwh
     c.run("2026-08-06 08:00", bad_panel)
@@ -564,7 +566,7 @@ def bad_reads_of_one_panel_over_midnight() -> Problems:
     c.run("2026-08-06 20:00")
     days = {day["date"]: day["kwh"] for day in c.answer("/api/panels/E00000000000002")["daily"]}
     c.expect_energy(round(days["2026-08-06"] * UNIT), panel.kwh - after, "the day after")
-    c.expect(days["2026-08-05"] * UNIT <= before, True, "the day before")
+    c.expect_energy(round(days["2026-08-05"] * UNIT), before - midnight, "the day before")
     return c.finish()
 
 

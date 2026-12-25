@@ -1,4 +1,4 @@
-"""A made-up home whose counters grow through days and nights, for ``contract_test.py``.
+"""A made-up home whose counters grow through days and nights, for the tests in this folder.
 
 Every value is a whole number of millionths, the PVS's own resolution, so the Python app and the board
 read exactly the same text.
@@ -13,7 +13,6 @@ from zoneinfo import ZoneInfo
 
 POLL_SECONDS = 300
 POLL_OFFSET = 45
-SERIAL = "ZT000000000000T0001"
 UNIT = 1_000_000
 PANEL_KW = 330_000
 

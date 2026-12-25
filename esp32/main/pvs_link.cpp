@@ -31,10 +31,6 @@ constexpr size_t kPieceBytes = 1024;
 
 int64_t now_ms() { return esp_timer_get_time() / 1000; }
 
-void feed_watchdog() {
-    if (esp_task_wdt_status(nullptr) == ESP_OK) esp_task_wdt_reset();
-}
-
 class Socket {
    public:
     Socket(uint32_t step_ms, int64_t deadline_ms) : step_ms_(step_ms), deadline_ms_(deadline_ms) {}
@@ -62,7 +58,7 @@ class Socket {
     }
 
     bool wait(bool to_write) {
-        feed_watchdog();
+        esp_task_wdt_reset();
         const int64_t left = std::min<int64_t>(step_ms_, deadline_ms_ - now_ms());
         if (left <= 0) return false;
         timeval timeout = {.tv_sec = static_cast<time_t>(left / 1000),
@@ -281,9 +277,9 @@ Outcome fetch(const solar::Host& host, const char* path, const char* header, uin
 Reply Link::get(const solar::Host& host, const char* path, const char* header, uint32_t step_ms,
                 solar::BodySink& body) {
     Reply reply;
-    feed_watchdog();
+    esp_task_wdt_reset();
     reply.outcome = fetch(host, path, header, step_ms, body, reply);
-    feed_watchdog();
+    esp_task_wdt_reset();
     return reply;
 }
 

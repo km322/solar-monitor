@@ -408,10 +408,11 @@ internet time, 4 for the PVS.
   24 waiting places end that, but then the lowest free heap is 106 KB instead of 129.
 - The status line and all headers go out as one piece, so a short answer takes two packets, not fifteen.
 - `Response` stops after 15 s per answer, for CSV per day, and a request must have arrived 15 s after its first byte. A
-  network step that is under way then may take 5 s more. The connection test runs on the PVS task and has a limit of its
-  own.
+  network step that is under way then may take 5 s more. For the connection test, which runs on the PVS task, the 15 s
+  are for each piece of the answer.
 - One task means that a long answer holds up the others: the panels' CSV of 11 years with 48 panels is 8.4 MB and
-  takes 26 s in the emulator. A browser that took 4 minutes for it got the whole file, and the polls went on.
+  takes 26 s in the emulator. A browser that took 4 minutes for it got the whole file, and the polls went on. The PVS
+  task has the higher priority, so that a poll does not wait for the export.
 - For the test, hand the request over with `httpd_req_async_handler_begin`. The sweep for unused connections
   must leave that socket alone, and the handler must not "fail" then, which would close it.
 
@@ -475,7 +476,7 @@ there `HistoryFlash` maps the partition again each time.
 | `make -j test host headers` in `components/solar_core` | each source file by itself, with ASan and UBSan; every fixture of `solar_monitor/dev/fixtures` cut in two at every byte; random bytes for every decoder; power cuts; that each header compiles alone |
 | `tools/compare_energy.py` | the energy math against the Python app's (section 1) |
 | `tools/contract_test.py` | every answer against the Python app's (below) |
-| `tools/web_test.py` | a running board against the Python app's web server: every method at every address, headers, host names, files, roof drawings; a request that never ends |
+| `tools/web_test.py` | a running board against the Python app's web server: every method at every address, headers, host names, files, roof drawings; a request that never ends, connections without a request |
 | `tools/load_test.py` | a running board with several browsers at once |
 
 GitHub Actions runs the first three and builds the firmware for all four chips. The other two need the emulator

@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <atomic>
 
-#include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "probe.hpp"

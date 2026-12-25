@@ -8,6 +8,7 @@
 #include <cstring>
 
 #include "esp_log.h"
+#include "esp_task_wdt.h"
 #include "lwip/sockets.h"
 #include "sdkconfig.h"
 #include "timer.hpp"
@@ -36,7 +37,6 @@ static_assert(kBrowserSockets + 9 <= CONFIG_LWIP_MAX_SOCKETS);
 
 constexpr int64_t kRequestUs = 15'000'000;
 constexpr int64_t kAnswerUs = 15'000'000;
-constexpr int64_t kCheckUs = 300'000'000;
 constexpr int64_t kUnusedConnectionUs = 10'000'000;
 constexpr uint64_t kSweepEveryUs = 2'000'000;
 constexpr uint32_t kHangSeconds = 60;
@@ -44,6 +44,7 @@ constexpr uint32_t kHangSeconds = 60;
 httpd_handle_t g_server = nullptr;
 std::atomic<uint32_t> g_alive_s = 0;
 std::atomic<uint32_t> g_asked_s = 0;
+std::atomic<bool> g_sweep_queued = false;
 struct Connection {
     int64_t opened_us;
     int64_t request_deadline_us;
@@ -59,10 +60,12 @@ uint32_t uptime_s() { return static_cast<uint32_t>(esp_timer_get_time() / 1'000'
 
 Connection& connection(int socket) { return g_connections[socket - LWIP_SOCKET_OFFSET]; }
 
+/// The time limit is for the whole answer, or for each piece of one that is written while the PVS task works.
 class BrowserResponse final : public solar::Response {
    public:
-    BrowserResponse(httpd_req_t* request, int64_t limit_us)
-        : request_(request), limit_us_(limit_us), deadline_us_(esp_timer_get_time() + limit_us) {}
+    enum class Limit { kAnswer, kPiece };
+
+    explicit BrowserResponse(httpd_req_t* request, Limit limit = Limit::kAnswer) : request_(request), limit_(limit) {}
 
     void start(int status, const char* type, const char* cache_control, std::string_view headers) override {
         chunked_ = true;
@@ -71,6 +74,10 @@ class BrowserResponse final : public solar::Response {
 
     bool write(std::string_view piece) override {
         if (request_->method == HTTP_HEAD) return false;
+        if (limit_ == Limit::kPiece) {
+            esp_task_wdt_reset();
+            deadline_us_ = esp_timer_get_time() + kAnswerUs;
+        }
         char size_line[12];
         const int length = std::snprintf(size_line, sizeof size_line, "%x\r\n", static_cast<unsigned>(piece.size()));
         send({size_line, static_cast<size_t>(length)});
@@ -90,9 +97,11 @@ class BrowserResponse final : public solar::Response {
         const bool unchanged =
             httpd_req_get_hdr_value_str(request_, "If-None-Match", known, sizeof known) == ESP_OK &&
             std::strstr(known, file->etag);
-        char length_line[40];
-        std::snprintf(length_line, sizeof length_line, "Content-Length: %lu\r\n",
-                      static_cast<unsigned long>(unchanged ? 0 : file->size));
+        char length_line[40] = "";
+        if (!unchanged) {
+            std::snprintf(length_line, sizeof length_line, "Content-Length: %lu\r\n",
+                          static_cast<unsigned long>(file->size));
+        }
         send_head(unchanged ? 304 : 200, file->type, "no-cache", length_line, headers);
         if (!unchanged && request_->method != HTTP_HEAD) send({kStaticBytes + file->offset, file->size});
         return true;
@@ -100,7 +109,7 @@ class BrowserResponse final : public solar::Response {
 
     void allow_more_time() override {
         g_alive_s = uptime_s();
-        deadline_us_ = esp_timer_get_time() + limit_us_;
+        deadline_us_ = esp_timer_get_time() + kAnswerUs;
     }
 
     void finish() {
@@ -129,8 +138,8 @@ class BrowserResponse final : public solar::Response {
     }
 
     httpd_req_t* request_;
-    int64_t limit_us_;
-    int64_t deadline_us_;
+    Limit limit_;
+    int64_t deadline_us_ = esp_timer_get_time() + kAnswerUs;
     bool chunked_ = false;
     bool failed_ = false;
 };
@@ -186,7 +195,7 @@ esp_err_t hand_over(httpd_req_t* request) {
         if (g_check(copy)) return ESP_OK;
         httpd_req_async_handler_complete(copy);
     }
-    BrowserResponse response(request, kAnswerUs);
+    BrowserResponse response(request);
     solar::send_json_error(response, 503, "a connection test is running already");
     response.finish();
     return ESP_FAIL;
@@ -208,7 +217,7 @@ esp_err_t answer(httpd_req_t* request) {
     asked.body_too_large = request->content_len > sizeof body_buffer;
     if (!asked.body_too_large && !read_body(request, asked.body)) return ESP_FAIL;
 
-    BrowserResponse response(request, kAnswerUs);
+    BrowserResponse response(request);
     if (g_setup) {
         const bool done = g_setup->answer(asked, response);
         response.finish();
@@ -244,14 +253,18 @@ esp_err_t on_connect(httpd_handle_t server, int socket) {
     return httpd_sess_set_recv_override(server, socket, receive);
 }
 
+/// The server closes no connection whose counter is 0, as it is until the first request after a restart.
 void close_unused_connections(void*) {
+    g_sweep_queued = false;
     g_alive_s = uptime_s();
     int sockets[kBrowserSockets];
     size_t count = kBrowserSockets;
     if (httpd_get_client_list(g_server, &count, sockets) != ESP_OK) return;
     const int64_t oldest = esp_timer_get_time() - kUnusedConnectionUs;
     for (size_t i = 0; i < count; ++i) {
-        if (connection(sockets[i]).opened_us < oldest) httpd_sess_trigger_close(g_server, sockets[i]);
+        if (connection(sockets[i]).opened_us >= oldest) continue;
+        httpd_sess_update_lru_counter(g_server, sockets[i]);
+        httpd_sess_trigger_close(g_server, sockets[i]);
     }
 }
 
@@ -271,7 +284,10 @@ void start() {
     everything.handler = answer;
     ESP_ERROR_CHECK(httpd_register_uri_handler(g_server, &everything));
 
-    const auto sweep = [](void*) { httpd_queue_work(g_server, close_unused_connections, nullptr); };
+    const auto sweep = [](void*) {
+        if (g_sweep_queued.exchange(true)) return;
+        if (httpd_queue_work(g_server, close_unused_connections, nullptr) != ESP_OK) g_sweep_queued = false;
+    };
     ESP_ERROR_CHECK(esp_timer_start_periodic(make_timer("web", sweep), kSweepEveryUs));
     watch::require("the web server hangs", [] { return uptime_s() - g_alive_s < kHangSeconds; }, 2 * kHangSeconds);
     ESP_LOGI(kTag, "version %s ready on port %u", kAppVersion, config.server_port);
@@ -291,7 +307,7 @@ void start_dashboard(solar::Dashboard& dashboard, bool (*check)(httpd_req_t* req
 
 void answer_check(httpd_req_t* request, void (*write)(solar::Json& json)) {
     const int socket = httpd_req_to_sockfd(request);
-    BrowserResponse response(request, kCheckUs);
+    BrowserResponse response(request, BrowserResponse::Limit::kPiece);
     send_json(response, write);
     httpd_req_async_handler_complete(request);
     httpd_sess_trigger_close(g_server, socket);

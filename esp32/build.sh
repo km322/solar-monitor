@@ -8,6 +8,7 @@ Build the ESP32 firmware, or try it in an emulator, with nothing installed but D
   ./build.sh [build] [chip|all]     make dist/solar-monitor-<chip>.bin, the one file to flash
   ./build.sh qemu [chip] [options]  run the firmware in QEMU against a practice PVS; the dashboard
                                     opens at http://127.0.0.1:18080 (Ctrl+C stops it)
+      on its setup page: any Wi-Fi name, serial ZT000000000000T0001, PVS address 10.0.2.2:18443
       --port N      another port on this computer
       --panels N    a practice PVS with N panels (default 48)
       --fresh       start with an empty flash; otherwise settings and history are kept, as they

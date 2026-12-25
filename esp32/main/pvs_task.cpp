@@ -16,6 +16,8 @@ namespace {
 constexpr char kTag[] = "pvs";
 constexpr uint32_t kStackBytes = 10 * 1024;
 constexpr uint32_t kFirstWaitMs = 30'000;
+/// Above the web server's, so that a poll does not wait for a long export.
+constexpr UBaseType_t kPriority = 6;
 
 solar::PvsWorker* g_worker = nullptr;
 const solar::CheckTools* g_tools = nullptr;
@@ -56,7 +58,7 @@ void run(void*) {
 void start(solar::PvsWorker& worker, const solar::CheckTools& tools) {
     g_worker = &worker;
     g_tools = &tools;
-    xTaskCreate(run, "pvs", kStackBytes, nullptr, 5, &g_task);
+    xTaskCreate(run, "pvs", kStackBytes, nullptr, kPriority, &g_task);
     watch::require("no poll was started", [] { return !g_worker->stuck(g_tools->clock.uptime_ms()); }, 1);
 }
 
