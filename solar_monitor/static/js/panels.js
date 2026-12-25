@@ -6,19 +6,16 @@ import { fmtKwh, fmtWatts, fmtWhen, isNum } from "./format.js";
 import { openPanel } from "./panel-dialog.js";
 import { badge, inkOn, panelFullScale, panelIcon, panelLook, panelMetricText, panelsAsOf, RAMP, renderHealth, STATUS, STATUS_ORDER } from "./panel-status.js";
 import * as roofEditor from "./roof-editor.js";
-import { directionName, serialsOf } from "./roof-layout.js";
+import { directionName, serialsOf, startingRoof } from "./roof-layout.js";
 import { compass, drawRoof, isTight } from "./roof-map.js";
 import { fetchWithNow, getJSON, serverNow, state } from "./state.js";
 import { infoButton, setBanner, setSiteName, tile } from "./ui.js";
 
-/** A panel tile's width and gap on the roof, and the width assumed before layout. */
-const TILE_PX = 100;
-const TILE_GAP_PX = 6;
-const FALLBACK_ROOF_PX = 340;
 /** The smallest text on the drawn roof, and the smallest in a closer look, which may be wider than the screen. */
 const TEXT_PX = 7.5;
 const CLOSE_TEXT_PX = 16;
 let isClose = false;
+const northUp = compass();
 
 export async function load() {
   const before = state.roof;
@@ -85,7 +82,7 @@ function rampLegend(metric, fullScale) {
   ];
 }
 
-/** One panel as a tile, in the order of their numbers. The note sits on the icon like a tag, so every tile keeps the same height. */
+/** A panel without a place on the roof, as a tile. The note sits on the icon like a tag, so every tile keeps the same height. */
 function panelTile(panel, look) {
   return el(
     "button",
@@ -105,16 +102,22 @@ function panelTile(panel, look) {
   );
 }
 
-/** Show the sections that have panels, from above. Returns the serials that are on the roof. */
-function renderRoof(sections, lookOf) {
-  $("roof-card").hidden = !sections.length;
-  if (!sections.length) return new Set();
-  const panels = new Map(state.panels.panels.map((panel) => [panel.sn, panel]));
+/**
+ * Show the panels on the roof, from above: at their saved places, or in the order of their numbers until there are any.
+ * Returns the serials that are on the roof.
+ */
+function renderRoof(order, lookOf) {
+  const saved = state.roof ? state.roof.sections.filter((section) => section.cells.length) : [];
+  const sections = saved.length ? saved : startingRoof(order.map((panel) => panel.sn));
+  const panels = new Map(order.map((panel) => [panel.sn, panel]));
+  northUp.toggleAttribute("hidden", !saved.length);
+  $("roof-hint").hidden = saved.length > 0;
+  $("roof-edit").hidden = state.roof === undefined;
   drawRoof($("roof-map"), sections, {
     width: $("roof-scroll").clientWidth,
     textPx: roofTextPx(sections),
     cell: ({ sn }, section, isTall) => (panels.has(sn) ? roofPanel(panels.get(sn), section, lookOf(panels.get(sn)), isTall) : missingPanel(sn)),
-    name: sectionName,
+    name: saved.length ? sectionName : () => el("span"),
   });
   return new Set(serialsOf(sections));
 }
@@ -156,25 +159,9 @@ const missingPanel = (sn) => el("span", { className: "rp-missing", role: "img", 
 
 const sectionName = (section) => el("span", {}, [el("strong", { text: section.name }), ` ${directionName(section.faces).toLowerCase()}`]);
 
-/** Panels as tiles in the order of their numbers; isRest: only those without a place on the roof. A short last row is centered (the grid has two tracks per tile). */
-function renderTiles(panels, isRest, lookOf) {
-  const order = [...panels].sort((a, b) => a.number - b.number);
-  const cols = panelColumns(order.length, isRest ? 1 : 2);
-  const lastRow = order.length % cols;
-  const grid = $("panel-grid");
-  grid.style.setProperty("--cols", cols);
-  grid.replaceChildren(
-    ...order.map((panel, index) => {
-      const node = panelTile(panel, lookOf(panel));
-      if (lastRow && index === order.length - lastRow) node.style.gridColumnStart = String(cols - lastRow + 1);
-      return node;
-    })
-  );
-}
-
 /**
- * Render the Panels view: health card, summary tiles, color legend, and the panels: at their places on the roof when a
- * layout is saved, the others as tiles. While the roof is being edited only the editor shows.
+ * Render the Panels view: health card, summary tiles, color legend, the roof, and tiles for the panels without a place
+ * on it. While the roof is being edited only the editor shows.
  */
 function render() {
   const data = state.panels;
@@ -183,18 +170,15 @@ function render() {
     roofEditor.redraw();
     return;
   }
-  const sections = state.roof ? state.roof.sections.filter((section) => section.cells.length) : [];
   renderHealth($("panels-health"), data, { linkToPanels: false, onOpenPanel: openPanel, nowTs: serverNow() });
   $("panel-controls").hidden = !data.panels.length;
-  $("roof-setup").hidden = !data.panels.length || state.roof === undefined || sections.length > 0;
-  $("panel-tiles").hidden = false;
-  $("loose-title").hidden = true;
+  $("roof-card").hidden = !data.panels.length;
   if (!data.panels.length) {
-    $("roof-card").hidden = true;
+    $("loose-title").hidden = true;
+    $("panel-tiles").hidden = false;
     $("panel-summary").replaceChildren();
     $("ramp-legend").replaceChildren();
-    $("panel-grid").style.setProperty("--cols", 1);
-    $("panel-grid").replaceChildren(el("div", { className: "chart-empty roof-empty" }, [icon("hourglass", "icon icon-lg"), el("p", { text: "No panel readings yet. Panels report while the sun is up." })]));
+    $("panel-tiles").replaceChildren(el("div", { className: "chart-empty roof-empty" }, [icon("hourglass", "icon icon-lg"), el("p", { text: "No panel readings yet. Panels report while the sun is up." })]));
     return;
   }
   $("panel-summary").replaceChildren(...summaryTiles(data));
@@ -205,32 +189,23 @@ function render() {
   const asOf = panelsAsOf(data, serverNow());
   const lookOf = (panel) => panelLook(data, panel, metric, fullScale, asOf);
   const focused = $("view-panels").contains(document.activeElement) ? document.activeElement.dataset.sn : null;
-  const placed = renderRoof(sections, lookOf);
-  const loose = data.panels.filter((panel) => !placed.has(panel.sn));
-  $("panel-tiles").hidden = !loose.length;
-  $("panel-tiles").classList.toggle("is-loose", sections.length > 0);
-  $("loose-title").hidden = !loose.length || !sections.length;
-  renderTiles(loose, sections.length > 0, lookOf);
+  const order = [...data.panels].sort((a, b) => a.number - b.number);
+  const placed = renderRoof(order, lookOf);
+  const loose = order.filter((panel) => !placed.has(panel.sn));
+  $("panel-tiles").hidden = $("loose-title").hidden = !loose.length;
+  $("panel-tiles").replaceChildren(...loose.map((panel) => panelTile(panel, lookOf(panel))));
   if (focused) $("view-panels").querySelector(`[data-sn="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
-}
-
-/** Columns for the roof: as many as fit (at least 3), rows balanced so the last row is not a lone panel when avoidable. */
-function panelColumns(n, minRows) {
-  const width = $("panel-grid").clientWidth || FALLBACK_ROOF_PX;
-  const fit = Math.max(3, Math.floor((width + TILE_GAP_PX) / TILE_PX));
-  const rows = Math.max(minRows, Math.ceil(n / fit));
-  return Math.max(1, Math.min(fit, Math.ceil(n / rows)));
 }
 
 export const redraw = render;
 
 export function init() {
-  $("roof-bar").prepend(compass());
+  $("roof-bar").prepend(northUp);
   $("roof-zoom").addEventListener("click", () => {
     isClose = !isClose;
     render();
   });
-  for (const id of ["roof-edit", "roof-start"]) $(id).addEventListener("click", roofEditor.open);
+  $("roof-edit").addEventListener("click", roofEditor.open);
   roofEditor.init(render);
   for (const button of document.querySelectorAll("#metric-buttons button")) {
     button.addEventListener("click", () => {

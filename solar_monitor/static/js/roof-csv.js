@@ -10,7 +10,7 @@
  *   half,1237,1238       "half" moves the rest of the row by half a panel
  */
 
-import { DIRECTIONS, directionName, emptyGrid, LIMITS, shorten, USUAL_TILT } from "./roof-layout.js";
+import { DIRECTIONS, directionName, inRows, LIMITS, newSection, shorten, USUAL_TILT } from "./roof-layout.js";
 
 /** Text that starts as a spreadsheet writes the first row of a section; what follows the word is the separator. */
 const SEPARATOR = /^[ "]*section[ ":]*([,;\t])/im;
@@ -131,7 +131,7 @@ export function readRoof(text, serials) {
   const report = (row, message) => problems.push({ row, text: message });
 
   function start(name, row) {
-    section = { name: shorten(name) || `Roof ${sections.length + 1}`, faces: 180, tilt: USUAL_TILT, panels: "portrait", x: 0, y: 0, cells: [] };
+    section = newSection(shorten(name) || `Roof ${sections.length + 1}`, 180, []);
     startRow = row;
     given = new Set();
     nextRow = null;
@@ -270,12 +270,6 @@ export function writeRoof(sections, serials) {
 /** A file to start from: the serials in rows, on a front and a back roof. */
 export function templateRoof(serials) {
   const half = Math.ceil(serials.length / 2);
-  const section = (name, faces, own) => ({
-    name,
-    faces,
-    tilt: USUAL_TILT,
-    panels: "portrait",
-    cells: emptyGrid(Math.ceil(own.length / TEMPLATE_COLUMNS), TEMPLATE_COLUMNS).slice(0, own.length).map((cell, i) => ({ ...cell, sn: own[i] })),
-  });
+  const section = (name, faces, own) => newSection(name, faces, inRows(own, TEMPLATE_COLUMNS));
   return writeRoof([section("Front roof", 180, serials.slice(0, half)), section("Back roof", 0, serials.slice(half))].filter(({ cells }) => cells.length), serials);
 }

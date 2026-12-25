@@ -18,8 +18,13 @@ export const directionName = (faces) => DIRECTIONS[faces / 45] || `${faces}°`;
 
 export const shorten = (name) => [...name].slice(0, LIMITS.name).join("");
 
+/** Panels in rows of this many; the last row can be shorter. */
+export const inRows = (serials, cols) => serials.map((sn, i) => ({ sn, row: Math.floor(i / cols), col: i % cols }));
+
 /** Empty places in full rows and columns. */
-export const emptyGrid = (rows, cols) => Array.from({ length: rows * cols }, (_, i) => ({ sn: null, row: Math.floor(i / cols), col: i % cols }));
+export const emptyGrid = (rows, cols) => inRows(Array(rows * cols).fill(null), cols);
+
+export const newSection = (name, faces, cells) => ({ name, faces, tilt: USUAL_TILT, panels: "portrait", x: 0, y: 0, cells });
 
 export const serialsOf = (sections) => sections.flatMap((section) => section.cells.map((cell) => cell.sn)).filter(Boolean);
 
@@ -134,6 +139,13 @@ export function freeName(sections) {
   }
 }
 
+/** The roof until one is saved: the panels in this order, in one section a little wider than it is high. */
+export function startingRoof(serials) {
+  const placed = serials.slice(0, LIMITS.panels);
+  const rows = Math.ceil(placed.length / Math.ceil(Math.sqrt(2 * placed.length)));
+  return [newSection(freeName([]), 180, inRows(placed, Math.ceil(placed.length / rows)))];
+}
+
 const hundredths = (value) => Math.round(value * 100) / 100;
 const within = (value, limit) => Math.max(-limit, Math.min(limit, value));
 
@@ -157,4 +169,4 @@ export function toLayout(sections) {
 }
 
 /** A saved layout's sections for the editor; one without panels gets a place to start with. */
-export const toSections = (layout) => (layout ? layout.sections.map((section) => (section.cells.length ? section : { ...section, cells: emptyGrid(1, 1) })) : []);
+export const toSections = (layout) => layout.sections.map((section) => (section.cells.length ? section : { ...section, cells: emptyGrid(1, 1) }));

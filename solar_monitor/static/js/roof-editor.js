@@ -18,6 +18,7 @@ import {
   findPanel,
   freeName,
   LIMITS,
+  newSection,
   nudge,
   putPanel,
   removePlace,
@@ -25,6 +26,7 @@ import {
   shiftRow,
   shorten,
   snap,
+  startingRoof,
   takeOff,
   toLayout,
   toSections,
@@ -95,7 +97,7 @@ function button(label, onclick, { className = "btn btn-quiet", iconName = null, 
 
 export function open() {
   known = state.roof;
-  sections = opened = toSections(known);
+  sections = opened = known ? toSections(known) : startingRoof(allPanels().map((panel) => panel.sn));
   history = [];
   chosen = null;
   current = 0;
@@ -103,7 +105,7 @@ export function open() {
   build();
   $("panels-shown").hidden = true;
   root.hidden = false;
-  draw(sections.length ? HELP : "Start with a section of the roof, or with a file.");
+  draw(known ? HELP : `Your panels are in the order of their numbers. ${HELP}`);
   root.scrollIntoView();
   $("re-title").focus({ preventScroll: true });
 }
@@ -115,7 +117,7 @@ function close() {
   root.replaceChildren();
   $("panels-shown").hidden = false;
   onClosed();
-  ($("roof-card").hidden ? $("roof-start") : $("roof-edit")).focus();
+  $("roof-edit").focus();
 }
 
 function cancel() {
@@ -123,10 +125,10 @@ function cancel() {
   else roofDialog.ask("Leave without saving?", "The changes you made to the roof will be lost.", "Keep editing", "Leave without saving", close);
 }
 
-/** Save, but ask first when that loses the empty places of a roof with panels still to place. */
+/** Save, also a roof that is right as it started. Ask first when that loses the empty places of a roof with panels still to place. */
 function finish() {
   const count = sections.flatMap((section) => section.cells).filter((cell) => !cell.sn).length;
-  if (!isChanged()) close();
+  if (known && !isChanged()) close();
   else if (!count || !loosePanels().length) save();
   else {
     const text = `Only panels are saved. The ${plural(count, "empty place is", `${count} empty places are`)} not kept, but you can add places again later with Add a row or Add a column.`;
@@ -401,7 +403,7 @@ function drawTray() {
   const scrolled = parts.tray.querySelector(".re-chips")?.scrollLeft || 0;
   const chips = el("div", { className: "re-chips" }, waiting.map((panel) => panelButton(panel.sn, ", not placed yet", () => tapPanel(panel.sn))));
   setChildren(parts.tray, [
-    el("p", { className: "re-tray-title" }, waiting.length ? [el("strong", { text: "Not placed yet: " }), String(waiting.length)] : [icon("check"), "Every panel has its place."]),
+    el("p", { className: "re-tray-title" }, waiting.length ? [el("strong", { text: "Not placed yet: " }), String(waiting.length)] : [icon("check"), "All panels are on the roof."]),
     waiting.length ? chips : null,
     parts.actions,
   ]);
@@ -523,7 +525,7 @@ function addCard() {
 }
 
 function addSection(rows, cols) {
-  const section = { name: freeName(sections), faces: addFaces, tilt: USUAL_TILT, panels: "portrait", x: 0, y: 0, cells: emptyGrid(rows, cols) };
+  const section = newSection(freeName(sections), addFaces, emptyGrid(rows, cols));
   const next = [...sections, settle(section, sections)];
   current = next.length - 1;
   isAdding = false;

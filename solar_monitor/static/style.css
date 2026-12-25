@@ -42,7 +42,6 @@
   --page-width: 1120px;
   --roof: #1c1f24;
   --roof-line: #23272d;
-  --ridge: #3a3f47;
   --roof-ink: #f0efec;
   --roof-ink-2: #c9c7bf;
   --roof-hover: rgba(255, 255, 255, 0.07);
@@ -792,21 +791,10 @@ tbody th { font-weight: 500; }
 .ramp-end { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ramp-end strong { color: var(--ink); }
 
-.roof { position: relative; padding: 42px 5.5% 26px; color: var(--roof-ink); }
-.roof::before {
-  content: ""; position: absolute; inset: 0;
-  background: repeating-linear-gradient(180deg, var(--roof) 0 26px, var(--roof-line) 26px 28px);
-  clip-path: polygon(3.5% 0, 96.5% 0, 100% 100%, 0 100%);
-}
-.roof::after {
-  content: ""; position: absolute; left: 2%; right: 2%; top: -7px; height: 14px;
-  background: var(--ridge); border-radius: 7px;
-}
-.panel-grid { position: relative; display: grid; grid-template-columns: repeat(calc(var(--cols, 4) * 2), minmax(0, 1fr)); grid-auto-rows: 1fr; gap: 14px 10px; }
-.panel-grid > * { grid-column-end: span 2; }
+.loose-panels { display: flex; flex-wrap: wrap; justify-content: center; gap: 14px 10px; padding: 16px; border-radius: var(--radius); background: repeating-linear-gradient(180deg, var(--roof) 0 26px, var(--roof-line) 26px 28px); color: var(--roof-ink); }
 .ptile {
   position: relative; display: flex; flex-direction: column; align-items: center; gap: 2px;
-  padding: 12px 4px 10px; border-radius: 16px; border: 0; background: transparent; color: var(--roof-ink);
+  width: 120px; padding: 12px 4px 10px; border-radius: 16px; border: 0; background: transparent; color: var(--roof-ink);
   cursor: pointer; text-align: center; min-width: 0;
 }
 .ptile:hover { background: var(--roof-hover); }
@@ -835,15 +823,14 @@ tbody th { font-weight: 500; }
 }
 .pt-status.edge-critical { border-color: var(--critical); }
 .pt-status.edge-neutral { border-color: var(--neutral); }
-.panel-grid > .roof-empty { grid-column: 1 / -1; min-height: 200px; color: var(--roof-ink-2); }
+.roof-empty { flex: 1; min-height: 200px; color: var(--roof-ink-2); }
 @media (max-width: 640px) {
   .controls-row { flex-direction: column; align-items: stretch; }
   .controls-row .segmented button { flex: 1; }
   .ramp-legend { justify-content: center; gap: 6px 8px; }
   .ramp-bar { width: 72px; }
-  .roof { padding: 36px 3% 20px; }
-  .panel-grid { gap: 10px 2px; }
-  .ptile { padding: 10px 0 8px; border-radius: 12px; }
+  .loose-panels { gap: 10px 2px; }
+  .ptile { width: 100px; padding: 10px 0 8px; border-radius: 12px; }
   .pt-value { gap: 3px; }
   .pt-icon .badge { width: 26px; height: 26px; top: -8px; right: -9px; }
   .pt-icon .badge .icon { width: 16px; height: 16px; }
@@ -853,7 +840,8 @@ tbody th { font-weight: 500; }
 
 .roof-card { overflow: hidden; }
 .roof-bar { display: flex; align-items: center; gap: 10px; padding: 12px 14px 0; }
-.roof-bar .compass { margin-right: auto; }
+.roof-bar :is(.compass, .roof-hint) { margin-right: auto; }
+.roof-hint { color: var(--ink-2); }
 .roof-bar .btn { min-height: 44px; padding: 0 18px 0 14px; background: var(--card-2); }
 .roof-bar .btn[aria-pressed="true"] { background: var(--ink); color: var(--card); }
 .compass { width: 48px; height: 48px; flex: none; }
@@ -905,11 +893,6 @@ tbody th { font-weight: 500; }
 .rp-missing { display: grid; place-items: center; border: 2px dashed var(--panel-frame); border-radius: 4px; opacity: 0.75; color: #ffffff; }
 .rp-plain { display: grid; place-items: center; border: 1.5px solid var(--panel-frame); border-radius: 4px; background: var(--panel-zero); color: #ffffff; font-weight: 700; }
 .loose-title { margin: 24px 0 12px; font-size: 1.2rem; }
-.roof.is-loose { padding: 16px; }
-.roof.is-loose::before { clip-path: none; border-radius: var(--radius); }
-.roof.is-loose::after { display: none; }
-.roof.is-loose .panel-grid { max-width: calc(var(--cols) * 130px); margin: 0 auto; }
-.roof-setup { margin-top: 14px; text-align: center; }
 
 .re-bar { position: sticky; top: 0; z-index: 6; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0 -6px 4px; padding: 8px 6px; background: var(--page); }
 .re-bar h2 { margin-right: auto; font-size: 1.4rem; }

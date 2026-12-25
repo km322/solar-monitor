@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { boundsOf, collide, fontRoom, gridStep, panelSize, roofSize, settle, settleAll, spotOffset, toDrawing, toGrid, topRightCorner, turnOf, withCells } from "../../solar_monitor/static/js/roof-geometry.js";
-import { directionName, emptyGrid, extend, findPanel, freeName, nudge, putPanel, removePlace, serialsOf, shiftRow, snap, takeOff, toLayout, toSections } from "../../solar_monitor/static/js/roof-layout.js";
+import { directionName, emptyGrid, extend, findPanel, freeName, nudge, putPanel, removePlace, serialsOf, shiftRow, snap, startingRoof, takeOff, toLayout, toSections } from "../../solar_monitor/static/js/roof-layout.js";
 
 const section = (changes = {}) => ({ name: "Roof", faces: 180, tilt: 0, panels: "portrait", x: 0, y: 0, cells: emptyGrid(2, 3), ...changes });
 const cell = (sn, row, col) => ({ sn, row, col });
@@ -158,11 +158,22 @@ test("the layout to save has no empty places and is drawn around its middle", ()
   const farApart = toLayout([{ ...row, x: -150 }, { ...row, x: 150 }]);
   assert.deepEqual(farApart.sections.map(({ x }) => x), [-100, 100]);
   assert.equal(toLayout([]), null);
-  assert.deepEqual(toSections(null), []);
   assert.equal(toSections({ sections: [section({ cells: [] })] })[0].cells.length, 1);
 });
 
 test("names for directions and new sections", () => {
   assert.deepEqual([directionName(225), directionName(200)], ["South-west", "200°"]);
   assert.equal(freeName([section({ name: "Roof 1" })]), "Roof 2");
+});
+
+test("the roof starts with every panel in order, in balanced rows, up to the most a layout can have", () => {
+  const start = (count) => startingRoof(Array.from({ length: count }, (_, i) => `P${i + 1}`));
+  const rowSizes = (count) => {
+    const rows = start(count)[0].cells.map((cell) => cell.row);
+    return [...new Set(rows)].map((row) => rows.filter((other) => other === row).length);
+  };
+  assert.deepEqual([1, 2, 4, 10, 17].map(rowSizes), [[1], [2], [2, 2], [5, 5], [6, 6, 5]]);
+  assert.deepEqual(serialsOf(start(17)), Array.from({ length: 17 }, (_, i) => `P${i + 1}`));
+  assert.equal(serialsOf(start(70)).length, 64);
+  assert.equal(toLayout(start(17)).sections[0].cells.length, 17);
 });

@@ -237,9 +237,9 @@ The exact addresses, by name and by IP address, are printed in `logs/solar.log` 
 
 ## Show the panels on your roof
 
-The **Panels** screen can draw your roof from above, north up, with every panel at its real place. Press **Show the panels on your roof** there and set it up in one of two ways, or start with a file and finish by hand. Nothing changes until you press **Save**, and **Edit** opens the drawing again later.
+The **Panels** screen draws your roof from above. At first the panels are in the order of their numbers, on one side of the roof. Press **Edit** to put every panel at its real place, by hand or with a file; then north is up. Nothing changes until you press **Save**.
 
-- **By hand:** add a section for each side of the roof that has panels, and say which direction it slopes down to. Then drag each panel to its place, or tap the panel and then the place. You can save an unfinished roof and go on later, but its empty places are not kept.
+- **By hand:** have a section for each side of the roof that has panels, and say which direction it slopes down to. Then drag each panel to its place, or tap the panel and then the place. You can save an unfinished roof and go on later, but its empty places are not kept.
 - **With a file:** press **Download a file to start with**, open it in any spreadsheet program, move the serial numbers until they look like your roof, and save it as CSV. Then choose it in the editor. The app shows the roof it understood, and what to fix in which row, before anything is used. [docs/roof-example.csv](docs/roof-example.csv) is a finished example:
 
   | In the file | Meaning |
