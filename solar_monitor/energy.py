@@ -13,9 +13,10 @@ change in a counter, so a Wi-Fi outage loses only the timeline, not the total:
   normal interval, and every bucket it touches is flagged ``estimated``.
 * For counters that only go up (production, home usage, panel lifetime):
 
-  - a dip below 10% of the last good value that later recovers to within 10% of
+  - a dip below 10% of the last good value that then jumps back to within 10% of
     it is a run of bad reads and is skipped (however many samples it lasts),
-  - a drop that never recovers is a counter reset: no energy across the reset,
+  - a drop that stays or climbs back step by step is a counter reset: no energy
+    across the reset,
   - tiny decreases (float jitter) count as zero,
   - an increase faster than ``max_kw`` (an impossible rate) is discarded:
     ``SITE_MAX_KW`` for whole-system counters, ``PANEL_MAX_KW`` for one panel.
@@ -72,16 +73,12 @@ def clean_samples(samples: list[tuple[int, float | None]], monotonic: bool) -> l
         if cleaned:
             baseline = cleaned[-1][1]
             if baseline > 1.0 and v < BAD_READ_RATIO * baseline:
-                recovery = next(
-                    (
-                        j
-                        for j in range(index + 1, len(points))
-                        if points[j][1] >= (1 - BAD_READ_RATIO) * baseline
-                    ),
+                end = next(
+                    (j for j in range(index + 1, len(points)) if points[j][1] >= BAD_READ_RATIO * baseline),
                     None,
                 )
-                if recovery is not None:
-                    index = recovery
+                if end is not None and points[end][1] >= (1 - BAD_READ_RATIO) * baseline:
+                    index = end
                     continue
         cleaned.append((t, v))
         index += 1

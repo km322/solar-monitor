@@ -49,6 +49,11 @@ class CounterDeltaTests(unittest.TestCase):
         self.assertEqual([(d[0], d[1]) for d in deltas], [(300, 600)])
         self.assertAlmostEqual(deltas[0][2], 0.2)
 
+    def test_a_reset_counter_that_passes_its_old_value_keeps_its_energy(self):
+        samples = [(0, 2.0)] + [(300 * i, 0.05 * i) for i in range(1, 60)]
+        total = sum(d[2] for d in counter_deltas(samples, True, SITE_MAX_KW))
+        self.assertAlmostEqual(total, 0.05 * 58, places=6)
+
     def test_tiny_decrease_is_jitter_counted_as_zero(self):
         self.assertEqual(counter_deltas([(0, 10.0), (300, 9.9999)], True, SITE_MAX_KW), [(0, 300, 0.0)])
 

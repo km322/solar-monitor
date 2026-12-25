@@ -427,7 +427,7 @@ def reset_of_one_panel() -> Problems:
 
 @case(7)
 def counter_that_passes_its_old_value_again() -> Problems:
-    """Python then takes everything since the reset for bad reads; the board keeps it."""
+    """The energy since the reset still counts."""
     c = Case("2026-08-04 08:00")
     c.home.solar_kwh = 3 * UNIT
     c.polls(1)
@@ -438,8 +438,9 @@ def counter_that_passes_its_old_value_again() -> Problems:
     c.polls(1)
     after = c.home.solar_kwh
     c.run("2026-08-04 16:00")
-    c.compare("/api/now", "/api/history?range=day")
+    c.compare()
     c.run("2026-08-06 12:00")
+    c.compare()
     c.expect(c.home.solar_kwh > before, True, "the counter passed its old value")
     c.expect_energy(c.energy("production"), before - first + c.home.solar_kwh - after, "solar")
     return c.finish()

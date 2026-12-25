@@ -127,7 +127,7 @@ The chart scales and home below zero are compared by the contract test only.
 | --- | --- | --- |
 | kWh differ by up to 0.000002 | an interval crosses an hour | rounding once instead of never; far below what is shown |
 | Day chart, hours next to midnight | bad reads or missing values across midnight | Python's day chart sees only 3 readings before and 1 after the day, and then disagrees with its own week chart. The board always agrees with the week chart |
-| a drop stays a reset | the counter comes back after more than 2.5 h | bad reads last minutes. Python looks ahead without limit: once a counter that did start over passes nine tenths of its old value, it drops all energy in between |
+| a drop stays a reset | the counter comes back after more than 2.5 h | bad reads last minutes. Python looks ahead without limit and takes any jump back for the end of bad reads |
 | a panel's energy around bad reads | they go on over midnight, or are its last readings of a day | one panel, one day. The board finds the way back to the good value, Python only if it is among the 3 readings before the day |
 | a gap of exactly 1 Wh is estimated | always | Python's floats often make it a hair less |
 | a panel reading is ignored | it is over 10 minutes in the future, or it is a 65th serial number while no panel has been silent for a day | the PVS's clock is wrong; more panels than any PVS6 has |
