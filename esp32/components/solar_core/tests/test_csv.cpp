@@ -61,6 +61,22 @@ void test_panel_days() {
            "date,serial,kwh,estimated\r\n2026-11-01,E3,,true\r\n");
 }
 
+/// A day stored in New York, downloaded after the time zone was changed to Los Angeles.
+void test_a_day_of_another_time_zone() {
+    FakeHistory history = history_with_panels();
+    DayRecord& day = history.days[0];
+    day.totals.start -= 3 * 3600;
+    day.hours[3] = day.hours[1];
+    EXPECT(download(history, CsvExport::Kind::kHours) ==
+           "start,solar_kwh,home_kwh,grid_kwh,estimated,complete\r\n"
+           "2026-10-31T22:00:00-07:00,1.5,0.25,-1.25,false,true\r\n"
+           "2026-10-31T23:00:00-07:00,,5e-05,,true,false\r\n"
+           "2026-11-01T00:00:00-07:00,1.5,0.25,-1.25,false,true\r\n");
+    history.panels[1].first_seen = kClocksBack + 12 * 3600;
+    EXPECT(download(history, CsvExport::Kind::kPanelDays) ==
+           "date,serial,kwh,estimated\r\n2026-11-01,E2,1.234567,false\r\n2026-11-01,E3,,true\r\n");
+}
+
 void test_names() {
     CsvExport::Kind kind;
     EXPECT(CsvExport::parse_name("hours.csv", kind) && kind == CsvExport::Kind::kHours);
@@ -73,5 +89,6 @@ void test_names() {
 int main() {
     test_hours();
     test_panel_days();
+    test_a_day_of_another_time_zone();
     test_names();
 }

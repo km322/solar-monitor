@@ -30,9 +30,12 @@ class SectorLog {
     /// Uses `sectors` whole sectors from sector `first` on; finds the newest one and the end of its records.
     void open(uint32_t first, uint32_t sectors);
 
-    /// Whether a payload of this size still goes into the sector being filled. If not, append() starts a new
-    /// one, and what is coded as a difference from the record before must be made again without it.
+    /// Whether a payload of this size still goes into the sector being filled. If not, what is coded as a
+    /// difference from the record before must be made again without it, after end_sector().
     bool fits(size_t size) const;
+
+    /// Makes the next record start a new sector, even if it would still fit into this one.
+    void end_sector() { end_ = 0; }
 
     /// Writes one record and reads it back. If that fails, the next record starts a new sector: make the
     /// payload again and try once more. `time` goes into the header of a new sector, for seek().

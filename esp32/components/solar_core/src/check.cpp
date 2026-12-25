@@ -236,9 +236,8 @@ class Check {
         return false;
     }
 
-    PvsResult read(const char* path, ReadingsCollector& collector) {
-        return client_.read(
-            path, collector, [](void* readings) { static_cast<Readings*>(readings)->clear(); }, &tools_.readings);
+    PvsResult read(const char* path, ReadingsCollector& collector, void (*clear)(void* readings)) {
+        return client_.read(path, collector, clear, &tools_.readings);
     }
 
     bool log_in() {
@@ -246,7 +245,7 @@ class Check {
         Identity identity;
         ReadingsCollector collector(tools_.readings, identity);
         PvsResult result = client_.login();
-        if (result == PvsResult::kOk) result = read(kUptimePath, collector);
+        if (result == PvsResult::kOk) result = read(kUptimePath, collector, [](void*) {});
         if (result == PvsResult::kLoginRefused) {
             report_.add(Kind::kFail, "%s. The password is the last 5 characters of the PVS serial.", reason());
             return false;
@@ -275,8 +274,16 @@ class Check {
         Identity identity;
         ReadingsCollector collector(readings, identity);
         readings.clear();
-        for (const char* path : {kLivePath, kMetersPath, kPanelsPath}) {
-            if (read(path, collector) != PvsResult::kOk) {
+        const struct {
+            const char* path;
+            void (*clear)(void* readings);
+        } kParts[] = {
+            {kLivePath, [](void* all) { static_cast<Readings*>(all)->live = {}; }},
+            {kMetersPath, [](void* all) { static_cast<Readings*>(all)->meters.count = 0; }},
+            {kPanelsPath, [](void* all) { static_cast<Readings*>(all)->panel_count = 0; }},
+        };
+        for (const auto& part : kParts) {
+            if (read(part.path, collector, part.clear) != PvsResult::kOk) {
                 report_.add(Kind::kFail, "Reading data failed: %s", reason());
                 return false;
             }

@@ -47,6 +47,15 @@ inline int hex_digit(char c) {
     return c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
 }
 
+/// What a backslash and `c` stand for in JSON, or nothing. The caller handles `u`.
+inline std::optional<char> unescaped(char c) {
+    constexpr std::string_view kEscapes = "\"\\/bfnrt";
+    constexpr std::string_view kMeanings = "\"\\/\b\f\n\r\t";
+    const size_t index = kEscapes.find(c);
+    if (index == kEscapes.npos) return std::nullopt;
+    return kMeanings[index];
+}
+
 /// Takes the first character off UTF-8 text, or the first wrong bytes, which give nothing.
 inline std::optional<uint32_t> next_code_point(std::string_view& text) {
     const uint8_t first = static_cast<uint8_t>(text[0]);

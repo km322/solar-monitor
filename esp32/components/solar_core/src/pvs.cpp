@@ -12,7 +12,12 @@ namespace solar {
 namespace {
 
 constexpr int kLiveMaxAgeSeconds = 20 * 60;
-constexpr Micro kFirstMilliseconds = 1'000'000'000'000 * kOne;
+
+/// Nothing for a time that a stored reading cannot hold.
+std::optional<Time> storable(Time time) {
+    if (time < 0 || time > UINT32_MAX) return std::nullopt;
+    return time;
+}
 
 std::optional<int> take_two_digits(std::string_view& text, int limit) {
     const std::optional<int> value = text.size() < 2 ? std::nullopt : parse_digits(text.substr(0, 2));
@@ -170,13 +175,15 @@ std::optional<Time> parse_measured(std::string_view text) {
     if (take(text, '.')) text.remove_prefix(std::min(text.find_first_not_of("0123456789"), text.size()));
     const std::optional<int> offset = take_offset(text);
     if (!offset || !text.empty()) return std::nullopt;
-    return Time{days_from_epoch(*date)} * kDaySeconds + *hours * kHourSeconds + *minutes * 60 + *seconds - *offset;
+    return storable(Time{days_from_epoch(*date)} * kDaySeconds + *hours * kHourSeconds + *minutes * 60 + *seconds -
+                    *offset);
 }
 
 std::optional<Time> parse_live_time(std::string_view text) {
     const std::optional<Micro> stamp = parse_micro(text);
     if (!stamp || *stamp < kOne) return std::nullopt;
-    return (*stamp > kFirstMilliseconds ? *stamp / 1000 : *stamp) / kOne;
+    const Time time = *stamp / kOne;
+    return storable(time > UINT32_MAX ? time / 1000 : time);
 }
 
 bool Identity::is_pvs() const { return same_ignoring_case(model.view().substr(0, 3), "PVS"); }

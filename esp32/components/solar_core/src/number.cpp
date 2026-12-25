@@ -1,6 +1,5 @@
 #include "solar/number.hpp"
 
-#include <cmath>
 #include <limits>
 
 #include "text.hpp"

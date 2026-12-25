@@ -173,10 +173,6 @@ void HistoryStore::gather(Time polled, const Readings& readings) {
     }
     reading_.polled = static_cast<uint32_t>(polled);
     reading_.site = site_reading(readings, polled);
-    if (reading_.site) {
-        std::optional<Time>& pvs_time = reading_.site->pvs_time;
-        if (pvs_time && (*pvs_time < 0 || *pvs_time > UINT32_MAX)) pvs_time.reset();
-    }
     reading_.panel_count = 0;
     for (int id = 0; id < panel_count_; ++id) {
         if (!by_id[id]) continue;
@@ -234,6 +230,7 @@ bool HistoryStore::append_reading() {
     for (int attempt = 0; attempt < 2; ++attempt) {
         size_t size = encode_reading(reading_, writing_, buffer_, sizeof buffer_);
         if (!reading_log_.fits(size)) {
+            reading_log_.end_sector();
             writing_ = SectorValues{};
             size = encode_reading(reading_, writing_, buffer_, sizeof buffer_);
         }

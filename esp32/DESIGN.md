@@ -65,7 +65,7 @@ are UTC hours in every zone offered (whole-hour offsets only), so 23- and 25-hou
 | `complete`: regular solar intervals cover the bucket | seconds covered per hour; an hour is full at 3600, a day when all its hours are |
 | change of source: interval lost, every bucket it touches estimated | counters start over; every hour of an open day from the last reading to this one is flagged |
 | faster than 100 kW (site) or 1 kW (panel): dropped | the same; a fall of up to 0.01 kWh counts as 0 |
-| a drop below a tenth, back at nine tenths later: bad reads | the same, if it is back within the window |
+| a drop below a tenth: the first later value above that decides. From nine tenths of the old value on they were bad reads; below, the counter started over and climbs back step by step | the same, if that value comes within the window |
 | a counter's first reading below a tenth of the next one, which is over 1 kWh: a bad read | the same; counting starts at the second |
 | net = home - solar, else the grid counter | per interval, see below |
 | panel day: baseline from at most 3 days before | the same; a panel's energy goes to the local day of `t1 - 1` |
@@ -78,7 +78,8 @@ home - solar will cover it.
 
 **Panels** are counted once, when the reading comes. A drop is taken as a reset, but the day's numbers
 from before it are kept. If the counter is back at nine tenths while it is still that day, they are put
-back and the energy is counted from there. Still low 2.5 hours after the first low reading: it did start over.
+back and the energy is counted from there. Still low 2.5 hours after the first low reading, or above a tenth
+but not back: it did start over.
 
 **Red panels.** Producing time `G` grows by `min(gap, 25 min)` with each reading above 0.05 kW. Each
 panel remembers `G` when it last had made more than 1 Wh. Red needs 24 h of `G` since then; a panel
@@ -128,6 +129,7 @@ The chart scales and home below zero are compared by the contract test only.
 | kWh differ by up to 0.000002 | an interval crosses an hour | rounding once instead of never; far below what is shown |
 | Day chart, hours next to midnight | bad reads or missing values across midnight | Python's day chart sees only 3 readings before and 1 after the day, and then disagrees with its own week chart. The board always agrees with the week chart |
 | a drop stays a reset | the counter comes back after more than 2.5 h | bad reads last minutes. Python looks ahead without limit and takes any jump back for the end of bad reads |
+| a panel's bad reads count as another reset | they come within 2.5 h after its counter really started over, while it is still below a tenth of its old value | one panel, one day, a fraction of a kWh. The board remembers one drop per panel |
 | a panel's energy around bad reads | they go on over midnight, or are its last readings of a day | one panel, one day. The board finds the way back to the good value, Python only if it is among the 3 readings before the day |
 | a gap of exactly 1 Wh is estimated | always | Python's floats often make it a hair less |
 | a panel reading is ignored | it is over 10 minutes in the future, or it is a 65th serial number while no panel has been silent for a day | the PVS's clock is wrong; more panels than any PVS6 has |

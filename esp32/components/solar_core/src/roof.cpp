@@ -28,16 +28,10 @@ std::optional<uint32_t> next_utf16_unit(std::string_view& text) {
 std::optional<uint32_t> next_character(std::string_view& text) {
     if (static_cast<uint8_t>(text[0]) < ' ') return std::nullopt;
     if (text[0] != '\\') return next_code_point(text);
-    constexpr std::string_view kEscapes = "\"\\/bfnrt";
-    constexpr std::string_view kMeanings = "\"\\/\b\f\n\r\t";
     if (text.size() < 2) return std::nullopt;
     const char escape = text[1];
     text.remove_prefix(2);
-    if (escape != 'u') {
-        const size_t index = kEscapes.find(escape);
-        if (index == kEscapes.npos) return std::nullopt;
-        return kMeanings[index];
-    }
+    if (escape != 'u') return unescaped(escape);
     const std::optional<uint32_t> high = next_utf16_unit(text);
     if (!high || *high < 0xD800 || *high >= 0xDC00 || !starts_with(text, "\\u")) return high;
     std::string_view after = text.substr(2);

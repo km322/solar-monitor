@@ -259,6 +259,19 @@ void test_panel_bad_reads_and_reset() {
     EXPECT(meter.day(kMonday).panels[0].energy == kwh(0.1));
 }
 
+/// Only a jump back to the old value ends a run of bad reads: a counter that climbs back has started over.
+void test_restarted_counters_pass_their_old_value() {
+    Meter meter;
+    meter.read(at(kMonday, 8, 0), 2, 2);
+    for (int i = 1; i <= 40; ++i) meter.read(at(kMonday, 8, 5 * i), 0.1 * i, 0.1 * i);
+    EXPECT(meter.day(kMonday).totals.solar == kwh(3.9) && meter.day(kMonday).totals.home == kwh(3.9));
+
+    Meter panel;
+    panel.read_panel(at(kMonday, 8, 0), 1.05);
+    for (int i = 1; i <= 30; ++i) panel.read_panel(at(kMonday, 8, 5 * i), 0.033 * i);
+    EXPECT(panel.day(kMonday).panels[0].energy == kwh(0.957));
+}
+
 void test_red_after_a_day_of_sun() {
     Meter meter;
     meter.read_panel(at(kMonday, 0, 0), 500);
@@ -289,5 +302,6 @@ int main() {
     test_days_are_handed_over_after_three_hours();
     test_panel_day();
     test_panel_bad_reads_and_reset();
+    test_restarted_counters_pass_their_old_value();
     test_red_after_a_day_of_sun();
 }

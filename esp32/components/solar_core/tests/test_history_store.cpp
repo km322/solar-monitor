@@ -356,6 +356,26 @@ void test_time_zone_change() {
     }
 }
 
+/// The PVS's counters may start over at any place in a sector.
+void test_counters_start_over() {
+    SimFlash flash(48);
+    const auto store = open(flash);
+    for (Poll poll : MadeHouse(48).polls(day_time(0, 8), day_time(0, 16))) {
+        add(*store, {poll});
+        poll.time += 300;
+        LiveValues& live = poll.readings.live;
+        live.solar_kwh = live.home_kwh = live.grid_kwh = 0;
+        for (PanelReading& panel : poll.readings.panels) {
+            if (panel.measured) *panel.measured += 300;
+            panel.lifetime_kwh = 0;
+        }
+        SimFlash copy(48);
+        copy.bytes() = flash.bytes();
+        add(*open(copy), {poll});
+        EXPECT(open(copy)->latest()->site.home_kwh == 0);
+    }
+}
+
 /// Values no PVS sends must not make the sums overflow or a stored reading unreadable.
 void test_absurd_values() {
     SimFlash flash(24);
@@ -458,6 +478,7 @@ int main() {
     test_full_rings();
     test_first_day_moves_on();
     test_time_zone_change();
+    test_counters_start_over();
     test_absurd_values();
     test_garbage();
     test_sizes();

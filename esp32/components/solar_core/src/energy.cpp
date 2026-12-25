@@ -82,10 +82,12 @@ std::optional<SiteSums::Interval> SiteSums::advance(Counter& counter, Micro Site
     if (counter.time && now.time >= counter.bad_until && is_drop(counter.value, now.*value)) {
         for (int i = index + 1; i < size && readings[i].source == source_; ++i) {
             const SiteSample& later = readings[i];
-            if (!(later.has & flag) || !is_back(counter.value, later.*value)) continue;
-            counter.bad_until = later.time;
-            counter.bad_counts =
-                rise(counter.time, counter.value, later.time, later.*value, kSiteMaxKw).has_value();
+            if (!(later.has & flag) || is_drop(counter.value, later.*value)) continue;
+            if (is_back(counter.value, later.*value)) {
+                counter.bad_until = later.time;
+                counter.bad_counts =
+                    rise(counter.time, counter.value, later.time, later.*value, kSiteMaxKw).has_value();
+            }
             break;
         }
     }
@@ -252,7 +254,9 @@ void EnergyEngine::follow_drop(PanelTrack& track, const PanelSample& sample, uin
         }
         return;
     }
-    if (track.drop_time && track.drop_from + kFinalSeconds < sample.measured) track.drop_time = 0;
+    if (!is_drop(track.drop_value, *sample.lifetime_kwh) || track.drop_from + kFinalSeconds < sample.measured) {
+        track.drop_time = 0;
+    }
     if (track.drop_time || !is_drop(track.value, *sample.lifetime_kwh)) return;
     track.drop_value = track.value;
     track.drop_time = track.time;

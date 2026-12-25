@@ -167,10 +167,12 @@ void test_times() {
     }
     for (const char* text :
          {"", "garbage", "2026-11-12", "2026-02-30T09:45:00Z", "2026-11-12T24:45:00Z", "2026-11-12T09:45",
-          "2026-11-12T09:45:00X", "2026-11-12T09:45:00Z!", "2026-11-12T09:4a:00Z"}) {
+          "2026-11-12T09:45:00X", "2026-11-12T09:45:00Z!", "2026-11-12T09:4a:00Z", "1969-12-31T23:59:59Z",
+          "9999-12-31T23:59:59Z"}) {
         EXPECT(!parse_measured(text));
     }
     EXPECT(parse_live_time("1794476700") == kMeasured && parse_live_time("1794476700999") == kMeasured);
+    EXPECT(parse_live_time("946684800000") == 946'684'800 && !parse_live_time("9999999999999"));
     EXPECT(!parse_live_time("nan") && !parse_live_time("0") && !parse_live_time(""));
 }
 

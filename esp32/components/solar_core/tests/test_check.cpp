@@ -165,6 +165,15 @@ void test_where_it_stops() {
     expect_stop(world, "Reaching it", "No answer from 192.168.1.50.");
 }
 
+void test_a_second_try_keeps_the_other_parts() {
+    for (const std::deque<int>& statuses : {std::deque<int>{0, 0, 500}, {0, 0, 0, 500}}) {
+        World world;
+        world.device().next_statuses = statuses;
+        expect_has(world.check(), R"~("failures": 0, "warnings": 0, "finished": true)~");
+        EXPECT(world.device().next_statuses.empty());
+    }
+}
+
 void test_search() {
     World world;
     world.configured = {};
@@ -217,6 +226,7 @@ int main() {
     test_warnings();
     test_no_panels();
     test_where_it_stops();
+    test_a_second_try_keeps_the_other_parts();
     test_search();
     test_leaves_the_logger_its_address();
     test_logger_status();

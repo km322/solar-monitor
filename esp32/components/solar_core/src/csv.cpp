@@ -34,16 +34,16 @@ bool CsvExport::write_day(Out& out) {
 }
 
 void CsvExport::write_hours(Out& out, const DayRecord& day) const {
-    const DateText date = to_iso(zone_.date(day.totals.start));
     for (int i = 0; i < day.totals.hours; ++i) {
         const HourRecord& hour = day.hours[i];
         if (!(hour.flags & (kHourSolar | kHourHome | kHourGrid))) continue;
         const Time start = Time{day.totals.start} + i * kHourSeconds;
+        const LocalTime local = zone_.local(start);
         const int offset = zone_.offset(start) / kHourSeconds;
         char clock[24];
-        std::snprintf(clock, sizeof clock, "T%02d:00:00%c%02d:00", zone_.local(start).hour, offset < 0 ? '-' : '+',
+        std::snprintf(clock, sizeof clock, "T%02d:00:00%c%02d:00", local.hour, offset < 0 ? '-' : '+',
                       offset < 0 ? -offset : offset);
-        out.put(date.view());
+        out.put(to_iso(local.date).view());
         out.put(clock);
         put_kwh(out, hour.flags & kHourSolar, hour.solar);
         put_kwh(out, hour.flags & kHourHome, hour.home);
@@ -55,8 +55,9 @@ void CsvExport::write_hours(Out& out, const DayRecord& day) const {
 }
 
 void CsvExport::write_panels(Out& out, const DayRecord& day) const {
-    const DateText date = to_iso(zone_.date(day.totals.start));
-    const Time end = zone_.next_midnight(day.totals.start);
+    const Time start = day.totals.start;
+    const DateText date = to_iso(zone_.date(start + 12 * kHourSeconds));
+    const Time end = start + day.totals.hours * kHourSeconds;
     for (int i = 0; i < history_.panel_count(); ++i) {
         const PanelInfo panel = history_.panel(i);
         const PanelDayRecord& record = day.panels[panel.id];

@@ -92,17 +92,15 @@ bool VarsParser::take(char c) {
 }
 
 bool VarsParser::take_escaped(char c) {
-    constexpr std::string_view kEscapes = "\"\\/bfnrt";
-    constexpr std::string_view kMeanings = "\"\\/\b\f\n\r\t";
     if (c == 'u') {
         state_ = State::kUnicode;
         hex_digits_ = 0;
         unicode_ = 0;
         return true;
     }
-    const size_t index = kEscapes.find(c);
-    if (index == kEscapes.npos) return false;
-    put(kMeanings[index]);
+    const std::optional<char> meaning = unescaped(c);
+    if (!meaning) return false;
+    put(*meaning);
     state_ = State::kString;
     return true;
 }
