@@ -41,7 +41,7 @@ from .pge_sync import PgeSync
 log = logging.getLogger("solar_monitor")
 
 STOP_SIGNALS = ("SIGTERM", "SIGINT", "SIGBREAK")
-PORT_RETRY_SECONDS = 60
+PORT_RETRY_SECONDS = 10
 WATCHDOG_SECONDS = 60
 WATCHDOG_GRACE_SECONDS = 120
 DEMO_DAYS = 60
