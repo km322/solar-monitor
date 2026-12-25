@@ -4,7 +4,7 @@ See what your SunPower panels are doing, on any phone or computer at home. Solar
 
 [Try the demo](#try-the-demo) · [Install it](#install-it) · [How it works](docs/how-it-works.md)
 
-![The Solar Monitor dashboard in use: live solar, home and grid power, and every panel on the roof](docs/images/hero.webp)
+![The Solar Monitor dashboard in use: live solar, home and grid power, then a day of every panel on the roof played from morning to evening](docs/images/hero.webp)
 
 > This project was made with AI assistance. Review the code before you rely on it, and treat the money figures as estimates, not a bill.
 
