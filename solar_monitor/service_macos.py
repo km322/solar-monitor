@@ -2,7 +2,7 @@
 
 The agent runs as the logged-in user, restarts if it crashes, and writes logs
 to ``logs/`` (rotated). For an always-on Mac, turn on automatic login and stop
-the Mac from sleeping (see README).
+the Mac from sleeping (see docs/install-mac.md).
 """
 
 from __future__ import annotations

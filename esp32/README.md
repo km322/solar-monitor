@@ -24,7 +24,7 @@ It keeps the energy of every hour, and of every panel on every day, for over ten
 
 You also need:
 
-- **A SunPower PVS6** on firmware build 61840 or newer, connected to your home network, and its serial number (on its label, or in the SunPower app).
+- **A SunPower PVS6** on firmware build 61840 or newer, and its serial number (on its label, or in the SunPower app). It must be on your home's main Wi-Fi, not a guest network. To change that, stand near it and open **Profile > Wi-Fi Settings** in the SunStrong Connect app.
 - **Wi-Fi with 2.4 GHz** where the board will be. Nearly every router has it. The board can't use 5 GHz.
 
 ## 1. Make the firmware file
@@ -88,7 +88,7 @@ If that doesn't work:
 5. Press **Save and start**, and connect the phone to your home's Wi-Fi again.
 6. After a minute or two open **`http://solar-monitor.local`**. On a phone, add it to the home screen, so that it opens like an app.
 
-The first numbers come within 5 minutes, and energy after the second reading. To see every panel at its place, [show the panels on your roof](../README.md#show-the-panels-on-your-roof).
+The first numbers come within 5 minutes, and energy after the second reading. To see every panel at its place, [show the panels on your roof](../docs/roof.md).
 
 **If the dashboard doesn't open,** a setting may be wrong, or your phone doesn't know `.local` names. Look up the board in your router's list of devices ("solar-monitor") and open its IP address instead. If the board isn't in the list, change the settings.
 

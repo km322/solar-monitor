@@ -87,7 +87,7 @@ def _check_system() -> None:
         )
     else:
         hint = (
-            "Run Solar Monitor with Docker (see README.md), or have your system start this command\n"
+            "Use Docker (see docs/install-docker.md), or have your system start this command\n"
             f"from {PROJECT_ROOT}:\n"
             "  python3 -m solar_monitor.run --log-file logs/solar.log"
         )

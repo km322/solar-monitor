@@ -37,7 +37,7 @@ def _backend() -> ModuleType:
     if name is None:
         raise SystemExit(
             f"The background service supports macOS, Linux and Windows, not this system ({sys.platform}).\n"
-            "Run Solar Monitor with Docker (see README.md), or have your system start this command:\n"
+            "Use Docker (see docs/install-docker.md), or have your system start this command:\n"
             f"  {system.PYTHON} -m solar_monitor.run --log-file logs/solar.log"
         )
     return importlib.import_module(f".{name}", __package__)

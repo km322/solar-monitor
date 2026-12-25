@@ -1,0 +1,42 @@
+# Show the panels on your roof
+
+The **Panels** screen draws your roof from above. At first the panels are in the order of their numbers, on one side of the roof. Once you save your own drawing, every panel is at its real place and north is up.
+
+![The roof editor: panels are dragged to their places on the roof](images/roof-editor.webp)
+
+Press **Edit** above the drawing, then arrange the roof by hand, read it from a file, or start with a file and finish by hand. Nothing changes until you press **Save**.
+
+## By hand
+
+1. Have a section for each side of the roof that has panels, and choose the direction it slopes down to. **Add another section** adds one.
+2. Drag each panel to its place, or tap the panel and then the place.
+
+You can save an unfinished roof and go on later. Its empty places are not kept.
+
+## With a file
+
+1. Press **Download a file to start with** and open it in any spreadsheet program.
+2. Move the serial numbers until they look like your roof, and save the file as CSV.
+3. Choose it in the editor. The app shows the roof it understood, and what to fix in which row.
+
+[roof-example.csv](roof-example.csv) is a finished example. **Download this roof** in the editor saves your own drawing as such a file, but not where its sections are on the drawing.
+
+| In the file | Meaning |
+|---|---|
+| `Section`, `Garage` | Starts a side of the roof, with a name you choose. Begin with the main roof: the others are drawn around it, and you can move them later. |
+| `Faces`, `South` | The direction the slope goes down towards: a word, letters such as `SW`, or degrees. |
+| `Tilt`, `20` | How steep it is, in degrees. You can leave this row out. |
+| `Panels`, `Portrait` | Upright panels. Write `Landscape` for panels on their side. |
+| `Layout` | The rows below are the panels, as you see them from the ground in front of that side: the top row is the highest one. |
+
+In the rows below `Layout`, write the last characters of each serial number, enough to be unique. An empty cell is a gap, and `half` moves the rest of the row by half a panel.
+
+## Which panel is where?
+
+Every panel has a small box under it, the microinverter. Installers stick a label with each one's serial number on a paper map of the roof. If you don't have the map, ask your installer or SunStrong support for it. The app lists the same numbers under **Troubleshoot > Show all panels**.
+
+Without a map, place the panels as well as you can and swap them later.
+
+## Who can change it
+
+Anyone who can open the dashboard can also change the drawing. Turn on the [sign-in](settings.md#sign-in) if you don't want that.

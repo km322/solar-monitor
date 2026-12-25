@@ -1,0 +1,92 @@
+# How it works
+
+A background service reads the PVS every 5 minutes, keeps the readings in a SQLite database, and serves the dashboard on your home network. It uses only Python's standard library, except for time zone data on Windows and the `opower` package for the optional [PG&E check](pge-check.md).
+
+## It can only read from the PVS
+
+The app never changes anything on the solar equipment. The code enforces this, and tests cover it:
+
+- Every request to the PVS passes one check first: `check_allowed_request` in `solar_monitor/pvs.py`. Only HTTP `GET` is ever sent.
+- Only two requests are allowed. `/auth?login` starts a read session with the PVS's own owner login. `/vars?` reads values, with the `name=`, `match=` and `fmt=` parameters only.
+- Everything else is refused before a connection is opened. That includes the PVS's `set=` writes and its setup, grid-profile and firmware endpoints.
+- Before the password is sent, the device must report your PVS's serial number.
+- SunStrong asks for no more than one request every few seconds. The service reads every 5 minutes, and the live numbers every few seconds only while someone has the Home screen open.
+
+## What the dashboard may do
+
+- Its code never opens a connection to the PVS; a test checks every module it loads. The service hands it the live numbers and the connection test, and nothing in a web request can change what they do or where they connect.
+- It reads the database over a read-only connection. The optional PG&E check also signs in to pge.com and saves PG&E's hourly data.
+- The only thing it can change is the drawing of your roof, in a file of its own.
+- It accepts `POST` only for signing in and out, the connection test, the PG&E pull and its code, and the roof drawing, and never from another website. Other writes get `501 Not Implemented`.
+- It answers only to an IP address, `localhost` or a `.local` name. Other names get `421 Misdirected Request` and a page with the right address, so a web page elsewhere can't read the dashboard through a look-alike domain.
+- It uses plain HTTP. Keep it on your home network, and don't open it to the internet.
+
+## Where your data is
+
+Everything stays on your computer. Git ignores all of these:
+
+| Place | What it has |
+|---|---|
+| `.env` | Your private settings |
+| `data/solar.db` | The history. The PVS's raw answers are kept for 30 days, so that readings can be worked out again if a firmware update changes their meaning. |
+| `data/roof.json` | The roof drawing |
+| `data/solar.pge-login.json` | PG&E's sign-in token |
+| `data/dashboard.key` | The key that signs the dashboard's sign-in cookies |
+| `logs/` | The log, in files of up to 5 MB, with 3 old ones kept |
+| `captures/` | What each connection test in a terminal read, with the serial numbers masked |
+
+In Docker, `data` is a volume and the log is in `docker compose logs`.
+
+## For developers
+
+```sh
+python3 -W error::ResourceWarning -m unittest discover -s tests -t .
+uvx ruff check . && uvx ruff format --check .
+node --test 'tests/js/*.test.mjs'
+```
+
+The last command needs Node.js 22 or newer. The Python tests that run the page's JavaScript need macOS and are skipped elsewhere.
+
+| Command | What it does |
+|---|---|
+| `python3 -m solar_monitor.run --demo` | The dashboard with made-up data |
+| `python3 -m solar_monitor.run --mock` | The logger and dashboard with a practice PVS |
+| `python3 -m solar_monitor.check --mock` | The connection test with a practice PVS |
+| `python3 -m solar_monitor.dev.mockpvs` | The practice PVS by itself |
+
+### Project layout
+
+| In `solar_monitor/` | What it does |
+|---|---|
+| `pvs.py`, `discover.py` | The read-only PVS client and its request check; finding the PVS on the network |
+| `config.py`, `system.py` | Settings and time zone; everything that differs between macOS, Linux and Windows |
+| `run.py`, `check.py` | The service; the connection test, also behind **Troubleshoot** |
+| `logger.py`, `store.py` | The loop that reads the PVS; the database |
+| `live.py` | The live numbers on Home |
+| `energy.py`, `billing.py`, `tariffs/pge/` | Energy from the counters; money estimates; PG&E's rates |
+| `pge.py`, `pge_sync.py`, `outage_fill.py` | The PG&E sign-in and download; the pulls; sharing an outage over its hours |
+| `api/` | The dashboard's answers, one module per screen |
+| `web.py`, `auth.py`, `roof.py` | The web server; the sign-in; the roof drawing |
+| `static/` | The page. `app.js` loads one module per screen from `js/`; the `roof-*.js` modules draw and edit the roof |
+| `service.py`, `service_*.py` | `install`, `status` and `uninstall`, with launchd, systemd or Task Scheduler |
+| `dev/` | The practice PVS and the demo data. The private key in `practice-certificate.pem` is public on purpose: it protects nothing |
+
+| Elsewhere | What it has |
+|---|---|
+| `Dockerfile`, `docker/` | The Docker image, its Compose files, start-up script and health check |
+| `esp32/` | The firmware for an ESP32 board, with its own [README](../esp32/README.md) and [design notes](../esp32/DESIGN.md) |
+| `tests/` | The unit tests |
+| [research-brief.md](research-brief.md) | The PVS's local API and its quirks, with sources |
+| [pge-billing-spec.md](pge-billing-spec.md) | PG&E's billing rules, with sources |
+
+### Releases
+
+The version is in `solar_monitor/__init__.py` and `pyproject.toml`; a test keeps them equal. It follows [semantic versioning](https://semver.org). To release, change both, commit, tag the commit with `git tag -a vX.Y.Z -m "vX.Y.Z"`, push the tag with `git push origin vX.Y.Z`, and publish a GitHub release from it.
+
+## Ideas for later
+
+- An iPhone app
+- Easy setup for any PVS owner, and a safe way to open the dashboard away from home
+- Notifications, for example when a panel stops reporting or the PVS is offline
+- An MCP server, so that AI agents can answer questions about the solar data
+- Reading the plan details from an uploaded PG&E bill
