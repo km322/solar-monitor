@@ -141,6 +141,17 @@ test("rows and columns are added, shifted and removed", () => {
   assert.equal(removePlace(grid, { section: 0, row: 1, col: 1 })[0].cells.length, 3);
 });
 
+test("a grid grows to the last row and column that a layout can have", () => {
+  const widest = extend([section({ cells: emptyGrid(1, 63) })], 0, "column");
+  assert.equal(widest[0].cells.at(-1).col, 63);
+  assert.equal(extend(widest, 0, "column"), widest);
+});
+
+test("a panel put back on its own place changes nothing", () => {
+  const roofs = [row];
+  assert.equal(putPanel(roofs, "B", { section: 0, row: 0, col: 1 }), roofs);
+});
+
 test("the layout to save has no empty places and is drawn around its middle", () => {
   const { sections } = toLayout([{ ...row, x: 50, y: 20 }]);
   assert.deepEqual(sections, [{ name: "Roof", faces: 180, tilt: 0, panels: "portrait", x: 0, y: 0, cells: [cell("A", 0, 0), cell("B", 0, 1)] }]);

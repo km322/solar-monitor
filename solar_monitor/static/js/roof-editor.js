@@ -8,7 +8,7 @@ import { plural } from "./format.js";
 import { hasHalfRows, templateRoof, writeRoof } from "./roof-csv.js";
 import * as roofDialog from "./roof-dialog.js";
 import { initDragging } from "./roof-drag.js";
-import { gridStep, settle, toGrid, turnOf, withCells } from "./roof-geometry.js";
+import { gridStep, settle, toGrid, turnOf } from "./roof-geometry.js";
 import {
   changeSection,
   DIRECTIONS,
@@ -165,12 +165,10 @@ function askToReplace(newest) {
 
 /** Take over changed sections; undo goes back to the ones before. */
 function change(next, message, focusKey = null) {
-  if (next === sections) {
-    draw(message, focusKey);
-    return;
+  if (next !== sections) {
+    history.push(sections);
+    sections = next;
   }
-  history.push(sections);
-  sections = next;
   draw(message, focusKey);
 }
 
@@ -252,8 +250,11 @@ function drawSections() {
     return;
   }
   view = drawRoof(parts.canvas, sections, { width: drawnWidth, textPx: TEXT_PX, margin: MARGIN, cell: placeNode, name: nameButton });
-  if (sections.length > 1) parts.canvas.children[current].classList.add("is-current");
+  if (sections.length > 1) for (const node of sectionNodes(current)) node.classList.add("is-current");
 }
+
+/** A section's piece of roof and its name on the drawing. */
+const sectionNodes = (index) => [parts.canvas.children[index], parts.canvas.children[sections.length + index]];
 
 const placeKey = (index, { row, col }) => `place-${index}-${row}-${col}`;
 
@@ -322,7 +323,7 @@ function choose(what, message) {
 /** Tap on a panel: choose it, or put the chosen one in its place. */
 function tapPanel(sn, spot = null) {
   if (chosen && chosen.sn === sn) choose(null, HELP);
-  else if (chosen && !chosen.sn && !spot) put(sn, chosen);
+  else if (chosen && !chosen.sn) put(sn, chosen);
   else if (chosen && chosen.sn && spot) put(chosen.sn, spot);
   else {
     if (spot) current = spot.section;
@@ -358,7 +359,7 @@ function put(sn, spot, choosesNext = true) {
 
 function remove(sn) {
   chosen = null;
-  change(takeOff(sections, sn), `${panelName(sn)} is off the roof.`);
+  change(takeOff(sections, sn), `${panelName(sn)} is off the roof.`, `panel-${sn}`);
 }
 
 /** What can be done with the chosen panel or place, besides moving it. */
@@ -420,9 +421,20 @@ function directionSelect(faces, onChoose, key) {
   return node;
 }
 
+/**
+ * Use what was typed after the click or key that ended the typing has done its own work: drawing before that would
+ * replace the button that is being pressed, or the field that is next.
+ */
+function onTyped(node, use) {
+  node.addEventListener("change", () => {
+    if (document.querySelector(":active")) window.addEventListener("click", use, { capture: true, once: true });
+    else setTimeout(use);
+  });
+}
+
 function numberInput(value, max, key, onSet) {
   const node = el("input", { type: "number", min: 0, max, step: "any", value, inputmode: "decimal", "data-key": key });
-  node.addEventListener("change", () => {
+  onTyped(node, () => {
     if (node.value !== "" && node.checkValidity()) onSet(Number(node.value));
     else {
       node.value = value;
@@ -433,13 +445,14 @@ function numberInput(value, max, key, onSet) {
 }
 
 function drawSettings() {
-  setChildren(parts.settings, [sections.length && !isAdding ? sectionCard(sections[current]) : null, sections.length && !isAdding ? null : addCard()]);
+  parts.settings.replaceChildren(sections.length && !isAdding ? sectionCard(sections[current]) : addCard());
 }
 
 function sectionCard(section) {
-  const set = (changes, message) => change(changeSection(sections, current, changes), message);
+  const index = current;
+  const set = (changes, message) => change(changeSection(sections, index, changes), message);
   const name = el("input", { type: "text", maxlength: LIMITS.name, value: section.name, autocomplete: "off", "data-key": "name" });
-  name.addEventListener("change", () => {
+  onTyped(name, () => {
     const text = shorten(name.value.trim());
     if (text && text !== section.name) set({ name: text }, `The section is called ${text} now.`);
     else name.value = section.name;
@@ -561,7 +574,7 @@ function readFile(file) {
     chosen = null;
     current = 0;
     isAdding = false;
-    change(read.map((section) => withCells(section, section.cells)), "This is the roof from the file. Drag its sections to where they belong, then press Save.");
+    change(read, "This is the roof from the file. Drag its sections to where they belong, then press Save.");
   };
   roofDialog.previewFile(file, knownPanels(), use, () => parts.file.click());
 }
@@ -614,7 +627,7 @@ function dragPanel(node) {
 
 function dragSection(index, start) {
   const from = view.toDrawing(start.clientX, start.clientY);
-  const nodes = [parts.canvas.children[index], parts.canvas.querySelector(`[data-section="${index}"]`)];
+  const nodes = sectionNodes(index);
   const { x, y, name } = sections[index];
   let to = from;
   return {
@@ -639,8 +652,8 @@ function dragSection(index, start) {
 function pick(event) {
   const isTouch = event.pointerType === "touch";
   const panel = event.target.closest(".rp");
-  if (panel) return isTouch && !parts.tray.contains(panel) && panel.getAttribute("aria-pressed") !== "true" ? null : dragPanel(panel);
-  if (event.target.closest(".re-place") || !view) return null;
+  if (panel && (!isTouch || parts.tray.contains(panel) || panel.getAttribute("aria-pressed") === "true")) return dragPanel(panel);
+  if (!view) return null;
   const surface = event.target.closest(".rm-section");
   const index = surface ? [...parts.canvas.children].indexOf(surface) : Number(event.target.closest("[data-section]")?.dataset.section ?? NaN);
   return Number.isNaN(index) || (isTouch && index !== current) ? null : dragSection(index, event);
@@ -655,7 +668,7 @@ function onSurfaceClick(event) {
 }
 
 function onKey(event) {
-  if (!isShown() || event.target.matches("input, select") || $("roof-dialog").open) return;
+  if (!isShown() || event.target.matches("input, select") || document.querySelector("dialog[open]")) return;
   const { sn, section } = event.target.dataset;
   if (event.key === "Escape") {
     if (!stopDrag() && chosen) choose(null, HELP);
@@ -674,12 +687,13 @@ function onKey(event) {
     event.preventDefault();
     const at = sections[findPanel(sections, sn).section];
     const next = nudge(sections, sn, gridStep(at, ARROWS[event.key]));
+    if (chosen && !chosen.sn) chosen = null;
     change(next, next === sections ? `${panelName(sn)} can't go further.` : `${panelName(sn)} moved.`);
   }
 }
 
 /** The part of the window between the editor's bar and the panels to place. */
-const roofView = () => ({ top: parts.bar.getBoundingClientRect().bottom, bottom: Math.min(window.innerHeight, parts.tray.getBoundingClientRect().top) });
+const roofView = () => ({ top: Math.max(0, parts.bar.getBoundingClientRect().bottom), bottom: Math.min(window.innerHeight, parts.tray.getBoundingClientRect().top) });
 
 /** onClose runs after the editor closes, to show the Panels screen again. */
 export function init(onClose) {

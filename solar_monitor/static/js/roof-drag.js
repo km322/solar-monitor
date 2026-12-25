@@ -36,6 +36,10 @@ export function initDragging(root, pick, scroller, view) {
 
   function onMove(event) {
     if (event.pointerId !== drag.id) return;
+    if (!event.buttons) {
+      stop();
+      return;
+    }
     drag.last = event;
     if (!drag.isMoving) {
       if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < START_PX) return;

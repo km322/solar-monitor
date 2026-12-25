@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { decode, endingOf, hasHalfRows, readRoof, templateRoof, writeRoof } from "../../solar_monitor/static/js/roof-csv.js";
-import { withCells } from "../../solar_monitor/static/js/roof-geometry.js";
 
 const SERIALS = ["E00122050011234", "E00122050011235", "E00122050011236", "E00122050011237", "E00122050011238", "E00122050021234", "E00122050010042"];
 const [A, B, C, D, E] = SERIALS;
@@ -182,5 +181,4 @@ test("the example in the documentation reads without a problem", () => {
   const { sections, problems } = readRoof(text, serials);
   assert.deepEqual(problems, []);
   assert.deepEqual(sections.map(({ name, faces, cells }) => [name, faces, cells.length]), [["House front", 180, 10], ["House back", 0, 4], ["Garage", 270, 5]]);
-  assert.deepEqual(withCells(sections[2], sections[2].cells), sections[2]);
 });

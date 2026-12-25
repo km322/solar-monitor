@@ -21,8 +21,9 @@ const CLOSE_TEXT_PX = 16;
 let isClose = false;
 
 export async function load() {
+  const before = state.roof;
   const [{ data, now }, roof] = await Promise.all([fetchWithNow("/api/panels"), getJSON("/api/roof").catch(() => null)]);
-  if (roof) state.roof = roof.layout;
+  if (roof && state.roof === before) state.roof = roof.layout;
   if (now) state.now = now;
   setSiteName(state.now);
   state.panels = data;

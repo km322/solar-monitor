@@ -42,7 +42,13 @@ export function findPanel(sections, sn) {
 
 export const changeSection = (sections, index, changes) => sections.map((section, i) => (i === index ? { ...section, ...changes } : section));
 
-const changeCells = (sections, index, change) => sections.map((section, i) => (i === index ? withCells(section, change(section.cells)) : section));
+/** Nothing changes when the cells would need a larger grid than a layout can have. */
+function changeCells(sections, index, change) {
+  const cells = change(sections[index].cells);
+  const box = gridBox(cells);
+  if (Math.max(box.bottom - box.top, box.right - box.left) > LIMITS.step) return sections;
+  return sections.map((section, i) => (i === index ? withCells(section, cells) : section));
+}
 
 /**
  * Put a panel on a spot. The panel that was there goes where this one came from. A new spot takes away the empty
@@ -51,6 +57,7 @@ const changeCells = (sections, index, change) => sections.map((section, i) => (i
 export function putPanel(sections, sn, spot) {
   const from = findPanel(sections, sn);
   const place = sections[spot.section].cells.find((cell) => isAt(cell, spot));
+  if (place && place.sn === sn) return sections;
   if (place) {
     const swap = (cell) => (cell === place ? { ...cell, sn } : cell.sn === sn ? { ...cell, sn: place.sn } : cell);
     return sections.map((section) => ({ ...section, cells: section.cells.map(swap) }));
@@ -138,7 +145,10 @@ export function toLayout(sections) {
   const metres = (value, middle) => within(hundredths(value - middle), LIMITS.metres);
   return {
     sections: kept.map(({ name, faces, tilt, panels, x, y, cells }) => ({
-      ...{ name, faces, tilt, panels },
+      name,
+      faces,
+      tilt,
+      panels,
       x: metres(x, (box.west + box.east) / 2),
       y: metres(y, (box.south + box.north) / 2),
       cells: cells.map(({ sn, row, col }) => ({ sn, row, col })),

@@ -180,13 +180,12 @@ export function readRoof(text, serials) {
       report(row, `"${text}" is too far away from the first panel of this section, so it is left out.`);
       return;
     }
-    const { sn = null, problem } = matchSerial(text, serials);
-    const isFree = sn && !rowOf.has(sn) && rowOf.size < LIMITS.panels;
+    let { sn, problem } = matchSerial(text, serials);
+    if (rowOf.has(sn)) problem = `"${text}" is panel ${sn}, which is already in row ${rowOf.get(sn)}. A panel can be in one place only.`;
+    else if (sn && rowOf.size === LIMITS.panels) problem = `A roof can have ${LIMITS.panels} panels. "${text}" is left out.`;
     if (problem) report(row, problem);
-    else if (rowOf.has(sn)) report(row, `"${text}" is panel ${sn}, which is already in row ${rowOf.get(sn)}. A panel can be in one place only.`);
-    else if (!isFree) report(row, `A roof can have ${LIMITS.panels} panels. "${text}" is left out.`);
-    if (isFree) rowOf.set(sn, row);
-    section.cells.push({ sn: isFree ? sn : null, row: nextRow, col });
+    else rowOf.set(sn, row);
+    section.cells.push({ sn: problem ? null : sn, row: nextRow, col });
   }
 
   splitRows(text).forEach((cells, index) => {
@@ -272,7 +271,10 @@ export function writeRoof(sections, serials) {
 export function templateRoof(serials) {
   const half = Math.ceil(serials.length / 2);
   const section = (name, faces, own) => ({
-    ...{ name, faces, tilt: USUAL_TILT, panels: "portrait" },
+    name,
+    faces,
+    tilt: USUAL_TILT,
+    panels: "portrait",
     cells: emptyGrid(Math.ceil(own.length / TEMPLATE_COLUMNS), TEMPLATE_COLUMNS).slice(0, own.length).map((cell, i) => ({ ...cell, sn: own[i] })),
   });
   return writeRoof([section("Front roof", 180, serials.slice(0, half)), section("Back roof", 0, serials.slice(half))].filter(({ cells }) => cells.length), serials);
