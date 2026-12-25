@@ -62,7 +62,7 @@ class Bucket:
 def clean_samples(samples: list[tuple[int, float | None]], monotonic: bool) -> list[tuple[int, float]]:
     """Drop missing values and, for monotonic counters, runs of bad reads (see module docstring)."""
     points = [(t, v) for t, v in samples if v is not None]
-    if not monotonic or not points:
+    if not monotonic:
         return points
     if len(points) > 1 and points[1][1] > 1.0 and points[0][1] < BAD_READ_RATIO * points[1][1]:
         points = points[1:]

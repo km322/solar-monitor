@@ -252,7 +252,7 @@ The **Panels** screen can draw your roof from above, north up, with every panel 
 
 **Which panel is where?** Every panel has a small box under it, the microinverter. Installers stick a label with each one's serial number on a paper map of the roof, and these are the serial numbers the app shows: press **Troubleshoot**, then **Show all panels**. If you don't have the map, ask your installer or SunStrong support for it. You can also place the panels by hand as well as you can, and swap them later.
 
-The drawing is kept in `data/roof.json`, readable only by your user.
+The drawing is kept in `data/roof.json`, readable only by your user. Anyone who can open the dashboard can also change the drawing; turn on the sign-in (step 2) if you don't want that.
 
 ## Try it without a PVS
 

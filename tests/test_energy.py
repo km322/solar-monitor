@@ -8,6 +8,7 @@ from solar_monitor.energy import (
     SITE_MAX_KW,
     Bucket,
     add_months,
+    clean_samples,
     counter_deltas,
     distribute,
     end_of_day,
@@ -66,6 +67,29 @@ class CounterDeltaTests(unittest.TestCase):
         samples = [(0, 0.0), (300, 1000.0), (600, 1000.2)]
         total = sum(d[2] for d in counter_deltas(samples, True, SITE_MAX_KW))
         self.assertAlmostEqual(total, 0.2, places=6)
+
+    def test_the_limits_of_a_bad_read(self):
+        """A bad read is under 10% of a value above 1 kWh, and what follows it at least 90% of that value."""
+        for values, kept in (
+            ([100, 9.9, 90], [100, 90]),
+            ([100, 9.9, 89.9], [100, 9.9, 89.9]),
+            ([100, 10, 100], [100, 10, 100]),
+            ([100, 0, 5, 100], [100, 100]),
+            ([100, 5, 10, 100], [100, 5, 10, 100]),
+            ([1.1, 0, 1.1], [1.1, 1.1]),
+            ([1, 0, 1], [1, 0, 1]),
+            ([9.9, 100], [100]),
+            ([10, 100], [10, 100]),
+            ([0, 1.1], [1.1]),
+            ([0, 1], [0, 1]),
+            ([], []),
+        ):
+            self.assertEqual([v for _, v in clean_samples(list(enumerate(values)), True)], kept, values)
+
+    def test_the_limit_of_a_believable_power(self):
+        for energy, count in ((12.0, 1), (12.02, 0)):
+            samples = [(3600, 50.0), (7200, 50.0 + energy)]
+            self.assertEqual(len(counter_deltas(samples, True, max_kw=12.0)), count, energy)
 
     def test_impossible_jump_is_discarded(self):
         samples = [(0, 100.0), (300, 600.0), (600, 600.1)]
@@ -179,6 +203,8 @@ class BucketTests(unittest.TestCase):
     def test_week_runs_sunday_to_saturday(self):
         week = make_buckets("week", date(2026, 11, 27), LA)
         self.assertEqual([b.label for b in week], ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"])
+        for day in (date(2026, 11, 22), date(2026, 11, 28)):
+            self.assertEqual(make_buckets("week", day, LA), week, day)
 
     def test_month_and_year(self):
         self.assertEqual(len(make_buckets("month", date(2026, 2, 14), LA)), 28)
