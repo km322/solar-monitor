@@ -78,7 +78,7 @@ LOGON_TRIGGER = f"<LogonTrigger>{REPEAT}<UserId>{{user}}</UserId></LogonTrigger>
 TASK_QUERY = f"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
-$task = Get-ScheduledTask -TaskPath '\\' -TaskName '{TASK}' -ErrorAction SilentlyContinue
+$task = Get-ScheduledTask | Where-Object TaskName -eq '{TASK}'
 if ($task) {{
   $info = $task | Get-ScheduledTaskInfo
   @{{state = "$($task.State)"; result = $info.LastTaskResult; python = $task.Actions[0].Execute}} |

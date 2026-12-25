@@ -66,7 +66,10 @@ def _home_load_kw(ts: int, tz: ZoneInfo, rng: random.Random) -> float:
 
 
 def generate(db_path: Path, days: int, tz_name: str, end_ts: int | None = None) -> None:
-    """Write ``days`` of 5-minute readings ending at ``end_ts``."""
+    """Write ``days`` of 5-minute readings ending at ``end_ts``.
+
+    They are made in memory and saved once, because saving each one takes over a minute on Windows.
+    """
     tz = ZoneInfo(tz_name)
     rng = random.Random(SEED)
     end_ts = int(end_ts or time.time())
@@ -78,9 +81,9 @@ def generate(db_path: Path, days: int, tz_name: str, end_ts: int | None = None) 
     reversed_start = int(datetime(*reversed_day.timetuple()[:3], REVERSED_HOUR, tzinfo=tz).timestamp())
     reversed_polls = range(reversed_start, reversed_start + REVERSED_POLLS * STEP, STEP)
 
-    if db_path.exists():
-        db_path.unlink()
-    conn = store.connect(db_path)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    db_path.unlink(missing_ok=True)
+    conn = store.connect(Path(":memory:"))
 
     panels = _make_panels(rng)
     counters = _Counters()
@@ -105,7 +108,7 @@ def generate(db_path: Path, days: int, tz_name: str, end_ts: int | None = None) 
         store.record_poll(conn, ts, DEMO_HOST, readings)
     conn.execute("UPDATE polls SET raw = NULL")
     conn.commit()
-    conn.execute("VACUUM")
+    conn.execute("VACUUM INTO ?", (str(db_path),))
     conn.close()
 
 
