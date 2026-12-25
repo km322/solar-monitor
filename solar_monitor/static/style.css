@@ -55,7 +55,6 @@
   --panel-zero-line: #474d57;
   --hatch-bg: #262a31;
   --hatch-line: #6a707a;
-  --yard: #dfe7d3;
   --slate: #353a42;
   --slate-line: #2d3239;
   --slate-ridge: #7d848f;
@@ -94,7 +93,6 @@
     --shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
     --tooltip-bg: #2a2a28;
     --roof-line: #22262c;
-    --yard: #1d241b;
     --slate: #3a4049;
     --slate-line: #31363e;
     --slate-ridge: #8b929d;
@@ -853,13 +851,13 @@ tbody th { font-weight: 500; }
   .pt-icon .badge-sm .icon { width: 14px; height: 14px; }
 }
 
-.roof-card { overflow: hidden; background: var(--yard); }
+.roof-card { overflow: hidden; }
 .roof-bar { display: flex; align-items: center; gap: 10px; padding: 12px 14px 0; }
 .roof-bar .compass { margin-right: auto; }
-.roof-bar .btn { min-height: 44px; padding: 0 18px 0 14px; background: var(--card); }
+.roof-bar .btn { min-height: 44px; padding: 0 18px 0 14px; background: var(--card-2); }
 .roof-bar .btn[aria-pressed="true"] { background: var(--ink); color: var(--card); }
 .compass { width: 48px; height: 48px; flex: none; }
-.cp-ring { fill: var(--card); stroke: var(--hair); }
+.cp-ring { fill: var(--card-2); stroke: var(--hair); }
 .cp-needle { fill: var(--solar); }
 .cp-north { fill: var(--ink); font-size: 13px; font-weight: 750; text-anchor: middle; }
 .roof-scroll { overflow-x: auto; }
@@ -959,7 +957,7 @@ tbody th { font-weight: 500; }
 .re-shape:hover { border-color: var(--ink-2); }
 .re-shape-grid { display: grid; grid-template-columns: repeat(var(--cols), 9px); gap: 2px; }
 .re-shape-grid i { height: 15px; border-radius: 1.5px; background: var(--slate); box-shadow: inset 0 0 0 1px var(--panel-frame); }
-.rd-roof { margin-top: 14px; border-radius: 14px; background: var(--yard); }
+.rd-roof { margin-top: 14px; border-radius: 14px; background: var(--card-2); }
 .rd-problems { display: grid; gap: 8px; margin: 14px 0 0; padding: 0; list-style: none; }
 .rd-problems li { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 8px; overflow-wrap: anywhere; }
 .rd-problems .icon { width: 20px; height: 20px; margin-top: 3px; stroke-width: 2.8; color: var(--warning-edge); }
