@@ -4,6 +4,7 @@
 
 #include "solar/api.hpp"
 #include "solar/http.hpp"
+#include "solar/roof.hpp"
 #include "solar/sign_in.hpp"
 
 namespace solar {
@@ -20,14 +21,15 @@ struct DashboardSettings {
 class Dashboard {
    public:
     Dashboard(const HistoryReader& history, const Logger& logger, LiveFeed& live, const Clock& clock, Lock& lock,
-              const Sessions& sessions, const DashboardSettings& settings)
+              const Sessions& sessions, const DashboardSettings& settings, RoofStore& roof)
         : history_(history),
           logger_(logger),
           live_(live),
           clock_(clock),
           lock_(lock),
           sessions_(sessions),
-          settings_(settings) {}
+          settings_(settings),
+          roof_(roof) {}
 
     /// kRunCheck: nothing has been sent yet, and the caller must have the connection test answer the request.
     enum class Next : uint8_t { kDone, kRunCheck };
@@ -38,6 +40,7 @@ class Dashboard {
     Next answer_post(const Request& request, std::string_view path, Response& response);
     void answer_api(const Request& request, std::string_view path, Response& response);
     void sign_in(const Request& request, Response& response);
+    void save_roof(const Request& request, Response& response);
     void send_signin_page(Response& response, int status, std::string_view error, std::string_view username,
                           bool remember) const;
     void send_csv(Response& response, std::string_view name) const;
@@ -51,6 +54,7 @@ class Dashboard {
     Lock& lock_;
     const Sessions& sessions_;
     const DashboardSettings& settings_;
+    RoofStore& roof_;
     Throttle throttle_;
 };
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstdint>
 #include <optional>
 #include <string_view>
 
@@ -14,6 +15,10 @@ inline char lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c | 
 
 inline bool same_ignoring_case(std::string_view a, std::string_view b) {
     return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](char x, char y) { return lower(x) == lower(y); });
+}
+
+inline bool is_letter_or_digit(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
 }
 
 /// Without the spaces, tabs and line ends around it.
@@ -40,6 +45,30 @@ inline int hex_digit(char c) {
     if (c >= '0' && c <= '9') return c - '0';
     c = lower(c);
     return c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+}
+
+/// Takes the first character off UTF-8 text, or the first wrong bytes, which give nothing.
+inline std::optional<uint32_t> next_code_point(std::string_view& text) {
+    const uint8_t first = static_cast<uint8_t>(text[0]);
+    const size_t length = first < 0x80 ? 1 : first >> 5 == 6 ? 2 : first >> 4 == 14 ? 3 : first >> 3 == 30 ? 4 : 0;
+    if (length == 0 || length > text.size()) {
+        text.remove_prefix(1);
+        return std::nullopt;
+    }
+    uint32_t code = length == 1 ? first : first & (0x7F >> length);
+    for (size_t i = 1; i < length; ++i) {
+        const uint8_t next = static_cast<uint8_t>(text[i]);
+        if (next >> 6 != 2) {
+            text.remove_prefix(i);
+            return std::nullopt;
+        }
+        code = code << 6 | (next & 0x3F);
+    }
+    text.remove_prefix(length);
+    constexpr uint32_t kSmallest[] = {0, 0, 0x80, 0x800, 0x10000};
+    const bool surrogate = code >= 0xD800 && code < 0xE000;
+    if (code < kSmallest[length] || code > 0x10FFFF || surrogate) return std::nullopt;
+    return code;
 }
 
 /// "pvs.local", for example.

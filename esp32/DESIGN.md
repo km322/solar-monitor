@@ -273,17 +273,18 @@ seconds, and whole page loads by several browsers at once:
 | lowest, 4 browsers and polls | 80,820; largest block never below 69,632 |
 | lowest, 8 browsers and polls | 68,232; largest block never below 65,536 |
 
-No allocation failed. One TLS request needs 20 to 22 KB for its short life, which these numbers include. What is
-left is the reserve for slow radio links, where more Wi-Fi buffers wait: at most 26 KB for sending and 51 KB for
-receiving. Eight browsers loading at once is more than the board serves well: one of 600 requests timed out after 30 s.
+No allocation failed. The buffer for the roof drawing came later and takes 6,144 bytes off each of these numbers. One
+TLS request needs 20 to 22 KB for its short life, which these numbers include. What is left is the reserve for slow
+radio links, where more Wi-Fi buffers wait: at most 26 KB for sending and 51 KB for receiving. Eight browsers loading at
+once is more than the board serves well: one of 600 requests timed out after 30 s.
 
 | solar_core, static (sizes from the ESP32's compiler) | Bytes |
 | --- | --- |
 | `HistoryStore`, with 10.1 KB of `EnergyEngine` and 9.8 KB of scratch records | 27,568 |
 | `Readings`, what one poll gathers | 7,224 |
-| `Dashboard`, `Sessions`, form buffer | 4,053 |
+| `Dashboard`, `Sessions`, `RoofFlash`, the buffer for bodies | 10,209 |
 | `PvsClient`, `Logger`, `LiveFeed`, `PvsWorker`, `VarsParser`, `Settings` and the rest | 1,590 |
-| **All** | **40,435** |
+| **All** | **46,591** |
 
 Each browser connection may hold 2,880 bytes that are on their way (`CONFIG_LWIP_TCP_SND_BUF_DEFAULT`), half of
 ESP-IDF's default. The finished firmware has Ethernet in the emulator; with a full history and 4 browsers that loaded
@@ -292,9 +293,9 @@ allocation.
 
 Nothing grows with the length of the history or a reply, and solar_core allocates nothing. **Stack** is what to watch:
 
-- The web task had 3,260 (esp32), 2,924 (esp32s3, with a short history) and 3,832 (esp32c3) of its 8,192 bytes left
-  after every method at every address, with 48 panels and 11 years of history. At least 1.5 KB must stay
-  free. `Out` alone takes 1.0 KB, so there must never be two at a time: `send_json_error` works without one.
+- The web task had 3,068 (esp32), 2,844 (esp32s3) and 3,624 (esp32c3) of its 8,192 bytes left after `web_test.py`, with
+  sign-in, 48 panels and a short history. At least 1.5 KB must stay free. `Out` alone takes 1.0 KB, so there must never
+  be two at a time: `send_json_error` works without one.
 - No function there keeps a `ReadingRecord` (2.7 KB) or `DayRecord` (1.6 KB) of its own: use the store's.
 - The PVS task had 2,564 (esp32), 2,836 (esp32s3) and 2,484 (esp32c3) of its 10,240 bytes left after connection
   tests, which take the most; with polls only, 4,180 (esp32).
@@ -302,7 +303,7 @@ Nothing grows with the length of the history or a reply, and solar_core allocate
 `/api/panels/<sn>` and the seven-day average need two passes over the same records (first the peak or the
 count, then the values) where JSON puts a sum before its parts. That is cheaper than a buffer.
 
-**Flash.** The app is 1,023 KB (esp32), 1,018 (esp32s3), 1,080 (esp32c3) and 1,166 KB (esp32c6) of 1,472.
+**Flash.** The app is 1,055 KB (esp32), 1,050 (esp32s3), 1,112 (esp32c3) and 1,198 KB (esp32c6) of 1,472.
 
 ## 4. Numbers as Python prints them
 
@@ -366,9 +367,23 @@ Members come in Python's order, with `", "` and `": "`.
   nearby can read the home's Wi-Fi password while it is typed in.
 - The board runs from a USB charger, so its radio never sleeps: power saving slows the dashboard.
 - Saving makes a new secret for the dashboard's cookies, so it signs everybody out.
-- NVS is erased only when saving settings fails otherwise, never at the start.
+- NVS is erased only when saving settings fails otherwise, never at the start. The roof drawing is put back then.
 - `HistoryStore::open()` runs before the other tasks start. With a full partition the emulated board is ready 0.4 s
   later than with an empty one.
+
+**The roof drawing** (`roof.hpp`, `RoofFlash`) says where each panel is on the roof. The page makes, reads and draws it;
+the board only checks it and keeps it.
+
+- `check_roof()` accepts exactly what `solar_monitor/roof.py` does, and the text is stored as it came, so both servers
+  send back the same bytes. It goes through the text once, without copying: names and serials are compared where they
+  are, and numbers digit by digit, because the nearest float of 100.00000000000000000001 is 100.
+- It is one value of up to 8 KB in NVS, beside the settings. Saving those, or an update, leaves it alone. NVS keeps the
+  old value until the new one is complete, so a power cut loses the change at most.
+- Nothing is written when the same drawing comes again. NVS does that by itself only for values that fit into one flash
+  sector: for longer ones it compares wrongly and writes them again. So `RoofFlash` compares first, with a copy on the
+  heap for that moment.
+- A GET has no body, so the drawing is read into the buffer for the bodies of requests. That buffer is 8 KB, where
+  2 KB were enough before.
 
 **Restarts** (`watch::require`), because nobody is there to do it:
 
@@ -402,8 +417,10 @@ internet time, 4 for the PVS.
 
 ### What can change what
 
-- Anyone on the home network, when sign-in is off: read the dashboard, start a connection test. Nothing else: the
-  only POST addresses are `/login`, `/logout` and `/api/check`, and none of them writes a setting.
+- Anyone on the home network, when sign-in is off: read the dashboard, start a connection test, and change the roof
+  drawing. Nothing else: the only POST addresses are `/login`, `/logout`, `/api/check` and `/api/roof`, and none of them
+  writes a setting or the history. Somebody who means harm could wear out the 8 sectors of NVS by saving drawings
+  without end; sign-in prevents that.
 - Settings: only with the board in hand (BOOT, or USB), and on its own network. Whoever is in range at that
   moment and knows the password from the manual could fill in the form first.
 - A device on the home network that means harm can keep the web server busy with requests that never end, 20 s for each.
@@ -456,7 +473,7 @@ there `HistoryFlash` maps the partition again each time.
 | `make -j test host headers` in `components/solar_core` | each source file by itself, with ASan and UBSan; every fixture of `solar_monitor/dev/fixtures` cut in two at every byte; random bytes for every decoder; power cuts; that each header compiles alone |
 | `tools/compare_energy.py` | the energy math against the Python app's (section 1) |
 | `tools/contract_test.py` | every answer against the Python app's (below) |
-| `tools/web_test.py` | a running board against the Python app's web server: every method at every address, headers, host names, files; a request that never ends |
+| `tools/web_test.py` | a running board against the Python app's web server: every method at every address, headers, host names, files, roof drawings; a request that never ends |
 | `tools/load_test.py` | a running board with several browsers at once |
 
 GitHub Actions runs the first three and builds the firmware for all four chips. The other two need the emulator
@@ -465,7 +482,8 @@ emulator's Ethernet, because Wi-Fi takes about 57 KB more and at least 60 KB sho
 
 **The contract test** makes one history, gives it to the Python app and to `tests/host` (all of solar_core over a
 simulated flash, with the commands that `host.cpp` lists on stdin), asks both for every address at the same moments, and
-compares the JSON: same members, same order, same types, kWh within 0.000002, everything else equal. It clears the Python
+compares the JSON: same members, same order, same types, kWh within 0.000002, everything else equal. Roof drawings must come
+back as the same text. It clears the Python
 app's `api.scales._scale_cache` before each question, because the board works the scales out every time. At the end of
 each case the board restarts and must give every answer again, byte for byte. Where the table in section 1 says that the
 answers differ, it checks for the board's own.
@@ -494,4 +512,6 @@ answers differ, it checks for the board's own.
     the same answers as without the cut, at most one reading short.
 16. **Full rings**: 13 years of days; the first day moves on, answers stay right.
 17. **Settings**: another time zone (no hour counted twice), another PVS address, sign-in on.
-18. **Web**: every status code and header of `tests/test_web.py` and `test_auth.py` that applies.
+18. **Web**: every status code and header of `tests/test_web.py` and `test_auth.py` that applies; no method at any address
+    writes to the flash. Roof drawings: the same valid and invalid ones to both, 3,000 more changed at random, kept
+    over a restart, and the only thing that is written.

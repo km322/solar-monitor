@@ -13,13 +13,20 @@ constexpr std::string_view kApi = "/api/";
 constexpr std::string_view kPanel = "/api/panels/";
 constexpr std::string_view kExport = "/export/";
 constexpr std::string_view kPublicFiles[] = {"/static/style.css", "/static/icon.svg", "/static/apple-touch-icon.png"};
-constexpr std::string_view kPostPaths[] = {"/login", "/logout", "/api/check"};
+constexpr std::string_view kRoof = "/api/roof";
+constexpr std::string_view kPostPaths[] = {"/login", "/logout", "/api/check", kRoof};
+constexpr std::string_view kNoRoof = R"({"layout": null})";
 constexpr size_t kPathBytes = 128;
 constexpr char kClockNotSet[] = "the clock is not set yet";
 
 template <size_t N>
 bool contains(const std::string_view (&list)[N], std::string_view text) {
     return std::find(std::begin(list), std::end(list), text) != std::end(list);
+}
+
+void send_roof(Response& response, std::string_view layout) {
+    response.start(200, kJsonType, kNoStore, "");
+    response.write(layout);
 }
 
 }
@@ -55,6 +62,9 @@ void Dashboard::answer_get(const Request& request, std::string_view path, Respon
         response.send_file(sessions_.on() ? "index.html (signed in)" : "index.html");
     } else if (starts_with(path, kStatic)) {
         if (!response.send_file(path.substr(kStatic.size()))) send_json_error(response, 404, "not found");
+    } else if (path == kRoof) {
+        const std::string_view saved = roof_.load();
+        send_roof(response, check_roof(saved) == Roof::kLayout ? saved : kNoRoof);
     } else if (starts_with(path, kApi)) {
         answer_api(request, path, response);
     } else if (starts_with(path, kExport)) {
@@ -69,12 +79,14 @@ Dashboard::Next Dashboard::answer_post(const Request& request, std::string_view 
         send_json_error(response, 403, "refused: the request came from another website");
     } else if (path == "/logout") {
         redirect(response, sessions_.on() ? "/login" : "/", kClearCookie);
-    } else if (path == "/api/check" && !signed_in(request)) {
+    } else if (path != "/login" && !signed_in(request)) {
         send_json_error(response, 401, "sign in required");
-    } else if (request.body_too_large) {
+    } else if (request.body_too_large || (path != kRoof && request.body.size() > kMaxFormBytes)) {
         send_json_error(response, 413, "request body too large");
     } else if (path == "/api/check") {
         return Next::kRunCheck;
+    } else if (path == kRoof) {
+        save_roof(request, response);
     } else {
         sign_in(request, response);
     }
@@ -158,6 +170,18 @@ void Dashboard::sign_in(const Request& request, Response& response) {
         error.append(wait_message(wait).view());
     }
     send_signin_page(response, wait ? 429 : 200, error.view(), username.view(), remember);
+}
+
+void Dashboard::save_roof(const Request& request, Response& response) {
+    const std::string_view type = request.content_type.substr(0, request.content_type.find(';'));
+    if (!same_ignoring_case(trimmed(type), kJsonType)) {
+        return send_json_error(response, 415, "the content type must be application/json");
+    }
+    const Roof roof = check_roof(request.body);
+    if (roof == Roof::kInvalid) return send_json_error(response, 400, "that is not a valid roof layout");
+    const bool has_layout = roof == Roof::kLayout;
+    if (!roof_.save(has_layout ? request.body : "")) return send_json_error(response, 500, "internal error");
+    send_roof(response, has_layout ? request.body : kNoRoof);
 }
 
 void Dashboard::send_signin_page(Response& response, int status, std::string_view error, std::string_view username,

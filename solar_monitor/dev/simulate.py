@@ -13,10 +13,13 @@ Readings are produced in the PVS's own response shapes and stored through
   sensor reading backwards while the car charges), so the Home screen's "below
   zero" banner can be seen. Only the power readings are wrong; the energy
   counters keep counting the real usage.
+
+``draw_roof`` adds a roof drawing with every one of these panels.
 """
 
 from __future__ import annotations
 
+import json
 import math
 import random
 import time
@@ -24,7 +27,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from .. import store
+from .. import roof, store
 from ..pvs import MSMT_FORMAT
 
 STEP = 300
@@ -112,11 +115,26 @@ def generate(db_path: Path, days: int, tz_name: str, end_ts: int | None = None) 
     conn.close()
 
 
+def draw_roof(db_path: Path) -> None:
+    """Save a roof layout for the demo's panels: ten on the house, and six on a garage to the west."""
+    serials = map(_serial, range(PANEL_COUNT))
+    house = [{"sn": next(serials), "row": row, "col": col} for row in range(2) for col in range(5)]
+    garage = [{"sn": next(serials), "row": row, "col": col + row / 2} for row in range(2) for col in range(3)]
+    south = {"faces": 180, "tilt": 20, "panels": "portrait", "x": 0, "y": 0}
+    west = {"faces": 270, "tilt": 15, "panels": "landscape", "x": -5.5, "y": -1}
+    sections = [{"name": "House", **south, "cells": house}, {"name": "Garage", **west, "cells": garage}]
+    roof.save(roof.file_for(db_path), json.dumps({"layout": {"sections": sections}}).encode())
+
+
+def _serial(index: int) -> str:
+    return f"E00122{140000000 + index * 7919:09d}"
+
+
 def _make_panels(rng: random.Random) -> list[dict]:
     """Panels with a slightly different orientation, efficiency and lifetime each."""
     return [
         {
-            "sn": f"E00122{140000000 + i * 7919:09d}",
+            "sn": _serial(i),
             "shift": rng.uniform(-0.6, 0.6),
             "scale": rng.uniform(0.93, 1.03),
             "lifetime": 4800 + rng.uniform(0, 300),

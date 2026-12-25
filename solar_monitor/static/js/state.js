@@ -17,6 +17,8 @@ export const state = {
   todayChart: null,
   history: null,
   panels: null,
+  /** The saved roof layout, or null; undefined until the server has said which. */
+  roof: undefined,
   lifetimeSince: undefined,
 };
 
@@ -49,10 +51,8 @@ function checkSignedIn(response) {
  * Fetch JSON. An error answer throws an Error carrying its HTTP status and, when the server
  * explained itself, its JSON body as `data` (for example {"error": "That code didn't work"}).
  */
-async function requestJSON(url, method, fields = null) {
-  const options = { method, cache: "no-store" };
-  if (fields) options.body = new URLSearchParams(fields);
-  const response = await fetch(url, options);
+async function requestJSON(url, options = {}) {
+  const response = await fetch(url, { cache: "no-store", ...options });
   checkVersion(response);
   checkSignedIn(response);
   if (!response.ok) {
@@ -62,13 +62,16 @@ async function requestJSON(url, method, fields = null) {
   return response.json();
 }
 
-export const getJSON = (url) => requestJSON(url, "GET");
+export const getJSON = (url) => requestJSON(url);
 
 /**
  * Ask the server to do something: run the connection test, or pull from PG&E.
  * fields, when given, go as an application/x-www-form-urlencoded form.
  */
-export const postJSON = (url, fields = null) => requestJSON(url, "POST", fields);
+export const postJSON = (url, fields = null) => requestJSON(url, { method: "POST", body: fields && new URLSearchParams(fields) });
+
+/** Send a value as JSON, for the server to keep. */
+export const saveJSON = (url, value) => requestJSON(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(value) });
 
 /** Fetch a view's data together with a fresh /api/now; now is null when that second request fails. */
 export async function fetchWithNow(url) {

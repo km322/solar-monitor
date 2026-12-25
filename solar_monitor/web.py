@@ -1,4 +1,7 @@
-"""The parents' dashboard: a small read-only web server for the home network.
+"""The parents' dashboard: a small web server for the home network.
+
+It only reads, with one exception: ``POST /api/roof`` keeps the drawing of where the panels are on the
+roof, in a file of its own. Nothing here can change the PVS, the readings or a setting.
 
 Routes:
 
@@ -11,6 +14,8 @@ Routes:
 * ``/api/history?range=day|week|month|year|lifetime&date=YYYY-MM-DD``: History charts.
 * ``/api/panels``: Panels screen.
 * ``/api/panels/<serial>``: one panel's 7-day history and today's power curve.
+* ``/api/roof``: the roof drawing of the Panels screen, ``{"layout": <object or null>}``; a ``POST``
+  of the same JSON replaces it, and null removes it (``roof``).
 * ``/api/session``: whether the Troubleshoot window can run a check,
   whether the "Check against PG&E" window is on, whether ``/api/live`` is available, and the
   app's version (shown at the bottom of the page).
@@ -56,7 +61,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 from zoneinfo import ZoneInfo
 
-from . import __version__, api, auth, billing, store, system
+from . import __version__, api, auth, billing, roof, store, system
 from .pge_sync import Conflict, PgeSync
 
 log = logging.getLogger("solar_monitor.web")
@@ -80,7 +85,7 @@ SECURITY_HEADERS = {
 }
 API_LOCK = threading.Lock()
 PUBLIC_STATIC = frozenset({"style.css", "icon.svg", "apple-touch-icon.png"})
-POST_PATHS = frozenset({"/login", "/logout", "/api/check", "/api/pge/sync", "/api/pge/mfa"})
+POST_PATHS = frozenset({"/login", "/logout", "/api/check", "/api/pge/sync", "/api/pge/mfa", "/api/roof"})
 MAX_FORM_BYTES = 4096
 
 
@@ -237,6 +242,7 @@ class DashboardServer(ThreadingHTTPServer):
     ):
         super().__init__(address, DashboardHandler)
         self.db_path = db_path
+        self.roof_file = roof.file_for(db_path)
         self.tz = tz
         self.site_name = site_name
         self.clock = clock
@@ -296,6 +302,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._static(path[len("/static/") :])
             elif path == "/api/live":
                 self._live()
+            elif path == "/api/roof":
+                self._roof()
             elif path.startswith("/api/"):
                 self._api(path, parse_qs(url.query))
             else:
@@ -327,6 +335,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._redirect("/login" if self.server.sessions else "/", auth.CLEAR_COOKIE)
             elif not self._signed_in():
                 self._signin_required(path)
+            elif path == "/api/roof":
+                self._save_roof()
             else:
                 self._api_post(path)
         except (ConnectionError, TimeoutError):
@@ -396,18 +406,24 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 error = f"{error} {auth.wait_message(wait)}"
             self._signin_form(429 if wait else 200, error, username, remember)
 
-    def _read_form(self) -> dict[str, list[str]] | None:
-        """The request's form fields; None after answering a body that is missing a length or too long."""
+    def _read_body(self, max_bytes: int) -> bytes | None:
+        """The request's body; None after answering one that has no valid length or is too long."""
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = -1
-        if not 0 <= length <= MAX_FORM_BYTES:
+        if not 0 <= length <= max_bytes:
             self._json(413, {"error": "request body too large"})
             return None
-        body = self.rfile.read(length).decode("utf-8", errors="replace")
+        return self.rfile.read(length)
+
+    def _read_form(self) -> dict[str, list[str]] | None:
+        """The request's form fields; None after answering a body that can't be read as such."""
+        body = self._read_body(MAX_FORM_BYTES)
+        if body is None:
+            return None
         try:
-            return parse_qs(body, keep_blank_values=True, max_num_fields=20)
+            return parse_qs(body.decode("utf-8", errors="replace"), keep_blank_values=True, max_num_fields=20)
         except ValueError:
             self._json(400, {"error": "too many form fields"})
             return None
@@ -467,6 +483,28 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._json(404, {"error": "not found"})
         else:
             self._json(200, self.server.live.read())
+
+    def _roof(self):
+        with API_LOCK:
+            body = roof.load(self.server.roof_file)
+        self._send(200, "application/json", "no-store", body)
+
+    def _save_roof(self):
+        """Keep the roof layout that was sent. A web form can't send this content type, only the page can."""
+        body = self._read_body(roof.MAX_BYTES)
+        if body is None:
+            return
+        if self.headers.get_content_type() != "application/json":
+            self._json(415, {"error": "the content type must be application/json"})
+            return
+        try:
+            with API_LOCK:
+                saved = roof.save(self.server.roof_file, body)
+        except ValueError as error:
+            self._json(400, {"error": str(error)})
+            return
+        log.info("roof layout changed from the dashboard by %s", self.client_address[0])
+        self._send(200, "application/json", "no-store", saved)
 
     def _redirect(self, location: str, cookie: str | None = None):
         self.send_response(303)

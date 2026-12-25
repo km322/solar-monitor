@@ -1,0 +1,85 @@
+/** Dragging in the roof editor with a mouse, pen or finger: when a drag starts and ends, and scrolling on the way. */
+
+const START_PX = 6;
+/** This close to an edge, in pixels, a drag scrolls, by at most this much per frame. */
+const EDGE_PX = 48;
+const SCROLL_PX = 12;
+
+/** How far to scroll for a pointer at `at` between two edges: negative before the first, positive past the last. */
+function push(at, low, high) {
+  const speed = (depth) => Math.min(1, depth / EDGE_PX) * SCROLL_PX;
+  if (at < low + EDGE_PX) return -speed(low + EDGE_PX - at);
+  return at > high - EDGE_PX ? speed(at - high + EDGE_PX) : 0;
+}
+
+/**
+ * Make things inside root draggable. pick(event) returns what a press would drag, or null: {onStart(), onMove(event),
+ * onEnd(), onDrop(event)}; onEnd also runs when the drag is stopped. scroller() is the element that scrolls sideways,
+ * and view() the top and bottom of the part of the window that shows the roof. Returns a function that stops a drag
+ * and says whether there was one.
+ */
+export function initDragging(root, pick, scroller, view) {
+  let drag = null;
+
+  function step() {
+    if (!drag || !drag.isMoving) return;
+    const box = scroller().getBoundingClientRect();
+    const { top, bottom } = view();
+    if (drag.last.clientY < bottom) {
+      drag.hasLeftEdge ||= push(drag.last.clientY, top, bottom) === 0;
+      if (drag.hasLeftEdge) window.scrollBy(0, push(drag.last.clientY, top, bottom));
+      scroller().scrollBy(push(drag.last.clientX, box.left, box.right), 0);
+      drag.item.onMove(drag.last);
+    }
+    requestAnimationFrame(step);
+  }
+
+  function onMove(event) {
+    if (event.pointerId !== drag.id) return;
+    drag.last = event;
+    if (!drag.isMoving) {
+      if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < START_PX) return;
+      drag.isMoving = true;
+      drag.item.onStart();
+      requestAnimationFrame(step);
+    }
+    drag.item.onMove(event);
+  }
+
+  function stop() {
+    if (!drag) return false;
+    const { item, isMoving } = drag;
+    drag = null;
+    document.removeEventListener("pointermove", onMove);
+    document.removeEventListener("pointerup", onUp);
+    document.removeEventListener("pointercancel", stop);
+    if (isMoving) item.onEnd();
+    return isMoving;
+  }
+
+  /** The click that follows a drag must not choose anything. */
+  function ignoreClick() {
+    const ignore = (event) => event.stopPropagation();
+    window.addEventListener("click", ignore, { capture: true });
+    setTimeout(() => window.removeEventListener("click", ignore, { capture: true }));
+  }
+
+  function onUp(event) {
+    if (event.pointerId !== drag.id) return;
+    const { item } = drag;
+    if (!stop()) return;
+    ignoreClick();
+    item.onDrop(event);
+  }
+
+  root.addEventListener("pointerdown", (event) => {
+    if (drag || event.button !== 0) return;
+    const item = pick(event);
+    if (!item) return;
+    drag = { item, id: event.pointerId, x: event.clientX, y: event.clientY, last: event, isMoving: false, hasLeftEdge: false };
+    document.addEventListener("pointermove", onMove);
+    document.addEventListener("pointerup", onUp);
+    document.addEventListener("pointercancel", stop);
+  });
+  return stop;
+}

@@ -3,6 +3,7 @@
 #include "fake_history.hpp"
 #include "fake_pvs.hpp"
 #include "fake_response.hpp"
+#include "fake_roof.hpp"
 #include "fake_store.hpp"
 
 using solar::Dashboard;
@@ -27,7 +28,8 @@ struct Site {
     solar::DashboardSettings settings{solar::Text<64>("Test Home"),
                                       solar::TimeZone::find("America/Los_Angeles"), "1.2.3",
                                       "http://solar-monitor.local"};
-    Dashboard dashboard{history, logger, live, clock, lock, sessions, settings};
+    FakeRoof roof;
+    Dashboard dashboard{history, logger, live, clock, lock, sessions, settings, roof};
 
     Dashboard::Next ask(FakeResponse& response, Method method, std::string_view target, std::string_view body = {}) {
         solar::Request request;
@@ -148,6 +150,42 @@ void test_csv() {
     EXPECT(browser.days > 0 && browser.days < 10);
 }
 
+void test_roof() {
+    constexpr char kNothing[] = R"({"layout": null})";
+    constexpr char kEmpty[] = R"({"layout": {"sections": []}})";
+    Site site;
+    const auto post = [&site](std::string_view body, std::string_view type = "application/json") {
+        solar::Request request;
+        request.method = Method::kPost;
+        request.target = "/api/roof";
+        request.content_type = type;
+        request.body = body;
+        FakeResponse response;
+        EXPECT(site.dashboard.answer(request, response) == Dashboard::Next::kDone);
+        return response;
+    };
+    EXPECT(site.get("/api/roof").body == kNothing);
+    EXPECT(post(kEmpty).body == kEmpty);
+    EXPECT(site.get("/api/roof").body == kEmpty);
+    EXPECT(post("{}").status == 400);
+    EXPECT(post(kNothing, "text/plain").status == 415);
+    EXPECT(post(kEmpty, "Application/JSON ; charset=utf-8").status == 200);
+    EXPECT(site.roof.writes == 1);
+
+    site.sessions.begin("family", "sun shine 42", {1});
+    EXPECT(post(kNothing).status == 401 && site.get("/api/roof").status == 401);
+    site.sessions.begin("", "", {1});
+
+    site.roof.broken = true;
+    EXPECT(post(kNothing).status == 500);
+    site.roof.broken = false;
+    EXPECT(site.get("/api/roof").body == kEmpty);
+    EXPECT(post(R"({"layout":null})").body == kNothing && site.roof.text.empty());
+
+    site.roof.text = "damaged";
+    EXPECT(site.get("/api/roof").body == kNothing);
+}
+
 }
 
 int main() {
@@ -157,4 +195,5 @@ int main() {
     test_old_cookies_while_the_clock_is_not_set();
     test_sign_in_form_that_is_too_long();
     test_csv();
+    test_roof();
 }

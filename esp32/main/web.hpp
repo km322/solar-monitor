@@ -12,6 +12,9 @@ namespace web {
 /// The dashboard's version number.
 const char* version();
 
+/// Holds the body of the request that is being answered. A GET has none, so the roof drawing is read into it.
+extern char body_buffer[solar::kMaxBodyBytes];
+
 /// Serves the dashboard. `check` hands a request for the connection test to the task that runs it, which must
 /// answer it with answer_check(); it returns false if a test is running already.
 void start_dashboard(solar::Dashboard& dashboard, bool (*check)(httpd_req_t* request));

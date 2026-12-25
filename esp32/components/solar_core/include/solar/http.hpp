@@ -4,6 +4,7 @@
 #include <string_view>
 
 #include "solar/json.hpp"
+#include "solar/roof.hpp"
 #include "solar/types.hpp"
 
 namespace solar {
@@ -16,12 +17,14 @@ struct Request {
     std::string_view target;
     std::optional<std::string_view> host, origin, fetch_site;
     std::string_view cookies;
+    std::string_view content_type;
     /// The browser's IP address.
     std::string_view client;
-    /// Of a POST, whole; empty when it was larger than kMaxFormBytes.
+    /// Of a POST, whole; empty when it was larger than kMaxBodyBytes.
     std::string_view body;
     bool body_too_large = false;
 };
+inline constexpr size_t kMaxBodyBytes = kMaxRoofBytes;
 inline constexpr size_t kMaxFormBytes = 2048;
 
 inline constexpr char kHtmlType[] = "text/html; charset=utf-8";

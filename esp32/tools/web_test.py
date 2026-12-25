@@ -18,7 +18,18 @@ from pathlib import Path
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
-from contract_test import ADDRESSES, HOST_NAMES, METHODS, ORIGINS, request, store, web
+from contract_test import (
+    ADDRESSES,
+    HOST_NAMES,
+    INVALID_ROOFS,
+    JSON,
+    METHODS,
+    ORIGINS,
+    VALID_ROOFS,
+    request,
+    store,
+    web,
+)
 from made_up_home import Home
 
 SAME_HEADERS = (
@@ -84,6 +95,20 @@ def file_problems(board: str, name: str, cookie: str) -> list[str]:
     return found if again[0] == 304 and not again[2] else [*found, f"/static/{name}: status {again[0]} again"]
 
 
+def roof_problems(servers: Servers) -> tuple[int, list[str]]:
+    """Save every layout of ``contract_test.py`` on both, then the one that the board had."""
+    before = servers.ask("GET", "/api/roof")[1][2].decode()
+    found = []
+    bodies = (*VALID_ROOFS, *INVALID_ROOFS, before.ljust(8193), before)
+    for body in bodies:
+        what = repr(body[:200])
+        found += [f"{problem} {what}" for problem in servers.problems("POST", "/api/roof", body, **JSON)]
+        python, board = (answer[2] for answer in servers.ask("GET", "/api/roof"))
+        if python != board:
+            found.append(f"GET /api/roof after {what}: expected {python[:200]}, got {board[:200]}")
+    return len(bodies), found
+
+
 def slow_request_problems(board: str) -> list[str]:
     """A request whose headers never end must not hold up the others for long."""
     host, _, port = board.partition(":")
@@ -136,6 +161,8 @@ def main() -> None:
         found = pool.map(lambda asked: servers.problems(asked[0], asked[1], **asked[2]), requests)
         problems = [problem for some in found for problem in some]
         problems += servers.problems("POST", "/login", "username=" + "x" * 5000)
+        roofs, found = roof_problems(servers)
+        problems += found
         files = pool.map(lambda name: file_problems(args.board, name, servers.cookies[1]), web.static_files())
         problems += [problem for some in files for problem in some]
         problems += slow_request_problems(args.board)
@@ -143,7 +170,8 @@ def main() -> None:
         python.server_close()
     for problem in problems:
         print("  ", problem)
-    print(f"{len(requests) + 1} requests and {len(web.static_files())} files, {len(problems)} problems")
+    asked = f"{len(requests) + 1} requests, {roofs} roof layouts and {len(web.static_files())} files"
+    print(f"{asked}, {len(problems)} problems")
     if problems:
         raise SystemExit(1)
 

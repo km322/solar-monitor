@@ -33,7 +33,7 @@ export function badge(name, size = "") {
 }
 
 /** A panel's value for the chosen metric; null means "we don't know" (never shown as 0). */
-export function panelValue(panel, metric) {
+function panelValue(panel, metric) {
   if (metric === "today") return isNum(panel.today_kwh) ? panel.today_kwh : null;
   if (panel.status === "orange" || panel.status === "unknown") return null;
   return isNum(panel.power_w) ? panel.power_w : null;
@@ -81,7 +81,7 @@ export function panelIssues(data) {
 }
 
 /** The flag a panel tile shows: the metric's own peer check, else today's (so a ring never vanishes on toggle). */
-export function tileFlag(data, panel, metric) {
+function tileFlag(data, panel, metric) {
   const own = panelFlag(panel, metric, peerTypical(data, metric));
   if (own || metric === "today") return own;
   return panelFlag(panel, "today", peerTypical(data, "today"));
@@ -202,9 +202,15 @@ function rampColor(t) {
   return `rgb(${a.map((v, k) => Math.round(v + (b[k] - v) * f)).join(",")})`;
 }
 
+/** The text color that reads best on a ramp color: "dark" or "light". */
+export function inkOn(fill) {
+  const [r, g, b] = fill.match(/\d+/g).map((part) => (part / 255) ** 2.2);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.18 ? "dark" : "light";
+}
+
 /** A solar panel icon: face with a cell grid. kind: "lit" (fill = ramp), "zero" (slate) or "nodata" (hatched). */
 export function panelIcon(kind, fill) {
-  const node = svgEl("svg", { viewBox: "0 0 60 84", class: "panel-icon", "aria-hidden": "true", focusable: "false" });
+  const node = svgEl("svg", { viewBox: "0 0 60 84", preserveAspectRatio: "none", class: "panel-icon", "aria-hidden": "true", focusable: "false" });
   if (kind === "nodata") {
     const id = uid("pih");
     const pattern = svgEl("pattern", { id, width: 8, height: 8, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" });
@@ -239,4 +245,31 @@ export function panelMetricText(value, metric) {
   if (metric === "today") return { num: fmtKwh(value), unit: "kWh" };
   const watts = fmtWatts(value);
   return { num: watts.value, unit: watts.unit };
+}
+
+/**
+ * What a tile shows and says for a panel: its icon, ring, badge, note and value. The badge agrees with the ring and
+ * the health card: a peer flag replaces a calm status icon. note: the problem in a word or two, else null; text:
+ * the value as {num, unit}, null when it is not known.
+ */
+export function panelLook(data, panel, metric, fullScale, asOf) {
+  const info = STATUS[panel.status] || STATUS.unknown;
+  const value = panelValue(panel, metric);
+  const flag = tileFlag(data, panel, metric);
+  const [kind, fill] = panelFace(panel, metric, fullScale);
+  const problem = PROBLEM_STATUSES.has(panel.status);
+  const badgeKey = problem || !flag ? panel.status : flag;
+  const text = value === null ? null : panelMetricText(value, metric);
+  const valueText = text === null ? "no reading" : metric === "today" ? `${text.num} kilowatt hours today` : `${text.num} ${text.unit === "kW" ? "kilowatts" : "watts"} now`;
+  return {
+    kind,
+    fill,
+    text,
+    ring: info.tone === "critical" || info.tone === "serious" ? ` alert-${info.tone}` : flag ? " alert-serious" : "",
+    badge: badge(badgeKey, badgeKey === "green" || badgeKey === "resting" ? "badge-sm" : ""),
+    note: problem ? info.label : flag ? FLAGS[flag].short : null,
+    noteTone: problem ? info.tone : flag ? FLAGS[flag].tone : null,
+    isLow: value !== null && (flag === "low" || flag === "zero"),
+    label: `${info.label}${flag ? `, ${FLAGS[flag].label.toLowerCase()}` : ""}. ${valueText}${asOf ? `, as of ${asOf}` : ""}.`,
+  };
 }

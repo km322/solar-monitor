@@ -11,6 +11,7 @@ import dataclasses
 import http.client
 import json
 import logging
+import random
 import re
 import sqlite3
 import subprocess
@@ -55,6 +56,11 @@ Change = Callable[[Reading], None]
 Problems = list[str]
 
 
+def to_bytes(text: str) -> bytes:
+    """UTF-8, where ``\\udc80`` to ``\\udcff`` stand for single bytes that are not."""
+    return text.encode("utf-8", "surrogateescape")
+
+
 class Board:
     """``tests/host``: all of the board's code that decides something, with simulated flash."""
 
@@ -65,7 +71,7 @@ class Board:
         self.start(zone, login)
 
     def command(self, *words: object) -> str:
-        self.process.stdin.write("\t".join(map(str, words)).encode() + b"\n")
+        self.process.stdin.write(to_bytes("\t".join(map(str, words))) + b"\n")
         self.process.stdin.flush()
         reply = self.process.stdout.readline()
         if not reply:
@@ -84,7 +90,7 @@ class Board:
     def ask(
         self, now: int, path: str, method: str = "GET", **headers: str
     ) -> tuple[int, dict[str, str], str]:
-        """Status, headers and body. ``body`` among the headers is a form."""
+        """Status, headers and body. ``body`` among the headers is what a POST sends."""
         sent = {"Host": "localhost", **headers}
         sizes = self.command("ask", now, method, path, *(f"{name}={value}" for name, value in sent.items()))
         head_size, body_size = map(int, sizes.split())
@@ -925,6 +931,7 @@ ADDRESSES = (
     *("/static/%5c..%5cweb.py", "/static/%5c%5cexample.com%5cshare%5cx", "/static/app%2Ejs"),
     *("/api/", "/api/nothing", "/api/session", "/api/now", "/api/panels", "/api/panels/", "/api/panels/nope"),
     *("/api/panels/E00000000000001", "/api/panels/E0000000000000%31?x=1", "/api/check", "/api/pge"),
+    "/api/roof",
     *("/api/history", "/api/history?range=week", "/api/history?range=day&date=2999-01-01"),
     *("/api/history?range=decade", "/api/history?range=day&date=not-a-date", "/api/history?date=1999-12-31"),
     *("/api/history?range=month&date=0001-01-15", "/api/history?range=ye%61r&range=day&date="),
@@ -950,6 +957,84 @@ ORIGINS = (
     {"Sec-Fetch-Site": "cross-site"},
 )
 LOGIN = ("Family", "sun shine 42")
+JSON = {"Content-Type": "application/json"}
+NO_ROOF = '{"layout": null}'
+
+
+def roof_section(panel: dict | None = None, **changes: object) -> dict:
+    """A section with one panel."""
+    cell = {"sn": "E00000000000001", "row": 0, "col": 0.5, **(panel or {})}
+    made = {"name": "Garage", "faces": 180, "tilt": 20, "panels": "portrait", "x": 0.0, "y": -1.5}
+    return {**made, "cells": [cell], **changes}
+
+
+def roof_sections(*panel_counts: int) -> list[dict]:
+    """Sections with that many panels each."""
+    serials = (f"E{number:014d}" for number in range(1, 1000))
+    return [
+        roof_section(cells=[{"sn": next(serials), "row": i // 8, "col": i % 8} for i in range(count)])
+        for count in panel_counts
+    ]
+
+
+def roof_body(*sections: dict, **changes: object) -> str:
+    """A POST /api/roof with ``sections``, or else with ``roof_section(**changes)``."""
+    layout = {"sections": sections or [roof_section(**changes)]}
+    return json.dumps({"layout": layout}, ensure_ascii=False)
+
+
+VALID_ROOFS = (
+    NO_ROOF,
+    ' {"layout"\r: { "sections" : [ ] } } ',
+    roof_body().ljust(8192),
+    *(roof_body(*roof_sections(*counts)) for counts in ((64,), (6,) * 10, (0,) * 12)),
+    *(roof_body(name=name) for name in ("x", "x" * 40, "Süd ☀ 屋根", "🏠" * 40, '"\\/<b>\n\0')),
+    *(roof_body(name="NAME").replace("NAME", name) for name in (r"\ud83c\udfe0" * 40, r"\ud83c")),
+    *(roof_body(faces=0, tilt=60, x=x, y=-x, panels="landscape") for x in (100, -100, 1e-7)),
+    *(
+        roof_body(x="X").replace('"X"', x)
+        for x in ("-0", "1e2", "100.000", "0.1E+3", "0.00000000000000000001", "1e-999999999", "0E+999999999")
+    ),
+    *(roof_body(panel={"sn": "a-Z0" * 8, "row": row, "col": 63}) for row in (0, 0.5, 62.5)),
+    roof_body().replace('"sn"', r'"\u0073n"'),
+)
+INVALID_ROOFS = (
+    *("", "null", "[]", "{}", "layout=1", NO_ROOF + "}", NO_ROOF[:-1], "\ufeff" + NO_ROOF, "[" * 8192),
+    *('{"layout": 1}', '{"layout": {}}', '{"layout": null, "layout": null}', '{"layout": null, "more": 1}'),
+    *(roof_body(*roof_sections(*counts)) for counts in ((65,), (33, 32), (0,) * 13)),
+    roof_body(*roof_sections(2), *roof_sections(1)),
+    *(roof_body(name=name) for name in ("", "x" * 41, "🏠" * 41, 7, None)),
+    *(
+        roof_body(name="NAME").replace("NAME", name)
+        for name in ("\r", "\udce9", r"\x41", r"\u12g4", "\udced\udca0\udc80")
+    ),
+    *(roof_body(faces=faces) for faces in (-1, 359.5, 360, "180", None, True)),
+    *(roof_body(tilt=tilt) for tilt in (-0.5, 60.1, None)),
+    *(roof_body(panels=panels) for panels in ("Portrait", "", None)),
+    *(roof_body(x=x) for x in (100.5, -101, float("nan"), float("inf"))),
+    *(
+        roof_body(x="X").replace('"X"', x)
+        for x in (
+            "100.00000000000000000001",
+            "1e9999",
+            "1e-1000000000",
+            "0E+0000000001",
+            "01",
+            ".5",
+            "1.",
+            "+1",
+        )
+    ),
+    *(roof_body(panel={"sn": serial}) for serial in ("", "x" * 33, "a b", "a_b", "é", "A\n", 1234)),
+    *(
+        roof_body(panel={place: value})
+        for place in ("row", "col")
+        for value in (-0.5, 0.25, 63.5, 64, "1", None)
+    ),
+    *(roof_body(color="red"), roof_body(panel={"z": 1}), roof_body(cells=None), roof_body(cells=[[]])),
+    roof_body().replace('"tilt": 20, ', ""),
+    roof_body().replace('"tilt": 20', '"tilt": 20, "tilt": 20'),
+)
 Answer = tuple[int, dict[str, str], str]
 
 
@@ -957,13 +1042,14 @@ def request(
     server: str, method: str, path: str, body: str = "", **headers: str
 ) -> tuple[int, dict[str, str], bytes]:
     """Ask a real web server. Redirects are not followed."""
+    sent = to_bytes(body)
     connection = http.client.HTTPConnection(server, timeout=30)
     connection.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
     for name, value in {"Host": "localhost", **headers}.items():
         connection.putheader(name, value)
     if body:
-        connection.putheader("Content-Length", str(len(body)))
-    connection.endheaders(body.encode())
+        connection.putheader("Content-Length", str(len(sent)))
+    connection.endheaders(sent)
     reply = connection.getresponse()
     received = reply.read()
     connection.close()
@@ -1065,7 +1151,7 @@ def host_names_and_origins() -> Problems:
             pair.ask("GET", path, Host=host)
         pair.ask("POST", "/logout", Host=host)
     for headers in ORIGINS:
-        for path in ("/login", "/logout", "/api/check", "/api/now"):
+        for path in ("/login", "/logout", "/api/check", "/api/roof", "/api/now"):
             pair.ask("POST", path, **headers)
     for path in ("/login", "/api/check"):
         pair.ask("POST", path, "username=" + "x" * 5000)
@@ -1107,6 +1193,66 @@ def signing_in() -> Problems:
     case.restart(login=(LOGIN[0], "a new password"))
     status = case.board.ask(case.now, "/api/now", Cookie=pair.cookies[1])[0]
     case.expect(status, 401, "after a new password")
+    return pair.finish()
+
+
+@case(18, (None,), (LOGIN,))
+def roof_layouts(login: tuple[str, str] | None) -> Problems:
+    """Kept through a restart, and nothing else on the flash is written."""
+    pair = WebPair(login)
+    case = pair.case
+
+    def post(body: str, wanted: int, what: str, **headers: str) -> None:
+        expected, got = pair.ask("POST", "/api/roof", body, **{**JSON, **headers})
+        case.expect(expected[0], wanted, f"{what} {body[:200]!r}")
+        case.expect(got[2], expected[2], f"{what} {body[:200]!r}, the same text")
+        pair.ask("GET", "/api/roof")
+
+    pair.ask("GET", "/api/roof")
+    writes = case.restart(login=login or ("", ""))
+    if login:
+        post(roof_body(), 401, "signed out")
+        pair.sign_in()
+    post(roof_body(), 200, "the first one")
+    for headers in ({"Origin": "http://attacker.example"}, {"Sec-Fetch-Site": "cross-site"}):
+        post(NO_ROOF, 403, "another website", **headers)
+    post(NO_ROOF, 421, "another host name", Host="attacker.example")
+    post(NO_ROOF.ljust(8193), 413, "too long")
+    for kind in (
+        "text/plain",
+        "application/x-www-form-urlencoded",
+        "application/jsonp",
+        "application/json/x",
+        "",
+    ):
+        post(NO_ROOF, 415, "another content type", **{"Content-Type": kind})
+    post(roof_body(), 200, "the same again", **{"Content-Type": "Application/JSON; charset=utf-8"})
+    case.expect(case.restart(login=login or ("", "")), writes + 1, "writes to the flash")
+    case.expect(pair.ask("GET", "/api/roof")[1][2], roof_body(), "after a restart")
+    for body in VALID_ROOFS:
+        post(body, 200, "valid")
+    for body in INVALID_ROOFS:
+        post(body, 400, "invalid")
+    return pair.finish()
+
+
+@case(18)
+def roof_layouts_changed_at_random() -> Problems:
+    """Both must agree on which of them are still valid."""
+    pair = WebPair()
+    chance = random.Random(18)
+    statuses = []
+    for _ in range(3000):
+        text = list(
+            roof_body(name=chance.choice(("Süd", r"\ud83c")), panel={"row": chance.choice((1.5, 10))})
+        )
+        for _ in range(chance.randint(1, 3)):
+            at = chance.randrange(len(text))
+            text[at : at + chance.randint(0, 2)] = chance.choice('{}[]",:\\u0159.-eE x☀\udced')
+        statuses.append(pair.ask("POST", "/api/roof", "".join(text), **JSON)[0][0])
+        if statuses[-1] == 200:
+            pair.ask("GET", "/api/roof")
+    pair.case.expect(set(statuses), {200, 400}, "both kinds were tested")
     return pair.finish()
 
 

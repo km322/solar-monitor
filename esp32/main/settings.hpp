@@ -1,5 +1,6 @@
 #pragma once
 
+#include "solar/roof.hpp"
 #include "solar/setup.hpp"
 #include "solar/sign_in.hpp"
 
@@ -12,5 +13,18 @@ solar::Settings load();
 void load_secret(solar::Digest& secret);
 
 bool save(const solar::Settings& settings);
+
+/// The roof drawing, stored beside the settings. Saving those, or an update, leaves it as it is.
+class RoofFlash final : public solar::RoofStore {
+   public:
+    /// `buffer` has kMaxRoofBytes, for load().
+    explicit RoofFlash(char* buffer) : buffer_(buffer) {}
+
+    std::string_view load() override;
+    bool save(std::string_view text) override;
+
+   private:
+    char* const buffer_;
+};
 
 }

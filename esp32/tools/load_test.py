@@ -21,6 +21,7 @@ API = (
     "/api/now",
     "/api/live",
     "/api/panels",
+    "/api/roof",
     *(f"/api/history?range={kind}" for kind in ("day", "week", "month", "year", "lifetime")),
 )
 CONNECTIONS = 6

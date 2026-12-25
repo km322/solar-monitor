@@ -3,34 +3,13 @@
 #include <cstring>
 
 #include "solar/number.hpp"
+#include "text.hpp"
 
 namespace solar {
 
 namespace {
 
 constexpr uint32_t kReplacement = 0xFFFD;
-
-uint32_t next_code_point(std::string_view& text) {
-    const uint8_t first = static_cast<uint8_t>(text[0]);
-    const size_t length = first < 0x80 ? 1 : first >> 5 == 6 ? 2 : first >> 4 == 14 ? 3 : first >> 3 == 30 ? 4 : 0;
-    if (length == 0 || length > text.size()) {
-        text.remove_prefix(1);
-        return kReplacement;
-    }
-    uint32_t code = length == 1 ? first : first & (0x7F >> length);
-    for (size_t i = 1; i < length; ++i) {
-        const uint8_t next = static_cast<uint8_t>(text[i]);
-        if (next >> 6 != 2) {
-            text.remove_prefix(i);
-            return kReplacement;
-        }
-        code = code << 6 | (next & 0x3F);
-    }
-    text.remove_prefix(length);
-    constexpr uint32_t kSmallest[] = {0, 0, 0x80, 0x800, 0x10000};
-    const bool surrogate = code >= 0xD800 && code < 0xE000;
-    return code < kSmallest[length] || code > 0x10FFFF || surrogate ? kReplacement : code;
-}
 
 void put_unicode_escape(Out& out, uint32_t unit) {
     constexpr char kHex[] = "0123456789abcdef";
@@ -41,7 +20,7 @@ void put_unicode_escape(Out& out, uint32_t unit) {
 void put_string(Out& out, std::string_view text) {
     out.put('"');
     while (!text.empty()) {
-        const uint32_t code = next_code_point(text);
+        const uint32_t code = next_code_point(text).value_or(kReplacement);
         switch (code) {
             case '"': out.put("\\\""); break;
             case '\\': out.put("\\\\"); break;

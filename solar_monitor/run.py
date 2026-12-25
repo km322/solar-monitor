@@ -103,6 +103,7 @@ def _select_mode(
         db_path = settings.data_dir / "demo.db"
         log.info("creating demo data in %s", db_path)
         simulate.generate(db_path, days=DEMO_DAYS, tz_name=str(tz))
+        simulate.draw_roof(db_path)
         return settings, db_path, False
     db_path = settings.data_dir / ("mock.db" if args.mock else "solar.db")
     if args.mock:

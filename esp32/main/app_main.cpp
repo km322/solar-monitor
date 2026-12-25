@@ -52,7 +52,8 @@ void start_dashboard(const solar::Settings& settings) {
     static solar::Sessions sessions;
     sessions.begin(settings.username.view(), settings.password.view(), secret);
     static const solar::DashboardSettings dashboard_settings{settings.site_name, &zone, web::version(), net::kHomeUrl};
-    static solar::Dashboard dashboard(history, logger, live, clock, lock, sessions, dashboard_settings);
+    static settings::RoofFlash roof(web::body_buffer);
+    static solar::Dashboard dashboard(history, logger, live, clock, lock, sessions, dashboard_settings, roof);
     pvs_task::start(worker, check_tools);
     web::start_dashboard(dashboard, pvs_task::check);
 }

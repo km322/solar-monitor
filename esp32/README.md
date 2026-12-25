@@ -88,11 +88,11 @@ If that doesn't work:
 5. Press **Save and start**, and connect the phone to your home's Wi-Fi again.
 6. After a minute or two open **`http://solar-monitor.local`**. On a phone, add it to the home screen, so that it opens like an app.
 
-The first numbers come within 5 minutes, and energy after the second reading.
+The first numbers come within 5 minutes, and energy after the second reading. To see every panel at its place, [show the panels on your roof](../README.md#show-the-panels-on-your-roof).
 
 **If the dashboard doesn't open,** a setting may be wrong, or your phone doesn't know `.local` names. Look up the board in your router's list of devices ("solar-monitor") and open its IP address instead. If the board isn't in the list, change the settings.
 
-**To change the settings,** hold the board's **BOOT** button for 5 seconds while it runs. The setup network comes back for as long as you need it. After 10 minutes without use the board starts normally again, with its old settings. The history stays. Saving signs everybody out of the dashboard.
+**To change the settings,** hold the board's **BOOT** button for 5 seconds while it runs. The setup network comes back for as long as you need it. After 10 minutes without use the board starts normally again, with its old settings. The history and the roof drawing stay. Saving signs everybody out of the dashboard.
 
 **If there are no readings,** open **Troubleshoot** at the bottom of the dashboard. It tests the connection to the PVS and says what to try.
 
@@ -105,7 +105,7 @@ The first numbers come within 5 minutes, and energy after the second reading.
    esptool write-flash 0 solar-monitor-esp32.bin
    ```
 
-The settings and history are behind the program and stay as they are. **Never use `erase-flash` or the `--erase-all` option for an update:** they delete everything.
+The settings, the roof drawing and the history are behind the program and stay as they are. **Never use `erase-flash` or the `--erase-all` option for an update:** they delete everything.
 
 ## Back up the history
 
@@ -121,7 +121,7 @@ To put it back, on this or on a new board that has the firmware:
 esptool write-flash 0x198000 history.bin
 ```
 
-The file has your energy history, the panels' serial numbers and the PVS's address, but no passwords. It fits every board, whatever its chip.
+The file has your energy history, the panels' serial numbers and the PVS's address, but no passwords. It fits every board, whatever its chip. The drawing of your roof is not in it: press **Download this roof** in its editor for a file of that. It leaves out where the sections are on the drawing.
 
 **For a spreadsheet**, open these two addresses in a browser. They have everything the board keeps for years, up to the last reading. The second one can take several minutes when there are years of history, and the dashboard waits meanwhile:
 
@@ -138,7 +138,7 @@ esptool erase-flash
 
 ## Safety
 
-- The board only reads from the PVS. It can't change anything on it, and the dashboard can't change the board's settings: that takes the BOOT button or the USB cable.
+- The board only reads from the PVS. It can't change anything on it. On the board, the dashboard can change only the drawing of where the panels are on your roof. The settings take the BOOT button or the USB cable.
 - It checks the serial number each time before it sends the PVS's password.
 - Keep it on your home network. Don't open it to the internet: the dashboard has no encryption.
 

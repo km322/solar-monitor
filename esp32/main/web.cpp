@@ -49,7 +49,6 @@ struct Connection {
     int64_t request_deadline_us;
 } g_connections[CONFIG_LWIP_MAX_SOCKETS];
 char g_cookies[CONFIG_HTTPD_MAX_REQ_HDR_LEN];
-char g_body[solar::kMaxFormBytes];
 
 solar::Dashboard* g_dashboard = nullptr;
 bool (*g_check)(httpd_req_t* request) = nullptr;
@@ -164,11 +163,11 @@ solar::Method method_of(const httpd_req_t* request) {
 bool read_body(httpd_req_t* request, std::string_view& body) {
     size_t length = 0;
     while (length < request->content_len) {
-        const int received = httpd_req_recv(request, g_body + length, request->content_len - length);
+        const int received = httpd_req_recv(request, body_buffer + length, request->content_len - length);
         if (received <= 0) return false;
         length += received;
     }
-    body = {g_body, length};
+    body = {body_buffer, length};
     return true;
 }
 
@@ -196,7 +195,7 @@ esp_err_t hand_over(httpd_req_t* request) {
 esp_err_t answer(httpd_req_t* request) {
     g_asked_s = uptime_s();
     const int socket = httpd_req_to_sockfd(request);
-    char host[128], origin[128], fetch_site[16], client[INET_ADDRSTRLEN];
+    char host[128], origin[128], fetch_site[16], content_type[64], client[INET_ADDRSTRLEN];
     solar::Request asked;
     asked.method = method_of(request);
     asked.target = request->uri;
@@ -204,8 +203,9 @@ esp_err_t answer(httpd_req_t* request) {
     asked.origin = header(request, "Origin", origin);
     asked.fetch_site = header(request, "Sec-Fetch-Site", fetch_site);
     asked.cookies = header(request, "Cookie", g_cookies).value_or("");
+    asked.content_type = header(request, "Content-Type", content_type).value_or("");
     asked.client = browser_address(socket, client);
-    asked.body_too_large = request->content_len > sizeof g_body;
+    asked.body_too_large = request->content_len > sizeof body_buffer;
     if (!asked.body_too_large && !read_body(request, asked.body)) return ESP_FAIL;
 
     BrowserResponse response(request, kAnswerUs);
@@ -278,6 +278,8 @@ void start() {
 }
 
 }
+
+char body_buffer[solar::kMaxBodyBytes];
 
 const char* version() { return kAppVersion; }
 

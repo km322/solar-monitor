@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "fake_roof.hpp"
 #include "sim_flash.hpp"
 #include "solar/check.hpp"
 #include "solar/history_store.hpp"
@@ -94,13 +95,13 @@ class HostResponse final : public solar::Response {
 
 /// All of solar_core between two power cuts.
 struct Board {
-    Board(SimFlash& flash, Pvs& pvs, HostClock& the_clock, const Words& settings)
+    Board(SimFlash& flash, FakeRoof& roof, Pvs& pvs, HostClock& the_clock, const Words& settings)
         : zone(*solar::TimeZone::find(settings[1])),
           store(flash, zone),
           client(pvs, the_clock),
           logger(client, pvs, pvs, store, the_clock, readings, lock),
           live(lock),
-          dashboard(store, logger, live, the_clock, lock, sessions, dashboard_settings),
+          dashboard(store, logger, live, the_clock, lock, sessions, dashboard_settings, roof),
           tools{client, pvs, pvs, the_clock, logger, store, lock, zone, readings, solar::Host(settings[2]), serial} {
         dashboard_settings = {solar::Text<64>("Test Home"), &zone, kAppVersion, "http://solar-monitor.local"};
         store.open();
@@ -142,7 +143,8 @@ void ask(Board& board, const Words& words) {
         if (name == "Origin") request.origin = value;
         if (name == "Sec-Fetch-Site") request.fetch_site = value;
         if (name == "Cookie") request.cookies = value;
-        if (name == "body") request.body_too_large = value.size() > solar::kMaxFormBytes;
+        if (name == "Content-Type") request.content_type = value;
+        if (name == "body") request.body_too_large = value.size() > solar::kMaxBodyBytes;
         if (name == "body" && !request.body_too_large) request.body = value;
     }
     HostResponse response(request.method == solar::Method::kHead);
@@ -178,9 +180,11 @@ Words split(const std::string& line) {
 ///     ask <time> <method> <target> [<name>=<value>]...
 ///     cut <operation> <damage>
 ///
-/// Each is answered with one line, `ask` with the sizes of the header and body that follow it.
+/// Each is answered with one line: `start` with the number of writes to the flash so far, `ask` with the sizes of
+/// the header and body that follow it.
 int main(int, char** arguments) {
     SimFlash flash(std::strtoul(arguments[1], nullptr, 10));
+    FakeRoof roof;
     HostClock clock;
     Pvs pvs;
     std::unique_ptr<Board> board;
@@ -194,8 +198,8 @@ int main(int, char** arguments) {
         }
         if (command == "start") {
             flash.power_on();
-            board = std::make_unique<Board>(flash, pvs, clock, words);
-            std::cout << flash.operations() << '\n';
+            board = std::make_unique<Board>(flash, roof, pvs, clock, words);
+            std::cout << flash.operations() + roof.writes << '\n';
             continue;
         }
         clock.time = std::stoll(words[1]);

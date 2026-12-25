@@ -124,18 +124,43 @@
 
     <section id="view-panels" class="view" aria-labelledby="panels-heading" hidden>
       <h1 class="sr-only" id="panels-heading">Panels</h1>
-      <section class="health" id="panels-health" aria-label="Panel health" hidden></section>
-      <div class="tiles tiles-2" id="panel-summary"></div>
-      <div class="controls-row" id="panel-controls" hidden>
-        <div class="segmented" role="group" aria-label="Color the panels by" id="metric-buttons">
-          <button type="button" data-metric="today" aria-pressed="true">Energy today</button>
-          <button type="button" data-metric="power" aria-pressed="false">Power now</button>
+      <div id="panels-shown">
+        <section class="health" id="panels-health" aria-label="Panel health" hidden></section>
+        <div class="tiles tiles-2" id="panel-summary"></div>
+        <div class="controls-row" id="panel-controls" hidden>
+          <div class="segmented" role="group" aria-label="Color the panels by" id="metric-buttons">
+            <button type="button" data-metric="today" aria-pressed="true">Energy today</button>
+            <button type="button" data-metric="power" aria-pressed="false">Power now</button>
+          </div>
+          <div class="ramp-legend" id="ramp-legend"></div>
         </div>
-        <div class="ramp-legend" id="ramp-legend"></div>
+        <div class="card roof-card" id="roof-card" hidden>
+          <div class="roof-bar" id="roof-bar">
+            <button type="button" class="btn btn-quiet" id="roof-zoom" aria-pressed="false" hidden>
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0ZM15.3 15.3l5.2 5.2M10.5 8v5M8 10.5h5"/></svg>
+              <span>Closer</span>
+            </button>
+            <button type="button" class="btn btn-quiet" id="roof-edit">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4.5 19.5l1-4.5L16 4.5l3.5 3.5L9 18.5ZM13.5 7l3.5 3.5"/></svg>
+              <span>Edit</span>
+            </button>
+          </div>
+          <div class="roof-scroll" id="roof-scroll">
+            <div class="roof-map" id="roof-map"></div>
+          </div>
+        </div>
+        <h2 class="loose-title" id="loose-title" hidden>Not placed yet</h2>
+        <div class="roof" id="panel-tiles">
+          <div class="panel-grid" id="panel-grid"></div>
+        </div>
+        <p class="roof-setup" id="roof-setup" hidden>
+          <button type="button" class="footer-link" id="roof-start">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3.5 11 12 4l8.5 7M6 9.5V20h12V9.5"/></svg>
+            <span>Show the panels on your roof</span>
+          </button>
+        </p>
       </div>
-      <div class="roof">
-        <div class="panel-grid" id="panel-grid"></div>
-      </div>
+      <section class="roof-editor" id="roof-editor" aria-labelledby="re-title" hidden></section>
     </section>
   </main>
 
@@ -201,6 +226,18 @@
       </button>
     </div>
     <div class="pd-body" id="pg-body"></div>
+  </dialog>
+
+  <dialog id="roof-dialog" class="check-dialog" aria-labelledby="rd-title">
+    <div class="pd-head">
+      <div class="pd-heading">
+        <h2 id="rd-title"></h2>
+      </div>
+      <button type="button" class="icon-btn" id="rd-close" aria-label="Close">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <div class="pd-body" id="rd-body"></div>
   </dialog>
 
   <div class="tooltip" id="tooltip" aria-hidden="true" hidden></div>

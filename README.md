@@ -6,7 +6,7 @@ Reads the SunPower PVS (the solar monitoring box) directly over the home network
 
 - **Home:** a picture of what the system is doing right now (Solar, Home and Grid power), a warnings card (panel health, plus the PG&E check's warnings when that check is on), today's totals (Solar, Home use, Grid and Energy Mix), the Money card and today's chart by hour.
 - **History:** Day, Week, Month, Year and Lifetime charts of Solar Production and Home Consumption, with Net Grid Usage in the totals and the table. With money estimates on, a **$** button shows the same periods in dollars.
-- **Panels:** each panel's energy today and power now, with status colors. Tap a panel to see its last 7 days.
+- **Panels:** each panel's energy today and power now, with status colors. Tap a panel to see its last 7 days. It can show every panel at its [real place on your roof](#show-the-panels-on-your-roof).
 - **Troubleshoot** (at the bottom of every screen): runs the connection test on the computer that runs Solar Monitor and shows what the logger last recorded, with what to try for each problem.
 - **Check against PG&E** (optional, at the bottom of every screen): compares the PVS's grid readings with PG&E's own meter, hour by hour, so a current sensor that reads wrong shows up within a day or two.
 
@@ -235,6 +235,25 @@ Open `http://<name>.local:8080` on any phone, tablet or computer on the home Wi-
 
 The exact addresses, by name and by IP address, are printed in `logs/solar.log` at startup. Use one of those; other names, such as one the router gives the computer, are refused with a short page that says what to open instead. On an iPhone or iPad, tap **Share > Add to Home Screen** to make it an app icon for your family.
 
+## Show the panels on your roof
+
+The **Panels** screen can draw your roof from above, north up, with every panel at its real place. Press **Show the panels on your roof** there and set it up in one of two ways, or start with a file and finish by hand. Nothing changes until you press **Save**, and **Edit** opens the drawing again later.
+
+- **By hand:** add a section for each side of the roof that has panels, and say which direction it slopes down to. Then drag each panel to its place, or tap the panel and then the place. You can save an unfinished roof and go on later, but its empty places are not kept.
+- **With a file:** press **Download a file to start with**, open it in any spreadsheet program, move the serial numbers until they look like your roof, and save it as CSV. Then choose it in the editor. The app shows the roof it understood, and what to fix in which row, before anything is used. [docs/roof-example.csv](docs/roof-example.csv) is a finished example:
+
+  | In the file | Meaning |
+  |---|---|
+  | `Section`, `Garage` | Starts a side of the roof, with a name you choose. Begin with the main roof: the others are drawn around it, and you can move them later. |
+  | `Faces`, `South` | The direction the slope goes down towards: a word, letters such as `SW`, or degrees. |
+  | `Tilt`, `20` | How steep it is, in degrees. You can leave this row out. |
+  | `Panels`, `Portrait` | Upright panels; `Landscape` for panels on their side. |
+  | `Layout` | The rows below are the panels, as you see them from the ground in front of that side: the top row is the highest one. Write the last characters of each serial number, enough to be unique. An empty cell is a gap, and `half` moves the rest of the row by half a panel. |
+
+**Which panel is where?** Every panel has a small box under it, the microinverter. Installers stick a label with each one's serial number on a paper map of the roof, and these are the serial numbers the app shows: press **Troubleshoot**, then **Show all panels**. If you don't have the map, ask your installer or SunStrong support for it. You can also place the panels by hand as well as you can, and swap them later.
+
+The drawing is kept in `data/roof.json`, readable only by your user.
+
 ## Try it without a PVS
 
 Run `python3 -m solar_monitor.run --demo --port 8081` and open http://localhost:8081 (a different port, so it doesn't clash with the running service). It shows two months of simulated data, including an outage, two failing panels and a made-up bill balance. With Docker, from the project folder:
@@ -256,6 +275,7 @@ docker run --rm --init -p 8081:8080 solar-monitor --demo
   docker compose exec solar python -c "import sqlite3; sqlite3.connect('/data/solar.db').backup(sqlite3.connect('/tmp/solar-backup.db'))"
   docker compose cp solar:/tmp/solar-backup.db "$HOME/solar-backup.db"
   ```
+  If you drew your roof, copy `data/roof.json` too (in Docker: `docker compose cp solar:/data/roof.json "$HOME/roof.json"`), or press **Download this roof** in its editor. That file leaves out where the sections are on the drawing.
 - **Version:** the dashboard shows it at the bottom of the page, and `python3 -m solar_monitor.run --version` prints it.
 - **If the dashboard is down or stale:** if it opens, press **Troubleshoot** at the bottom. Otherwise run `python3 -m solar_monitor.service status`, then read `logs/solar.log`. It is rotated at 5 MB, with 3 old files kept. Crashes before logging starts are recorded elsewhere:
   - Mac: `logs/launchd.err.log`. The usual causes are the Local Network permission, FileVault (the Mac waiting for its password after a power outage) or the PVS being off the Wi-Fi.
@@ -268,12 +288,13 @@ docker run --rm --init -p 8081:8080 solar-monitor --demo
 The history and settings move between all systems, for example from a Mac to a Raspberry Pi.
 
 1. On the new computer, follow this README up to step 3, but copy your `.env` from the old one instead of filling in a new one.
-2. On the old computer, make a backup (see [Maintenance](#maintenance)) and copy it to the new computer's home folder.
+2. On the old computer, make a backup (see [Maintenance](#maintenance)) and copy it to the new computer's home folder, with `roof.json` if you have one.
 3. On the new computer, put the backup in place before the service first runs there (skip `mkdir` if there is a `data` folder already):
    ```sh
    mkdir data
    cp ~/solar-backup.db data/solar.db
    ```
+   Copy `roof.json` into `data` as well.
 4. On the old computer, run `python3 -m solar_monitor.service uninstall`, or `docker compose down` if it uses Docker.
 5. On the new computer, do step 4.
 
@@ -282,8 +303,11 @@ If the new computer uses Docker, skip point 3. Start the container (step 4), the
 ```sh
 docker compose cp "$HOME/solar-backup.db" solar:/tmp/solar-backup.db
 docker compose exec solar python -c "import sqlite3; sqlite3.connect('file:/tmp/solar-backup.db?mode=ro', uri=True).backup(sqlite3.connect('/data/solar.db'))"
+docker compose cp "$HOME/roof.json" solar:/data/roof.json
 docker compose restart
 ```
+
+Leave out the line with `roof.json` if you have none.
 
 ## Money (PG&E NEM 2.0 estimates)
 
@@ -363,8 +387,8 @@ The app never changes anything on the solar equipment. This is enforced in code 
 - Every request to the PVS passes one check first (`check_allowed_request` in `solar_monitor/pvs.py`), and the client only ever sends HTTP `GET`.
 - Only two requests are allowed. `/auth?login` starts a read session (the PVS's own owner login). `/vars?` reads values, and only with the `name=`, `match=` and `fmt=` parameters.
 - Anything else is refused before a connection is even opened. That includes the PVS's `set=` setting writes, the dl_cgi commissioning, grid-profile and firmware endpoints, and any other path.
-- The dashboard's own code never talks to the PVS (a test checks every module it loads). With the optional check against PG&E on, it also signs in to pge.com (never to the solar equipment) and saves PG&E's hourly data in the database. It reads the local database over a read-only connection (it creates the database file once at startup). The one thing it can start is the connection test behind **Troubleshoot**: the service hands the dashboard that single function at startup, nothing in the request can change what it does or where it connects, and it goes through the same read-only request check as everything else.
-- It answers `GET` and `HEAD`. `POST` is accepted only for signing in, signing out, running the connection test and the PG&E pull and its sign-in code, and one a browser sends from another website is refused; any other `POST`, and every `PUT`, `DELETE` and `PATCH`, gets `501 Not Implemented`. Requests addressed to any name other than an IP address, `localhost` or a `.local` name get `421 Misdirected Request` (a short page naming the right address, or JSON under `/api/`), so a web page elsewhere can't read the dashboard through a look-alike domain.
+- The dashboard's own code never talks to the PVS (a test checks every module it loads). With the optional check against PG&E on, it also signs in to pge.com (never to the solar equipment) and saves PG&E's hourly data in the database. It reads the local database over a read-only connection (it creates the database file once at startup). The one thing the dashboard can change is the drawing of where the panels are on your roof, which has a file of its own (`data/roof.json`). The one thing it can start is the connection test behind **Troubleshoot**: the service hands the dashboard that single function at startup, nothing in the request can change what it does or where it connects, and it goes through the same read-only request check as everything else.
+- It answers `GET` and `HEAD`. `POST` is accepted only for signing in, signing out, running the connection test, the PG&E pull and its sign-in code, and saving the drawing of your roof, and one a browser sends from another website is refused; any other `POST`, and every `PUT`, `DELETE` and `PATCH`, gets `501 Not Implemented`. Requests addressed to any name other than an IP address, `localhost` or a `.local` name get `421 Misdirected Request` (a short page naming the right address, or JSON under `/api/`), so a web page elsewhere can't read the dashboard through a look-alike domain.
 - The logger reads the PVS once every 5 minutes, well within SunStrong's guidance of no more than once every few seconds. `poll_seconds` in `config.toml` can be set from 300 to 600; outage detection assumes that pace, so other values are clamped with a warning.
 
 ## How it handles real-world problems
@@ -396,9 +420,10 @@ Ideas being considered, in no particular order:
 ```sh
 python3 -W error::ResourceWarning -m unittest discover -s tests -t .
 uvx ruff check . && uvx ruff format --check .
+node --test 'tests/js/*.test.mjs'
 ```
 
-`python3 -m solar_monitor.run --mock` runs the logger and dashboard against a practice PVS, and `python3 -m solar_monitor.dev.mockpvs` runs that PVS by itself. The few tests that run the page's JavaScript need macOS and are skipped elsewhere.
+`python3 -m solar_monitor.run --mock` runs the logger and dashboard against a practice PVS, and `python3 -m solar_monitor.dev.mockpvs` runs that PVS by itself. The last command needs Node.js 22 or newer. The few Python tests that run the page's JavaScript need macOS and are skipped elsewhere.
 
 ### Code layout
 
@@ -413,8 +438,9 @@ uvx ruff check . && uvx ruff format --check .
 - `solar_monitor/outage_fill.py`: shares a logger outage over its hours with PG&E's hourly data (the striped gold and blue bars).
 - `solar_monitor/tariffs/pge/`: the PG&E rate tables the money estimates read.
 - `solar_monitor/api/`: the dashboard's answers, one module per screen (`home_view`, `history_view`, `panels_view`, `pge_view`), plus the shared chart scales (`scales`) and helpers (`common`).
-- `solar_monitor/web.py`: the dashboard's HTTP server (read-only), and `auth.py`: its sign-in (session cookies and the brake on guessing).
-- `solar_monitor/static/`: the dashboard page; `app.js` loads one module per screen from `static/js/`.
+- `solar_monitor/roof.py`: checks and keeps the roof drawing, the only thing the dashboard can change.
+- `solar_monitor/web.py`: the dashboard's HTTP server, and `auth.py`: its sign-in (session cookies and the brake on guessing).
+- `solar_monitor/static/`: the dashboard page; `app.js` loads one module per screen from `static/js/`. The `roof-*.js` modules there read the roof file, draw the roof and edit it.
 - `solar_monitor/run.py` and `check.py`: the service, and the connection test (also run by **Troubleshoot**, through `check.diagnose`).
 - `solar_monitor/service.py`: `install`, `status` and `uninstall`, through `service_macos.py` (launchd), `service_linux.py` (systemd) or `service_windows.py` (Task Scheduler); `service_state.py` is what they share.
 - `solar_monitor/dev/`: the practice PVS and the demo-data generator, used by tests, `--mock` and `--demo`. `fixtures/` holds the scrubbed real PVS responses the practice PVS serves, and `practice-certificate.pem` its certificate, whose private key is public on purpose: it protects nothing.

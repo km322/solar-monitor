@@ -40,10 +40,6 @@ bool read_trimmed(std::string_view form, std::string_view name, Text<N>& value) 
     return true;
 }
 
-bool is_letter_or_digit(char c) {
-    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
-}
-
 bool is_port(std::string_view text) {
     const std::optional<int> port = parse_digits(text);
     return port && *port > 0 && *port <= 65'535;
