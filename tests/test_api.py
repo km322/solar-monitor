@@ -173,7 +173,7 @@ class StatusSentenceTests(unittest.TestCase):
         self.assertEqual(status_sentence(0.0, 0.5, -0.1), self.RESTING_BUYING)
         self.assertEqual(status_sentence(0.0, 0.5, -0.11), self.LOOKS_WRONG)
         self.assertIn("exporting to the grid", status_sentence(3.0, -2.0, None))
-        self.assertIn("start again when the sun is up", status_sentence(0.0, None))
+        self.assertIn("start again when the sun is up", status_sentence(0.0, None, None))
 
     def test_the_threshold_comes_from_the_store(self):
         with mock.patch.object(store, "NEGATIVE_HOME_KW", -1.0):

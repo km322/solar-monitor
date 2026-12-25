@@ -29,7 +29,7 @@ class ConfigTestCase(unittest.TestCase):
 
     def write(self, name, text):
         path = self.dir / name
-        path.write_text(text)
+        path.write_text(text, encoding="utf-8")
         return path
 
 
@@ -38,12 +38,12 @@ class ConfigTests(ConfigTestCase):
         self.write(
             ".env",
             "PVS_SERIAL=ZT01234Z9999\nPVS_HOST=192.168.1.50\nPVS_MAC=00:00:5e:00:53:01\n"
-            "SOLAR_SITE_NAME=Smith Home\n",
+            "SOLAR_SITE_NAME=Smith Home\nSOLAR_HOSTNAME=solarpi\n",
         )
         settings = load_settings(self.dir / "config.toml")
         self.assertEqual(
-            (settings.serial, settings.host, settings.mac, settings.site_name),
-            ("ZT01234Z9999", "192.168.1.50", "00:00:5e:00:53:01", "Smith Home"),
+            (settings.serial, settings.host, settings.mac, settings.site_name, settings.hostname),
+            ("ZT01234Z9999", "192.168.1.50", "00:00:5e:00:53:01", "Smith Home", "solarpi"),
         )
 
     def test_dashboard_sign_in_is_on_only_with_both_a_username_and_a_password(self):
@@ -316,7 +316,7 @@ class EnvFileParsingTests(unittest.TestCase):
     def parse(self, text):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / ".env"
-            path.write_text(text)
+            path.write_text(text, encoding="utf-8")
             return parse_env_file(path)
 
     def test_comments_blank_lines_quotes_and_export(self):
@@ -370,6 +370,7 @@ class EnvFileParsingTests(unittest.TestCase):
         self.assertEqual(values["PVS_HOST"], "")
         self.assertEqual(values["SOLAR_SITE_NAME"], "Our Solar")
         self.assertNotIn("SOLAR_DATA_DIR", values)
+        self.assertNotIn("SOLAR_HOSTNAME", values)
         self.assertTrue(all(not value for key, value in values.items() if key.startswith("BILLING_")))
         self.assertIsNone(billing_from_env(values))
         pge_values = {key: value for key, value in values.items() if key.startswith("PGE_")}

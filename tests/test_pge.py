@@ -33,7 +33,16 @@ from solar_monitor.pge import (
     aggregate_reads,
 )
 from solar_monitor.pge_sync import Conflict, PgeSync
-from tests.helpers import LA, Clock, DatabaseTestCase, local_ts, needs_jsc, run_page_checks, write_meter_days
+from tests.helpers import (
+    LA,
+    Clock,
+    DatabaseTestCase,
+    local_ts,
+    needs_jsc,
+    private_to_this_user,
+    run_page_checks,
+    write_meter_days,
+)
 
 HAS_OPOWER = importlib.util.find_spec("opower") is not None
 DAY = date(2026, 11, 10)
@@ -628,6 +637,11 @@ class PgeSyncTests(unittest.TestCase):
         self.addCleanup(sync.close)
         return sync
 
+    def due(self, sync: PgeSync, now: float) -> bool:
+        """Whether the daily pull is due once the clock shows ``now``."""
+        self.clock.now = now
+        return sync.due()
+
     def stored(self) -> list[tuple]:
         conn = store.connect(self.db)
         try:
@@ -668,7 +682,7 @@ class PgeSyncTests(unittest.TestCase):
         sync = self.make()
         self.sign_in(sync)
         path = self.dir / "solar.pge-login.json"
-        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertTrue(private_to_this_user(path))
         self.assertEqual(json.loads(path.read_text()), {"token": "t1"})
         self.assertEqual([p.name for p in self.dir.iterdir() if p.name.startswith(".")], [])
         self.script.calls.clear()
@@ -764,19 +778,18 @@ class PgeSyncTests(unittest.TestCase):
         self.assertEqual(status["last_error"], pge_sync.AUTH_FAILED)
         self.assertEqual(status["state"], "idle")
         self.assertTrue(self.script.clients[0].closed)
-        self.assertTrue(sync.due(self.clock.now + 21 * 3600))
-        self.clock.now += 21 * 3600
+        self.assertTrue(self.due(sync, self.clock.now + 21 * 3600))
         with self.assertLogs("solar_monitor.pge", "WARNING") as logs:
             status = sync.sync(auto=True)
         self.assertIn("daily pulls are paused", logs.output[0])
         self.assertTrue(status["auth_failed"])
-        self.assertFalse(sync.due(self.clock.now + 3 * 86400))
+        self.assertFalse(self.due(sync, self.clock.now + 3 * 86400))
         self.script.login_error = None
         (self.dir / "solar.pge-login.json").write_text('{"token": "t1"}')
         status = sync.sync()
         self.assertFalse(status["auth_failed"])
         self.assertIsNone(status["last_error"])
-        self.assertTrue(sync.due(self.clock.now + 86400))
+        self.assertTrue(self.due(sync, self.clock.now + 86400))
 
     def test_a_success_in_between_starts_the_count_of_rejections_again(self):
         sync = self.make(auto=True)
@@ -801,7 +814,7 @@ class PgeSyncTests(unittest.TestCase):
         status = restarted.status()
         self.assertFalse(status["auth_failed"])
         self.assertEqual(status["last_error"], pge_sync.AUTH_FAILED, "what happened last stays shown")
-        self.assertTrue(restarted.due(self.clock.now + 21 * 3600))
+        self.assertTrue(self.due(restarted, self.clock.now + 21 * 3600))
         self.assertFalse(restarted.sync(auto=True)["auth_failed"], "the count starts again too")
 
     def test_pg_e_being_unreachable_is_reported_in_plain_english(self):
@@ -862,7 +875,7 @@ class PgeSyncTests(unittest.TestCase):
         self.assertTrue(status["needs_code"])
         self.assertEqual([call[0] for call in self.script.calls], ["login"])
         self.assertTrue(self.script.clients[0].closed)
-        self.assertFalse(sync.due(self.clock.now + 3 * 86400))
+        self.assertFalse(self.due(sync, self.clock.now + 3 * 86400))
         sync.sync()
         sync.choose("Email")
         status = sync.submit_code("123456")
@@ -878,15 +891,17 @@ class PgeSyncTests(unittest.TestCase):
     def test_when_the_daily_pull_is_due(self):
         sync = self.make(auto=True)
         morning = local_ts(2026, 11, 20, 6)
-        self.assertTrue(sync.due(morning))
-        self.assertFalse(sync.due(morning - 1), "not before 6 AM")
+        self.assertTrue(self.due(sync, morning))
+        self.assertFalse(self.due(sync, morning - 1), "not before 6 AM")
         (self.dir / "solar.pge-login.json").write_text('{"token": "t1"}')
         self.clock.now = local_ts(2026, 11, 20, 12)
         sync.sync(auto=True)
-        self.assertFalse(sync.due(self.clock.now + 20 * 3600 - 1), "not within 20 hours of the last try")
-        self.assertTrue(sync.due(self.clock.now + 20 * 3600))
-        self.assertFalse(self.make(auto=False).due(morning + 2 * 86400), "only with auto")
-        self.assertFalse(self.make(auto=True, problem="install opower").due(morning + 2 * 86400))
+        self.assertFalse(
+            self.due(sync, self.clock.now + 20 * 3600 - 1), "not within 20 hours of the last try"
+        )
+        self.assertTrue(self.due(sync, self.clock.now + 1))
+        self.assertFalse(self.due(self.make(auto=False), morning + 2 * 86400), "only with auto")
+        self.assertFalse(self.due(self.make(auto=True, problem="install opower"), morning + 2 * 86400))
 
     def test_without_opower_nothing_is_tried_and_the_status_says_why(self):
         sync = self.make(problem=pge.INSTALL_HINT)
@@ -1315,7 +1330,7 @@ class RealOpowerSignInTests(unittest.TestCase):
                 sync.close()
         self.assertEqual(status["last_error"], pge.CERTIFICATE_HINT)
         self.assertNotIn("CERTIFICATE_VERIFY_FAILED", "\n".join(logs.output) + json.dumps(status))
-        self.assertIn("Install Certificates.command", logs.output[-1])
+        self.assertIn(pge.CERTIFICATE_HINT, logs.output[-1])
 
     def test_pg_e_s_places_to_send_a_code_come_without_stray_spaces(self):
         """As seen on pge.com: the phone number came with a space in front of it."""
@@ -1404,7 +1419,7 @@ class MissingOpowerTests(unittest.TestCase):
             with self.assertRaises(PgeUnavailable) as caught:
                 asyncio.run(steps())
         self.assertFalse(caught.exception.retryable)
-        self.assertIn("python3 -m pip install opower", str(caught.exception))
+        self.assertIn("-m pip install opower", str(caught.exception))
 
     @unittest.skipUnless(HAS_OPOWER, "the opower package is not installed")
     def test_with_opower_there_is_no_problem(self):

@@ -1,12 +1,11 @@
 """Dashboard sign-in: credentials, session cookies, the signing key and the brake on guessing."""
 
-import stat
 import tempfile
 import unittest
 from pathlib import Path
 
 from solar_monitor import auth
-from tests.helpers import Clock
+from tests.helpers import Clock, private_to_this_user
 
 LOGIN = ("family", "sun shine 42")
 SECRET = b"k" * 32
@@ -34,7 +33,7 @@ class SecretTests(unittest.TestCase):
     def test_made_once_readable_only_by_this_user_and_then_reused(self):
         first = auth.load_secret(self.path)
         self.assertEqual(len(first), auth.SECRET_BYTES)
-        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
+        self.assertTrue(private_to_this_user(self.path))
         self.assertEqual(auth.load_secret(self.path), first)
         self.assertEqual([p.name for p in self.path.parent.iterdir()], [auth.SECRET_FILE])
 

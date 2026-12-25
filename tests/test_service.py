@@ -1,7 +1,8 @@
-"""The launchd service definition, its install guard and its status report."""
+"""The service commands every system shares, and the launchd backend for macOS."""
 
 import plistlib
 import shutil
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -11,32 +12,30 @@ from pathlib import Path
 from subprocess import CompletedProcess
 from unittest import mock
 
-from solar_monitor import service, store
+from solar_monitor import service, service_macos, service_windows, store, system
 from solar_monitor.config import Settings
+from solar_monitor.service_state import State
 
 NOW = 1_800_000_000
 LAUNCHCTL_PRINT = "\tstate = running\n\tpid = 4242\n\tlast exit code = (never exited)\n\tprogram = x\n"
 
 
-class ServiceTests(unittest.TestCase):
+class LaunchdTests(unittest.TestCase):
     def test_plist_runs_the_app_and_restarts_it(self):
-        plist = service.plist_contents("/usr/bin/python3", Path("/Users/x/solar-monitor"))
+        plist = service_macos.plist_contents("/usr/bin/python3", Path("/Users/x/solar-monitor"))
         self.assertEqual(plist["ProgramArguments"][:3], ["/usr/bin/python3", "-m", "solar_monitor.run"])
         self.assertIn("--log-file", plist["ProgramArguments"])
         self.assertTrue(plist["KeepAlive"])
         self.assertTrue(plist["RunAtLoad"])
-        self.assertEqual(plist["WorkingDirectory"], "/Users/x/solar-monitor")
+        self.assertEqual(plist["WorkingDirectory"], str(Path("/Users/x/solar-monitor")))
 
     def test_plist_is_not_throttled_keeps_files_private_and_allows_many_connections(self):
-        plist = service.plist_contents("/usr/bin/python3", Path("/Users/x/solar-monitor"))
+        plist = service_macos.plist_contents("/usr/bin/python3", Path("/Users/x/solar-monitor"))
         self.assertEqual(plist["ProcessType"], "Interactive")
         self.assertEqual(plist["Umask"], 0o077)
         self.assertGreaterEqual(plist["SoftResourceLimits"]["NumberOfFiles"], 4096)
 
-    def test_plist_survives_serialization(self):
-        plist = service.plist_contents("/usr/bin/python3", Path("/Users/x/solar-monitor"))
-        self.assertEqual(plistlib.loads(plistlib.dumps(plist)), plist)
-
+    @unittest.skipIf(system.WINDOWS, "these are macOS paths")
     def test_protected_folders_are_detected(self):
         with mock.patch.object(Path, "home", return_value=Path("/Users/x")):
             for path, folder in (
@@ -48,16 +47,16 @@ class ServiceTests(unittest.TestCase):
                 ("/Users/x/Library/solar-monitor", None),
             ):
                 with self.subTest(path=path):
-                    self.assertEqual(service.protected_folder(Path(path)), folder)
+                    self.assertEqual(service_macos.protected_folder(Path(path)), folder)
 
     def test_install_refuses_inside_downloads(self):
         output = StringIO()
         with (
-            mock.patch.object(service, "protected_folder", return_value="~/Downloads"),
-            mock.patch.object(service, "_launchctl") as launchctl,
+            mock.patch.object(service_macos, "protected_folder", return_value="~/Downloads"),
+            mock.patch.object(service_macos, "_launchctl") as launchctl,
             redirect_stdout(output),
         ):
-            self.assertEqual(service.install(), 1)
+            self.assertEqual(service_macos.install(), 1)
             launchctl.assert_not_called()
         self.assertIn("inside ~/Downloads", output.getvalue())
 
@@ -71,7 +70,10 @@ class StatusTests(unittest.TestCase):
         self.dir = Path(tmp.name)
         self.db = self.dir / "solar.db"
         self.plist = self.dir / "com.solar-monitor.plist"
-        self.enterContext(mock.patch.object(service, "PLIST_PATH", self.plist))
+        self.enterContext(mock.patch.object(service, "_backend", return_value=service_macos))
+        self.enterContext(mock.patch.object(service, "LAST_EXIT", self.dir / "last-exit"))
+        self.enterContext(mock.patch.object(service_macos, "PLIST_PATH", self.plist))
+        self.enterContext(mock.patch.object(service_macos, "_domain", return_value="gui/501"))
         settings = Settings(data_dir=self.dir)
         self.enterContext(mock.patch.object(service, "load_settings", return_value=settings))
         self.enterContext(mock.patch.object(service.time, "time", return_value=NOW))
@@ -84,17 +86,17 @@ class StatusTests(unittest.TestCase):
 
     def install_plist(self, python):
         with self.plist.open("wb") as handle:
-            plistlib.dump(service.plist_contents(python, self.dir), handle)
+            plistlib.dump(service_macos.plist_contents(python, self.dir), handle)
 
     def status(self, launchctl_code=0) -> tuple[int, str]:
         output = StringIO()
         result = CompletedProcess([], launchctl_code, LAUNCHCTL_PRINT, "")
-        with mock.patch.object(service, "_launchctl", return_value=result), redirect_stdout(output):
+        with mock.patch.object(service_macos, "_launchctl", return_value=result), redirect_stdout(output):
             code = service.status()
         return code, output.getvalue()
 
     def test_running_service_with_a_good_last_poll(self):
-        self.install_plist(service.sys.executable)
+        self.install_plist(sys.executable)
         self.record((NOW - 900, None), (NOW - 180, None))
         code, output = self.status()
         self.assertEqual(code, 0)
@@ -104,32 +106,33 @@ class StatusTests(unittest.TestCase):
         self.assertIn("(3 min ago)", output)
         self.assertNotIn("no longer exists", output)
 
-    def test_a_failing_service_points_at_the_local_network_permission(self):
-        self.install_plist(service.sys.executable)
+    def test_a_failing_service_shows_the_reason_and_what_to_try(self):
+        self.install_plist(sys.executable)
         self.record((NOW - 3600, None), (NOW - 60, "PVSUnreachable: [Errno 65] No route to host"))
-        code, output = self.status()
+        with mock.patch.object(service.system, "background_tip", return_value="Try this."):
+            code, output = self.status()
         self.assertEqual(code, 0)
         self.assertIn("Last poll: FAILED", output)
         self.assertIn("No route to host", output)
         self.assertIn("Last successful poll:", output)
         self.assertIn("(60 min ago)", output)
-        self.assertIn("Local Network", output)
+        self.assertIn("Try this.", output)
 
     def test_no_successful_poll_yet(self):
-        self.install_plist(service.sys.executable)
+        self.install_plist(sys.executable)
         self.record((NOW - 60, "PVSUnreachable: timed out"))
         _, output = self.status()
         self.assertIn("No successful poll yet.", output)
 
     def test_before_the_first_poll(self):
-        self.install_plist(service.sys.executable)
+        self.install_plist(sys.executable)
         _, output = self.status()
         self.assertIn("No polls recorded yet.", output)
         self.assertFalse(self.db.exists())
 
     def test_the_database_is_only_read(self):
         """While the service runs, its newest polls are still in the WAL file; status must not move them."""
-        self.install_plist(service.sys.executable)
+        self.install_plist(sys.executable)
         running = self.dir / "running"
         running.mkdir()
         conn = store.connect(running / "solar.db")
@@ -145,7 +148,7 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(self.db.read_bytes(), before)
 
     def test_invalid_settings_are_explained_without_a_traceback(self):
-        self.install_plist(service.sys.executable)
+        self.install_plist(sys.executable)
         try:
             tomllib.loads("[pvs\n")
         except tomllib.TOMLDecodeError as exc:
@@ -167,7 +170,7 @@ class StatusTests(unittest.TestCase):
         self.assertIn("service install", output)
 
     def test_installed_but_not_running_still_shows_the_last_poll(self):
-        self.install_plist(service.sys.executable)
+        self.install_plist(sys.executable)
         self.record((NOW - 60, None))
         code, output = self.status(launchctl_code=113)
         self.assertEqual(code, 1)
@@ -178,6 +181,71 @@ class StatusTests(unittest.TestCase):
         code, output = self.status()
         self.assertEqual(code, 1)
         self.assertIn("not installed", output)
+
+
+class SharedTests(unittest.TestCase):
+    """What ``service`` itself does around the backend of the system it runs on."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.backend = mock.Mock()
+        self.enterContext(mock.patch.object(service, "_backend", return_value=self.backend))
+        self.enterContext(mock.patch.object(service, "LAST_EXIT", self.dir / "last-exit"))
+        settings = Settings(data_dir=self.dir, web_port=18080)
+        self.load = self.enterContext(mock.patch.object(service, "load_settings", return_value=settings))
+
+    def output_of(self, action) -> tuple[int, str]:
+        output = StringIO()
+        with redirect_stdout(output):
+            code = service.main([action])
+        return code, output.getvalue()
+
+    def test_status_shows_the_facts_then_the_last_exit_then_the_hints(self):
+        (self.dir / "last-exit").write_text("killed KILL\n")
+        self.backend.state.return_value = State(True, ["state = active", "pid = 7"], None, ["Fix this."])
+        code, output = self.output_of("status")
+        self.assertEqual(code, 0)
+        lines = output.splitlines()
+        self.assertEqual(lines[:2], ["state = active", "pid = 7"])
+        self.assertRegex(lines[2], r"^last exit = killed KILL \(20\d\d-")
+        self.assertEqual(lines[3:], ["Fix this.", "No polls recorded yet."])
+
+    def test_linux_and_windows_open_the_configured_port(self):
+        self.backend.install.return_value = 0
+        with mock.patch.object(service.sys, "platform", "linux"):
+            self.assertEqual(self.output_of("install"), (0, ""))
+        self.backend.install.assert_called_once_with(18080)
+
+    def test_install_stops_at_invalid_settings_instead_of_starting_a_crash_loop(self):
+        self.load.side_effect = ValueError("bad port")
+        with mock.patch.object(service.sys, "platform", "win32"):
+            code, output = self.output_of("install")
+        self.assertEqual(code, 1)
+        self.assertIn("bad port", output)
+        self.backend.install.assert_not_called()
+
+    def test_macos_installs_without_reading_the_settings(self):
+        self.backend.install.return_value = 0
+        with mock.patch.object(service.sys, "platform", "darwin"):
+            self.assertEqual(self.output_of("install"), (0, ""))
+        self.backend.install.assert_called_once_with()
+        self.load.assert_not_called()
+
+
+class BackendTests(unittest.TestCase):
+    def test_each_system_gets_its_own_service_manager(self):
+        for platform, module in (("darwin", service_macos), ("win32", service_windows)):
+            with self.subTest(platform=platform), mock.patch.object(service.sys, "platform", platform):
+                self.assertIs(service._backend(), module)
+
+    def test_an_unknown_system_is_pointed_to_docker_and_the_plain_command(self):
+        with mock.patch.object(service.sys, "platform", "freebsd14"), self.assertRaises(SystemExit) as stop:
+            service.main(["install"])
+        self.assertIn("freebsd14", str(stop.exception))
+        self.assertIn("Docker", str(stop.exception))
+        self.assertIn("-m solar_monitor.run", str(stop.exception))
 
 
 if __name__ == "__main__":

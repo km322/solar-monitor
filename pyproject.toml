@@ -1,10 +1,10 @@
 [project]
 name = "solar-monitor"
-version = "0.6.1"
+version = "0.7.0"
 description = "Local logger and dashboard for a SunPower PVS solar system"
 requires-python = ">=3.11"
 license = "MIT"
-dependencies = []
+dependencies = ['tzdata; sys_platform == "win32"']
 
 [project.optional-dependencies]
 pge = ["opower>=0.25"]

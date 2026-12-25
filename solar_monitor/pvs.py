@@ -517,7 +517,11 @@ class PVSClient:
         return bytes(body)
 
     def _tls_context(self) -> ssl.SSLContext:
-        context = ssl.create_default_context()
+        """Encrypts without checking certificates, so the computer's trusted ones are not even loaded.
+
+        Loading them takes a slow computer a while on every request, and fails on Windows when one is damaged.
+        """
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
         if self._lenient_tls:

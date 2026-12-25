@@ -45,7 +45,6 @@ import html
 import ipaddress
 import json
 import logging
-import mimetypes
 import sqlite3
 import threading
 import time
@@ -57,11 +56,18 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 from zoneinfo import ZoneInfo
 
-from . import __version__, api, auth, billing, store
+from . import __version__, api, auth, billing, store, system
 from .pge_sync import Conflict, PgeSync
 
 log = logging.getLogger("solar_monitor.web")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+STATIC_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+}
 EARLIEST_DATE = date(2000, 1, 1)
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -78,16 +84,24 @@ POST_PATHS = frozenset({"/login", "/logout", "/api/check", "/api/pge/sync", "/ap
 MAX_FORM_BYTES = 4096
 
 
+def static_files(directory: Path = STATIC_DIR) -> dict[str, Path]:
+    """Every file under ``directory`` that is served, by its name in the address (``js/home.js``)."""
+    return {
+        path.relative_to(directory).as_posix(): path
+        for path in directory.rglob("*")
+        if path.is_file() and not path.name.startswith(".")
+    }
+
+
 def static_version(directory: Path = STATIC_DIR, version: str = __version__) -> str:
     """A short hash of the app's ``version`` and every file under ``directory``.
 
     It changes whenever the dashboard is upgraded, including when only the version number changes.
     """
     digest = hashlib.sha256(version.encode() + b"\0")
-    for path in sorted(directory.rglob("*")):
-        if path.is_file() and not path.name.startswith("."):
-            digest.update(path.relative_to(directory).as_posix().encode() + b"\0")
-            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    for name, path in sorted(static_files(directory).items()):
+        digest.update(name.encode() + b"\0")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
     return digest.hexdigest()[:12]
 
 
@@ -115,10 +129,10 @@ def allowed_host(host: str | None) -> bool:
 def misdirected_page(home_url: str) -> bytes:
     """The page shown when the dashboard is opened by a name it does not answer to.
 
-    It links to ``home_url`` (the address by the Mac's ``.local`` name) when that is known.
+    It links to ``home_url`` (the address by this computer's ``.local`` name) when that is known.
     """
     link = html.escape(home_url)
-    where = f'<a href="{link}/">{link}</a> instead, or the IP address' if link else "the address"
+    where = f'Open <a href="{link}/">{link}</a> instead, or use' if link else "Use"
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
@@ -126,8 +140,8 @@ def misdirected_page(home_url: str) -> bytes:
         '<body style="font: 1.25rem/1.5 system-ui, sans-serif; max-width: 34em; margin: 2em auto; '
         'padding: 0 1em">'
         "<h1>Use the dashboard's address</h1>"
-        f"<p>The solar dashboard does not open with this address. Open {where} "
-        "shown in logs/solar.log on the Mac that runs it.</p>"
+        f"<p>The solar dashboard does not open with this address. {where} "
+        "the IP address of the computer that runs it.</p>"
         "</body></html>"
     ).encode()
 
@@ -234,6 +248,11 @@ class DashboardServer(ThreadingHTTPServer):
         self.pge = pge
         self.live = live
         self.static_version = static_version()
+
+    def server_bind(self):
+        """Take the port, or fail when another program has it."""
+        self.allow_reuse_address = not system.exclusive_port(self.socket)
+        super().server_bind()
 
     def handle_error(self, request, client_address):
         """Log what a handler let through (in practice only dropped connections) at debug level.
@@ -516,22 +535,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
         return conn
 
     def _static(self, name: str):
-        """A dashboard file. With sign-in on, the page is marked ``signin-on`` so Sign out shows at once."""
-        try:
-            target = (STATIC_DIR / name).resolve()
-        except (OSError, ValueError):
-            self._json(404, {"error": "not found"})
-            return
-        if STATIC_DIR not in target.parents or not target.is_file():
+        """A dashboard file. With sign-in on, the page is marked ``signin-on`` so Sign out shows at once.
+
+        The name asked for is only looked up, never made into a path: on Windows just looking for a
+        file such as ``//example.com/x`` would send this user's sign-in to that computer.
+        """
+        target = static_files().get(name)
+        if target is None:
             self._json(404, {"error": "not found"})
             return
         body = target.read_bytes()
         if name == "index.html" and self.server.sessions is not None:
             body = body.replace(b"<body>", b'<body class="signin-on">', 1)
-        content_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
-        if content_type.startswith("text/") or content_type.endswith("javascript"):
-            content_type += "; charset=utf-8"
-        self._send(200, content_type, "no-cache", body)
+        self._send(200, STATIC_TYPES.get(target.suffix, "application/octet-stream"), "no-cache", body)
 
     def _misdirected(self, path: str):
         """Refuse a request sent to another name: JSON for the API, else a page saying where to go."""

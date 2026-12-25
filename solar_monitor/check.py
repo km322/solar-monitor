@@ -24,10 +24,10 @@ from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import discover, store
+from . import discover, store, system
 from .api.common import PRODUCING_KW, SHOWN_DECIMALS, SHOWN_WATT_DECIMALS, fmt_precise, precise, precise_watts
 from .api.home_view import HOME_ALERT_DAYS
-from .config import DEFAULT_CONFIG, PROJECT_ROOT, Settings, load_settings
+from .config import DEFAULT_CONFIG, PROJECT_ROOT, SETTINGS_ERRORS, Settings, load_settings
 from .pvs import (
     MIN_BUILD,
     PASSWORD_LENGTH,
@@ -49,12 +49,10 @@ from .pvs import (
 CAPTURES_DIR = PROJECT_ROOT / "captures"
 SETTINGS_STEP = "Checking the settings"
 SERVICE_TIPS = (
-    "If the test passes in Terminal (python3 -m solar_monitor.check) but fails here, the service "
-    "is blocked from the home network: turn on Python under System Settings > Privacy & Security "
-    "> Local Network, then restart the Mac.",
+    system.background_tip(),
     "If the PVS has been unreachable for a day or more, switch its breaker off for 30 seconds and "
     "back on, then wait 15 minutes and run this again.",
-    "logs/solar.log in the project folder on the Mac has the details of every failed reading.",
+    f"{system.log_name()} on the computer that runs the dashboard has the details of every failed reading.",
 )
 BALANCE_TOLERANCE_KW = 0.05
 STALE_SECONDS = 15 * 60
@@ -179,7 +177,7 @@ def fmt_watts(watts: float | None) -> str:
 
 
 def fmt_age(seconds: float) -> str:
-    """Describe how long ago something happened, e.g. ``3 min ago`` or ``2.5 days ago``."""
+    """Describe how long ago something happened, e.g. ``3 min ago`` or ``3 days ago``."""
     if seconds < 0:
         return "in the future (PVS clock is ahead)"
     if seconds < 3600:
@@ -258,6 +256,9 @@ def _locate(host: str, serial: str | None, report: Report) -> str | None:
     if host:
         report.ok(f"Using address {host}")
         return host
+    if discover.on_container_network():
+        report.fail(discover.CONTAINER_HELP)
+        return None
     network = discover.local_network()
     if network is None:
         report.fail("This computer is not on a network.")
@@ -294,7 +295,8 @@ def _open_client(host: str, serial: str | None, report: Report) -> PVSClient | N
     report.step("Reaching it")
     if not client.tcp_reachable():
         report.fail(f"No answer from {host}.")
-        report.info(f"This computer's address is {discover.local_ipv4() or 'unknown'}.")
+        if not discover.on_container_network():
+            report.info(f"This computer's address is {discover.local_ipv4() or 'unknown'}.")
         report.help(GUEST_NETWORK_HELP)
         return None
     report.ok(f"{host} answers on the secure (HTTPS) port")
@@ -594,7 +596,7 @@ def save_readings(readings: dict) -> Path:
     folder = CAPTURES_DIR / datetime.now().strftime("%Y-%m-%dT%H-%M-%S")
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / "readings.json"
-    path.write_text(json.dumps(readings, indent=2, sort_keys=True))
+    path.write_text(json.dumps(readings, indent=2, sort_keys=True), encoding="utf-8")
     return path
 
 
@@ -613,9 +615,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mock-night", action="store_true", help="practice run, simulating night")
     parser.add_argument("--no-save", action="store_true", help="do not save readings to captures/")
     args = parser.parse_args(argv)
+    system.never_fail_to_print()
 
     practice = args.mock or args.mock_night
-    settings = load_settings(Path(args.config))
+    try:
+        settings = load_settings(Path(args.config))
+    except SETTINGS_ERRORS as exc:
+        print(f"The settings are not valid ({exc}); fix config.toml or .env.")
+        return 1
     report = Report()
     report.block("Solar connection test")
     with ExitStack() as stack:
@@ -639,8 +646,11 @@ def main(argv: list[str] | None = None) -> int:
             return 130
 
     if readings and not args.no_save and not practice:
-        path = save_readings(readings)
-        report.block(f"\nSaved the raw readings to {path.relative_to(PROJECT_ROOT)}")
+        try:
+            path = save_readings(readings)
+            report.block(f"\nSaved the raw readings to {path.relative_to(PROJECT_ROOT)}")
+        except OSError as exc:
+            report.block(f"\nThe raw readings could not be saved: {exc}")
     if report.failures:
         report.block(f"\nRESULT: {report.failures} problem(s) found. See FAIL lines above.")
         return 1

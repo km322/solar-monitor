@@ -10,7 +10,8 @@ Behavior (see docs/research-brief.md section 5):
   it looks for the PVS again, in case its address changed (it often does in the
   PVS's nightly reboot): first at any address the ARP cache lists for
   ``PVS_MAC``, then by scanning the network. Either way the device must report
-  the configured serial before it is used.
+  the configured serial before it is used. In a container on Docker's own
+  network it says so instead of searching.
 * Events are recorded for troubleshooting: the start of a run of failed polls
   (unreachable, wrong device, login failure, PVS error, unrecognized data or a
   local error), reconnection, reboot, firmware change, address change,
@@ -185,6 +186,8 @@ class Logger:
         to the configured PVS even if another device takes over its address.
         """
         if not self.host:
+            if discover.on_container_network():
+                raise PVSError(discover.CONTAINER_HELP)
             if self._may_rediscover(ts):
                 self._rediscover(ts, reason="no PVS address known")
             if not self.host:
@@ -248,6 +251,9 @@ class Logger:
     def _rediscover(self, ts: int, reason: str) -> None:
         """Look for the PVS: at the address its MAC (``PVS_MAC``) now has, else by scanning."""
         self.last_rediscover = ts
+        if discover.on_container_network():
+            log.warning("%s. %s", reason, discover.CONTAINER_HELP)
+            return
         log.info("looking for the PVS (%s)", reason)
         found = self._find_by_mac() or self._scan()
         if found and found != self.host:

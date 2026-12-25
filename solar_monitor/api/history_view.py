@@ -7,7 +7,7 @@ from datetime import date
 from zoneinfo import ZoneInfo
 
 from .. import billing
-from ..energy import Bucket, end_of_day, local_date, make_buckets, shift_anchor
+from ..energy import Bucket, end_of_day, local_date, long_date, make_buckets, shift_anchor
 from .common import energy_totals, fill_site_buckets, first_site_ts, has_consumption, precise, safe_money
 from .scales import history_extent
 
@@ -110,11 +110,11 @@ def _add_money(
 
 def _range_title(range_kind: str, anchor: date, buckets: list[Bucket], tz: ZoneInfo) -> str:
     if range_kind == "day":
-        return anchor.strftime("%A, %B %-d, %Y")
+        return f"{anchor:%A}, {long_date(anchor)}"
     if range_kind == "week":
         first = local_date(buckets[0].start, tz)
         last = local_date(buckets[-1].start, tz)
-        return f"{first.strftime('%b %-d')} - {last.strftime('%b %-d, %Y')}"
+        return f"{first:%b} {first.day} - {last:%b} {last.day}, {last.year}"
     if range_kind == "month":
         return anchor.strftime("%B %Y")
     if range_kind == "year":

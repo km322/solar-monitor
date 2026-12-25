@@ -145,7 +145,7 @@ function showError(error, kind) {
     return;
   }
   let title = "Something went wrong";
-  let text = "The solar computer answered with an error. Try again; if it keeps happening, look at logs/solar.log on the Mac.";
+  let text = "The solar computer answered with an error. Try again; if it keeps happening, look at its log (logs/solar.log, or docker compose logs in Docker).";
   if (status === 404) {
     title = "The PG&E check is off";
     text = "The solar computer no longer has a PG&E sign-in, so there is nothing to check. Reload the page.";
@@ -452,7 +452,7 @@ function why(hour) {
 function flaggedRow(hour) {
   return el("li", { className: "cd-step" }, [
     el("span", { className: "badge tone-serious", "aria-hidden": "true" }, [icon("exclaim")]),
-    el("div", { className: "cd-step-main" }, [
+    el("div", {}, [
       el("h4", { className: "cd-step-title", text: hourLabel(hour.start) }),
       readings([
         ["PG&E's meter", gridWords(hour.pge_net)],

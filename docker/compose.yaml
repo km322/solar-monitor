@@ -1,0 +1,31 @@
+name: solar-monitor
+
+services:
+  solar:
+    build:
+      context: ..
+    init: true
+    restart: unless-stopped
+    environment:
+      SOLAR_PORT: ${SOLAR_PORT:-8080}
+    ports:
+      - "${SOLAR_PORT:-8080}:${SOLAR_PORT:-8080}"
+    volumes:
+      - data:/data
+      - type: bind
+        source: ../.env
+        target: /settings/.env
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ../config.toml
+        target: /settings/config.toml
+        read_only: true
+        bind:
+          create_host_path: false
+    logging:
+      driver: local
+
+volumes:
+  data:

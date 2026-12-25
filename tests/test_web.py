@@ -4,6 +4,7 @@ import ast
 import http.client
 import io
 import json
+import os
 import re
 import socket
 import sqlite3
@@ -23,7 +24,7 @@ from solar_monitor import __version__, auth, billing, web
 from solar_monitor.dev import simulate
 from solar_monitor.pge import DemoClient
 from solar_monitor.pge_sync import PgeSync
-from tests.helpers import LA, Clock, local_ts
+from tests.helpers import LA, Clock, local_ts, private_to_this_user
 
 NOW = local_ts(2026, 11, 20, 12, 7)
 HISTORY_RANGES = ("day", "week", "month", "year", "lifetime")
@@ -125,8 +126,29 @@ class WebTests(unittest.TestCase):
             "/static/%2e%2e/web.py",
             "/static/../../config.toml",
             "/static/app.js%00.png",
+            "/static/%5c..%5cweb.py",
+            "/static//example.com/share/x",
+            "/static/%5c%5cexample.com%5cshare%5cx",
+            f"/static/{web.STATIC_DIR.as_posix()}/app.js",
         ):
             self.assertEqual(self.get(path)[0], 404, path)
+
+    def test_every_kind_of_file_has_its_own_type_whatever_the_computer_is_set_up_for(self):
+        """Windows can be set to call a .js file text/plain, which browsers refuse to run."""
+        kinds = {
+            "index.html": "text/html; charset=utf-8",
+            "app.js": "text/javascript; charset=utf-8",
+            "style.css": "text/css; charset=utf-8",
+            "icon.svg": "image/svg+xml",
+        }
+        for name, content_type in kinds.items():
+            self.assertEqual(self.get(f"/static/{name}")[1]["Content-Type"], content_type, name)
+        suffixes = {path.suffix for path in web.static_files().values()}
+        self.assertLessEqual(suffixes, set(web.STATIC_TYPES))
+
+    def test_a_port_another_dashboard_uses_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(OSError):
+            web.make_server(Path(tmp) / "solar.db", LA, "127.0.0.1", urlsplit(DEMO).port, "Second")
 
     def test_now(self):
         status, data = self.get_json("/api/now")
@@ -251,7 +273,7 @@ class WebTests(unittest.TestCase):
                 status, headers, body = get(DEMO, path, headers={"Host": host})
                 self.assertEqual(status, 421, (host, path))
                 self.assertEqual(headers["Content-Type"], "text/html; charset=utf-8", (host, path))
-                self.assertIn(b"logs/solar.log", body, (host, path))
+                self.assertIn(b"Use the IP address of the computer", body, (host, path))
 
     def test_a_refused_page_says_which_address_to_open(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -265,8 +287,7 @@ class WebTests(unittest.TestCase):
         page = body.decode()
         self.assertEqual(status, 421)
         self.assertIn('<a href="http://Family-Mac.local:8080/">http://Family-Mac.local:8080</a>', page)
-        self.assertIn("IP address", page)
-        self.assertIn("logs/solar.log", page)
+        self.assertIn("or use the IP address of the computer", page)
         self.assertEqual((head_status, head_body), (421, b""))
         self.assertEqual(head_headers["Content-Length"], str(len(body)))
 
@@ -377,7 +398,7 @@ class ConnectionTests(unittest.TestCase):
             closed.wait(10)
             return real_now(*args)
 
-        reset = struct.pack("ii", 1, 0)
+        reset = struct.pack("hh" if os.name == "nt" else "ii", 1, 0)
         cases = (
             (b"GET /api/now HTTP/1.1\r\nHost: localhost\r\n\r\n", started),
             (b"GET /api/now HTTP/1.1\r\nHost: local", None),
@@ -673,7 +694,7 @@ class IsolationTests(unittest.TestCase):
             name = pending.pop()
             if name in modules:
                 continue
-            modules[name] = ast.parse(module_file(name).read_text(), filename=name)
+            modules[name] = ast.parse(module_file(name).read_text(encoding="utf-8"), filename=name)
             for target, names in package_imports(name, modules[name]):
                 if target == f"{PACKAGE}.pvs":
                     self.assertIsNotNone(names, f"{name} imports the whole pvs module")
@@ -872,7 +893,7 @@ class SignInTests(unittest.TestCase):
     def test_restarting_keeps_everyone_signed_in_but_a_new_password_signs_them_out(self):
         session = self.sign_in()
         key = self.dir / auth.SECRET_FILE
-        self.assertEqual(key.stat().st_mode & 0o777, 0o600)
+        self.assertTrue(private_to_this_user(key))
         restarted = self.serve()
         self.assertEqual(self.get("/api/now", session, base=restarted)[0], 200)
         changed = self.serve(login=("family", "a new password"))
@@ -937,7 +958,7 @@ class SignInTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         open_base = start_server(Path(tmp.name) / "solar.db", self.addCleanup, clock=self.clock)
-        self.assertIn(b"<body>\n", self.get("/", base=open_base)[2])
+        self.assertIn(b"<body>", self.get("/", base=open_base)[2])
 
     def test_posts_addressed_to_a_look_alike_name_are_refused(self):
         """A website that points its own name at this computer cannot sign in or run anything."""

@@ -217,7 +217,7 @@ function renderStatus(now) {
   const children = [el("span", { className: `status-icon look-${look.tone}`, "aria-hidden": "true" }, [icon(look.icon)]), text];
   if (now.liveTs) {
     const at = new Date(now.liveTs * 1000).toLocaleTimeString(LOCALE, { hour: "numeric", minute: "2-digit", second: "2-digit" });
-    children.push(el("p", { className: "status-time status-live", title: `Live numbers from ${at}, updated every few seconds` }, [el("span", { className: "live-dot", "aria-hidden": "true" }), "Live"]));
+    children.push(el("p", { className: "status-time", title: `Live numbers from ${at}, updated every few seconds` }, [el("span", { className: "live-dot", "aria-hidden": "true" }), "Live"]));
   } else if (now.last_update && phase !== "offline") {
     children.push(el("p", { className: "status-time" }, [icon("clock"), `Updated ${fmtTime(now.last_update)}`]));
   }

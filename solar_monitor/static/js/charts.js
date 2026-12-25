@@ -218,7 +218,7 @@ function drawBars(frame, layout, buckets, keys, partial, opts) {
         drawn.add(filled);
       }
       for (const stripes of [parts.stripes, parts.filledStripes]) {
-        if (stripes) bars.append(svgEl("path", { d: segmentPath(stripes), class: "bar bar-est", style: `fill:url(#${patternId})` }));
+        if (stripes) bars.append(svgEl("path", { d: segmentPath(stripes), class: "bar", style: `fill:url(#${patternId})` }));
       }
     });
   });
@@ -412,7 +412,6 @@ export function lineChart(container, points, opts = {}) {
     return `${text.value} ${text.unit}`;
   };
   const overlay = svgEl("rect", {
-    class: "overlay",
     x: margin.left,
     y: margin.top,
     width: plotW,

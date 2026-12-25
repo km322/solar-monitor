@@ -1,0 +1,173 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests (${{ matrix.os }}, Python ${{ matrix.python }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025, macos-15]
+        python: ["3.11", "3.15"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Get the code (actions/checkout v7.0.1)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Install Python (actions/setup-python v7.1.0)
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install the time zones Windows does not have
+        if: runner.os == 'Windows'
+        run: python -m pip install tzdata
+      - name: Install opower for the tests of the PG&E check, which are skipped without it
+        if: matrix.python != '3.11'
+        run: python -m pip install opower
+      - name: Check that the tests of the page's JavaScript can run, which are skipped elsewhere
+        if: runner.os == 'macOS'
+        run: python -c "from tests.helpers import JSC; assert JSC.exists(), JSC"
+      - name: Run the tests
+        run: python -W error::ResourceWarning -m unittest discover -v -s tests -t .
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Get the code (actions/checkout v7.0.1)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Check the code
+        run: pipx run ruff==0.17.8 check .
+      - name: Check the formatting
+        if: success() || failure()
+        run: pipx run ruff==0.17.8 format --check .
+
+  service:
+    name: Background service (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, python: python3 }
+          - { os: macos-15, python: python3 }
+          - { os: windows-2025, python: python }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      PYTHON: ${{ matrix.python }}
+      SERVICE: ${{ matrix.python }} -m solar_monitor.service
+      OPEN_DASHBOARD: curl -fsS --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:8080/
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Get the code (actions/checkout v7.0.1)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Install the time zones Windows does not have
+        if: runner.os == 'Windows'
+        run: python -m pip install tzdata
+      - name: Install the service and wait until it has read the practice PVS
+        run: |
+          printf 'PVS_HOST=127.0.0.1:8443\nPVS_SERIAL=ZT000000000000T0001\n' > .env
+          "$PYTHON" -m solar_monitor.dev.mockpvs > mock.txt 2>&1 &
+          $SERVICE install | tee install.txt
+          until $SERVICE status > status.txt && grep -q 'Last poll: OK' status.txt; do
+            [[ $SECONDS -lt 150 ]]
+            sleep 1
+          done
+          cat status.txt
+          $OPEN_DASHBOARD | grep '<title>'
+      - name: Check that it starts at boot, before anyone logs in
+        if: runner.os == 'Linux'
+        run: loginctl show-user "$(id -un)" | grep Linger=yes
+      - name: Check that it starts at boot, before anyone logs in, and that the firewall is open
+        if: runner.os == 'Windows'
+        run: |
+          grep 'whether or not anyone is logged on' install.txt
+          netsh advfirewall firewall show rule name='Solar Monitor'
+      - name: Kill it and wait until it is back
+        run: |
+          service_pid() {
+            $SERVICE status | tee status.txt | sed -n 's/^pid = \([0-9]*\).*/\1/p'
+          }
+          old=$(service_pid)
+          "$PYTHON" -c 'import os, sys; os.kill(int(sys.argv[1]), 9)' "$old"
+          until new=$(service_pid) && [[ $new && $new != "$old" ]]; do
+            [[ $SECONDS -lt 150 ]]
+            sleep 1
+          done
+          cat status.txt
+          [[ $RUNNER_OS == macOS ]] || grep -q 'last exit = ' status.txt
+          $OPEN_DASHBOARD | grep '<title>'
+      - name: Install it again, then uninstall it and check that nothing is left
+        run: |
+          $SERVICE install
+          $OPEN_DASHBOARD | grep '<title>'
+          $SERVICE uninstall
+          if $SERVICE status; then exit 1; fi
+          SECONDS=0
+          while curl -s http://127.0.0.1:8080/ > page.html; do
+            [[ $SECONDS -lt 10 ]]
+            sleep 1
+          done
+          if [[ $RUNNER_OS == Windows ]]; then
+            if netsh advfirewall firewall show rule name='Solar Monitor'; then exit 1; fi
+          else
+            if pgrep -fl solar_monitor.run; then exit 1; fi
+            left=$(find ~/.config/systemd ~/Library/LaunchAgents -name '*solar-monitor*' 2> /dev/null || true)
+            [[ -z $left ]] || { echo "Left behind: $left"; exit 1; }
+          fi
+      - name: Show the logs
+        if: failure()
+        shell: bash {0}
+        run: |
+          tail -n 200 mock.txt install.txt status.txt logs/*
+          case $RUNNER_OS in
+            Linux) journalctl --user-unit solar-monitor.service --no-pager ;;
+            macOS) launchctl print "gui/$(id -u)/com.solar-monitor" ;;
+            Windows) MSYS_NO_PATHCONV=1 schtasks /Query /TN 'Solar Monitor' /V /FO LIST ;;
+          esac
+
+  docker:
+    name: Docker (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Get the code (actions/checkout v7.0.1)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Build the image
+        run: docker build -t solar-monitor .
+      - name: Run the connection test against the practice PVS
+        run: docker run --rm --entrypoint python solar-monitor -m solar_monitor.check --mock
+      - name: Start the demo, wait until it is healthy, open the dashboard and stop it
+        shell: bash
+        run: |
+          docker run -d --init --name solar -p 8080:8080 solar-monitor --demo
+          until [[ $(docker inspect -f '{{.State.Health.Status}}' solar) == healthy ]]; do
+            [[ $(docker inspect -f '{{.State.Running}}' solar) == true && $SECONDS -lt 120 ]]
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8080/ | grep '<title>'
+          curl -fsS http://127.0.0.1:8080/api/now
+          docker stop solar
+          [[ $(docker inspect -f '{{.State.ExitCode}}' solar) == 0 ]]
+      - name: Show the logs
+        if: failure()
+        run: |
+          docker logs solar
+          docker inspect -f '{{json .State}}' solar

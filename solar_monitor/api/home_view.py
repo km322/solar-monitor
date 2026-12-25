@@ -38,7 +38,7 @@ def reads_below_zero(load: float | None) -> bool:
     return load is not None and load < store.NEGATIVE_HOME_KW
 
 
-def status_sentence(pv: float | None, net: float | None, load: float | None = None) -> str:
+def status_sentence(pv: float | None, net: float | None, load: float | None) -> str:
     """One-line summary of where power is flowing, in the app's style.
 
     While home usage reads below zero the grid reading is off too (home usage is solar plus

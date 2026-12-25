@@ -2,6 +2,9 @@
 
 Either way, a device only counts as the PVS if its no-login identity reports a
 ``PVS...`` model (and, for callers that ask, the configured serial).
+
+A container on Docker's own network can do neither: it only sees Docker's addresses, so callers
+ask ``on_container_network`` first and show ``CONTAINER_HELP`` instead of searching there.
 """
 
 from __future__ import annotations
@@ -10,25 +13,20 @@ import ipaddress
 import itertools
 import re
 import socket
-import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+from . import system
 from .pvs import PVSClient, PVSError, serial_matches, tcp_open
 
 MAX_SCAN_HOSTS = 4096
 ARP_SWEEP_GAP_SECONDS = 0.001
 ARP_REPLY_WAIT_SECONDS = 2.0
 MAC_PATTERN = re.compile(r"[0-9a-f]{1,2}(?:[:-][0-9a-f]{1,2}){5}", re.IGNORECASE)
-ARP_LINE = re.compile(r"\((\d{1,3}(?:\.\d{1,3}){3})\) at ([0-9a-f:-]+)", re.IGNORECASE)
-
-
-def _command_output(args: list[str]) -> str:
-    """The standard output of a short system command, or "" if it cannot run."""
-    try:
-        return subprocess.run(args, capture_output=True, text=True, timeout=5).stdout
-    except (OSError, subprocess.SubprocessError):
-        return ""
+CONTAINER_HELP = (
+    "This container can't look for the PVS, because it is on Docker's own network, not the home network. "
+    "Set PVS_HOST in .env to the PVS's address, or, on Linux, give the container host networking."
+)
 
 
 def normalize_mac(text: str) -> str:
@@ -43,17 +41,6 @@ def normalize_mac(text: str) -> str:
     return ":".join(part.zfill(2) for part in re.split(r"[:-]", text.lower()))
 
 
-def parse_arp(output: str) -> dict[str, str]:
-    """``{IPv4 address: MAC}`` from ``arp -an`` output; incomplete entries are skipped."""
-    table = {}
-    for address, mac in ARP_LINE.findall(output):
-        try:
-            table[address] = normalize_mac(mac)
-        except ValueError:
-            continue
-    return table
-
-
 def sweep_arp(network: ipaddress.IPv4Network | None = None) -> None:
     """Get every device on the subnet into this computer's ARP cache (about 3 seconds for a /22).
 
@@ -62,19 +49,23 @@ def sweep_arp(network: ipaddress.IPv4Network | None = None) -> None:
     UDP packet to each address makes the system ask "who has this address?", and
     every device on the network answers with its MAC, whatever it does with the packet.
     The packets go out ``ARP_SWEEP_GAP_SECONDS`` apart: sent all at once, some ARP
-    requests go unanswered.
+    requests go unanswered. Some systems can't sleep that briefly, so after a sleep that took
+    too long the next packets catch up. Each has a socket of its own: on Linux a packet waiting for
+    an answer takes up room in its socket, and one socket is full after about 500 of them.
     """
     network = network or local_network()
     if network is None:
         return
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-        sock.setblocking(False)
-        for host in itertools.islice(network.hosts(), MAX_SCAN_HOSTS):
+    due = time.perf_counter()
+    for host in itertools.islice(network.hosts(), MAX_SCAN_HOSTS):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.setblocking(False)
             try:
                 sock.sendto(b"", (str(host), 9))
             except OSError:
                 pass
-            time.sleep(ARP_SWEEP_GAP_SECONDS)
+        due += ARP_SWEEP_GAP_SECONDS
+        time.sleep(max(0.0, due - time.perf_counter()))
     time.sleep(ARP_REPLY_WAIT_SECONDS)
 
 
@@ -82,7 +73,13 @@ def arp_table(refresh: bool = False) -> dict[str, str]:
     """This computer's ARP cache as ``{IPv4 address: MAC}``; ``refresh`` runs ``sweep_arp`` first."""
     if refresh:
         sweep_arp()
-    return parse_arp(_command_output(["arp", "-an"]))
+    table = {}
+    for address, mac in system.arp_entries():
+        try:
+            table[address] = normalize_mac(mac)
+        except ValueError:
+            continue
+    return table
 
 
 def probe(address: str, expected_serial: str | None) -> tuple[dict[str, str], bool] | None:
@@ -110,13 +107,17 @@ def local_ipv4() -> str | None:
 
 
 def local_network() -> ipaddress.IPv4Network | None:
-    """Return the LAN subnet this computer is on, read from macOS's ``ifconfig`` (else a /24)."""
+    """Return the LAN subnet this computer is on (a /24 when the system does not say how big it is)."""
     ip = local_ipv4()
     if not ip:
         return None
-    match = re.search(rf"inet {re.escape(ip)} netmask (0x[0-9a-fA-F]+)", _command_output(["ifconfig"]))
-    mask = str(ipaddress.IPv4Address(int(match.group(1), 16))) if match else "24"
-    return ipaddress.IPv4Network(f"{ip}/{mask}", strict=False)
+    return ipaddress.IPv4Network(f"{ip}/{system.netmask(ip) or 24}", strict=False)
+
+
+def on_container_network() -> bool:
+    """Whether this runs in a container that only sees Docker's own network, so searching is pointless."""
+    ip = local_ipv4()
+    return ip is not None and system.on_container_network(ip)
 
 
 def find_pvs(

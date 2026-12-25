@@ -1,4 +1,3 @@
-# Private settings and personal data: never commit
 .env
 config.local.toml
 .env.*
@@ -6,6 +5,7 @@ config.local.toml
 captures/
 data/
 logs/
+docker/compose.override.yaml
 
 __pycache__/
 *.pyc

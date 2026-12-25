@@ -486,6 +486,25 @@ class LoggerTests(unittest.TestCase):
             logger.poll_once()
         self.assertEqual(len(calls), 1)
 
+    def test_a_container_on_dockers_network_says_what_to_do_instead_of_searching(self):
+        self.enterContext(mock.patch.object(discover, "on_container_network", return_value=True))
+
+        def searched(serial):
+            self.fail("searched Docker's network")
+
+        logger = Logger(Settings(serial="Z9999"), self.db, clock=self.clock, find_pvs=searched)
+        self.loggers.append(logger)
+        self.assertFalse(logger.poll_once())
+        self.assertIn(discover.CONTAINER_HELP, self.rows("SELECT error FROM polls")[0][0])
+        moved = self.make_logger(host="127.0.0.1:1", mac=MAC)
+        moved.find_pvs = searched
+        moved.poll_once()
+        self.clock.now += 31 * 60
+        with self.assertLogs("solar_monitor.logger", level="WARNING") as logs:
+            moved.poll_once()
+        self.assertIn(discover.CONTAINER_HELP, "\n".join(logs.output))
+        self.assertEqual(self.arp_refreshes, 0)
+
     def test_unexpected_error_is_recorded_as_a_failed_poll(self):
         def broken_factory(*args, **kwargs):
             raise RuntimeError("boom")

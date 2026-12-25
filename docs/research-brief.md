@@ -16,7 +16,7 @@ This brief is research plus the original design. Where the two differ, the code 
 
 - **GET only, over HTTPS.** Every request passes `check_allowed_request` in `solar_monitor/pvs.py`, which allows only `/auth?login` and `/vars?` with the `name=`, `match=` and `fmt=` parameters. There are no `set=` writes, no `cache=`/`clearcache=`, no dl_cgi calls, no WebSocket and no `POST`.
 - **Each poll** reads `match=/sys/livedata/&fmt=obj`, `match=/sys/devices/meter/&fmt=obj`, `match=/sys/devices/inverter/&fmt=obj` and the gateway variables by `name=`. Polls run every `poll_seconds` (300 s by default) at 45 s past the mark (`solar_monitor/logger.py`).
-- **Finding the PVS:** by its MAC address, then a subnet scan, not mDNS. With `PVS_MAC` set, `solar_monitor/discover.py` sends one empty UDP packet to every subnet address so the ARP cache lists every device present, then checks the addresses that have that MAC. Otherwise, or if none answers, it probes the local subnet (up to 4096 addresses) on port 443. Either way it keeps only hosts whose no-login identity reports a `PVS` model and the configured serial.
+- **Finding the PVS:** by its MAC address, then a subnet scan, not mDNS. With `PVS_MAC` set, `solar_monitor/discover.py` sends one empty UDP packet to every subnet address so the ARP cache lists every device present, then checks the addresses that have that MAC. Otherwise, or if none answers, it probes the local subnet (up to 4096 addresses) on port 443. Either way it keeps only hosts whose no-login identity reports a `PVS` model and the configured serial. In a container on Docker's own network it does neither, so `PVS_HOST` must be set there.
 - **Failures:** retries after 1, 2 and then 5 minutes. After 3 minutes of failures, the logger looks for the PVS again (by `PVS_MAC`, then a subnet scan).
 
 ## Source key
@@ -103,7 +103,7 @@ This brief is research plus the original design. Where the two differ, the code 
 
 1. **Can we reach it?** Open a TCP connection to `<host>:443` with a 5 s timeout.
    - On failure, print something like: "Cannot reach the PVS at `<host>`. If the router app shows the PVS on the guest network, move it to the main network (Section 4.3). Guest networks usually isolate devices."
-   - Also print the Mac's IPv4 address. If it is in a different range from the PVS address shown in the router app, the two are on different subnets.
+   - Also print this computer's IPv4 address. If it is in a different range from the PVS address shown in the router app, the two are on different subnets.
 
 2. **Who is it? (no login)**
    - Request: `GET https://<host>/vars?name=/sys/info/serialnum,/sys/info/model,/sys/info/sw_rev,/sys/info/hwrev,/sys/info/lmac`.
@@ -550,7 +550,7 @@ Notes:
 **The facts**
 - Most home routers isolate guest devices from the main network and from each other, on a separate subnet.
 - Many consumer routers have no switch to turn off guest isolation and no VLANs.
-- So the Mac on the main network cannot reach the PVS. **Moving the logger onto the guest network does not help either**, because guest devices are isolated from each other.
+- So a computer on the main network cannot reach the PVS. **Moving the logger onto the guest network does not help either**, because guest devices are isolated from each other.
 - The SunStrong app works from either network, because the PVS only needs outbound connections on ports 80, 443 and 8883 [P#35].
 
 **Fix A (recommended): move the PVS to the main network over Wi-Fi**
@@ -569,7 +569,7 @@ Notes:
   - Check status after about 15 minutes. Normal reporting may take "a day or two".
 - **2.4 GHz only:** "WiFi connections are only supported over 2.4GHz" [SSM-CELL]. If the router combines bands under one name, use its temporary 2.4 GHz-only ("legacy devices") option while the PVS joins.
 - **WPA3:** suspected once as a cause of PVS connection drops, but unconfirmed [ESP#78] [low]. If joining fails, check the router's security mode.
-- **Verify afterwards:** from the Mac, connection-test step 2 should return the serial.
+- **Verify afterwards:** from the computer that runs the app, connection-test step 2 should return the serial.
   - Do not use `/sys/info/ssid` to confirm the move. It reports the PVS's own hotspot, not the network it joined (bzyx, P#19).
 
 **Fix B: Ethernet from the PVS to the router or a switch**
@@ -687,7 +687,7 @@ Notes:
   - Record `sw_rev` on every poll and raise an event when it changes.
   - Run a startup contract check: the expected variables exist and the auth flow works. On a failure, re-run detection (1.2).
   - Keep raw responses.
-  - Keep fixture-based tests (`tests/fixtures/`) so parsers can be fixed quickly.
+  - Keep fixture-based tests (`solar_monitor/dev/fixtures/`) so parsers can be fixed quickly.
 - **No supported opt-out.** The only reported method is firewalling the PVS, which also kills cloud monitoring [P#35] [low]. Not recommended.
 
 ### 5.9 PVS health
@@ -701,7 +701,7 @@ Notes:
 
 ## 6. Fixtures
 
-Only the samples cited above are kept here, verbatim from their sources and under their original numbers. Every other sample can be found through the Source key URLs. The fixtures the tests and the practice PVS use are in `tests/fixtures/`, with their provenance in `tests/fixtures/README.md`.
+Only the samples cited above are kept here, verbatim from their sources and under their original numbers. Every other sample can be found through the Source key URLs. The fixtures the tests and the practice PVS use are in `solar_monitor/dev/fixtures/`, with their provenance in its `README.md`.
 
 **Before using them, note:**
 - F6 and F7 use `cache=`, which this app never sends (see the note at the top).

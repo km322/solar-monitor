@@ -5,6 +5,7 @@ import unittest
 from datetime import date, timedelta
 
 from solar_monitor.energy import (
+    SITE_MAX_KW,
     Bucket,
     add_months,
     counter_deltas,
@@ -27,35 +28,38 @@ def buckets(*bounds):
 class CounterDeltaTests(unittest.TestCase):
     def test_consecutive_differences(self):
         self.assertEqual(
-            counter_deltas([(0, 10.0), (300, 10.5), (600, 11.5)], True), [(0, 300, 0.5), (300, 600, 1.0)]
+            counter_deltas([(0, 10.0), (300, 10.5), (600, 11.5)], True, SITE_MAX_KW),
+            [(0, 300, 0.5), (300, 600, 1.0)],
         )
 
     def test_missing_values_are_skipped(self):
-        self.assertEqual(counter_deltas([(0, 10.0), (300, None), (600, 11.0)], True), [(0, 600, 1.0)])
+        self.assertEqual(
+            counter_deltas([(0, 10.0), (300, None), (600, 11.0)], True, SITE_MAX_KW), [(0, 600, 1.0)]
+        )
 
     def test_isolated_collapse_is_a_bad_read(self):
         samples = [(0, 5000.0), (300, 0.0), (600, 5000.2)]
-        deltas = counter_deltas(samples, True)
+        deltas = counter_deltas(samples, True, SITE_MAX_KW)
         self.assertEqual(len(deltas), 1)
         self.assertAlmostEqual(deltas[0][2], 0.2)
 
     def test_lasting_drop_is_a_reset_with_no_energy_across_it(self):
         samples = [(0, 5000.0), (300, 0.1), (600, 0.3)]
-        deltas = counter_deltas(samples, True)
+        deltas = counter_deltas(samples, True, SITE_MAX_KW)
         self.assertEqual([(d[0], d[1]) for d in deltas], [(300, 600)])
         self.assertAlmostEqual(deltas[0][2], 0.2)
 
     def test_tiny_decrease_is_jitter_counted_as_zero(self):
-        self.assertEqual(counter_deltas([(0, 10.0), (300, 9.9999)], True), [(0, 300, 0.0)])
+        self.assertEqual(counter_deltas([(0, 10.0), (300, 9.9999)], True, SITE_MAX_KW), [(0, 300, 0.0)])
 
     def test_several_bad_reads_in_a_row_are_skipped(self):
         samples = [(0, 1000.0), (300, 1000.1), (600, 0.0), (900, 0.0), (1200, 1000.3), (1500, 1000.4)]
-        total = sum(d[2] for d in counter_deltas(samples, True))
+        total = sum(d[2] for d in counter_deltas(samples, True, SITE_MAX_KW))
         self.assertAlmostEqual(total, 0.4, places=6)
 
     def test_bad_read_as_first_sample_is_skipped(self):
         samples = [(0, 0.0), (300, 1000.0), (600, 1000.2)]
-        total = sum(d[2] for d in counter_deltas(samples, True))
+        total = sum(d[2] for d in counter_deltas(samples, True, SITE_MAX_KW))
         self.assertAlmostEqual(total, 0.2, places=6)
 
     def test_impossible_jump_is_discarded(self):
@@ -65,7 +69,7 @@ class CounterDeltaTests(unittest.TestCase):
         self.assertAlmostEqual(deltas[0][2], 0.1, places=6)
 
     def test_signed_counters_may_go_down(self):
-        self.assertEqual(counter_deltas([(0, -100.0), (300, -101.5)], False), [(0, 300, -1.5)])
+        self.assertEqual(counter_deltas([(0, -100.0), (300, -101.5)], False, SITE_MAX_KW), [(0, 300, -1.5)])
 
 
 class SourceSplitTests(unittest.TestCase):
@@ -140,7 +144,7 @@ class DistributeTests(unittest.TestCase):
     def test_total_energy_is_conserved(self):
         target = buckets(*[(h * 3600, (h + 1) * 3600) for h in range(24)])
         samples = [(t, t / 3600 * 0.7) for t in range(0, 86400 + 1, 300)]
-        distribute(counter_deltas(samples, True), target, "e")
+        distribute(counter_deltas(samples, True, SITE_MAX_KW), target, "e")
         self.assertAlmostEqual(sum(b.values.get("e", 0) for b in target), 24 * 0.7, places=6)
 
     def test_a_year_of_five_minute_deltas_over_hourly_buckets_is_fast_and_exact(self):
@@ -148,7 +152,7 @@ class DistributeTests(unittest.TestCase):
         start = midnight(first, LA)
         hours = span_buckets("day", first, date(2028, 12, 31), LA)
         samples = [(start + i * 300, i * 0.05) for i in range(365 * 288 + 1)]
-        deltas = counter_deltas(samples, True)
+        deltas = counter_deltas(samples, True, SITE_MAX_KW)
         began = time.perf_counter()
         distribute(deltas, hours, "e")
         self.assertLess(time.perf_counter() - began, 2.0)

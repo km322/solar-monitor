@@ -1,111 +1,62 @@
-"""Install the logger + dashboard as a macOS background service (launchd agent).
+"""Install the logger + dashboard as a background service that starts and restarts by itself.
 
-    python3 -m solar_monitor.service install     # start now and at every login
+    python3 -m solar_monitor.service install     # start now and whenever the computer is on
     python3 -m solar_monitor.service status
     python3 -m solar_monitor.service uninstall
 
-The agent runs as the logged-in user, restarts if it crashes, and writes logs
-to ``logs/`` (rotated). For an always-on Mac, turn on automatic login and stop
-the Mac from sleeping (see README).
+The commands are the same everywhere; the system's own service manager does the work: launchd on
+macOS (``service_macos``), systemd on Linux and Raspberry Pi OS (``service_linux``) and Task
+Scheduler on Windows (``service_windows``). Each of these modules has:
+
+- ``install`` and ``uninstall``, which print what they did and return the exit code. On Linux and
+  Windows ``install`` takes the dashboard's port, for the firewall.
+- ``state``: a ``service_state.State``, or None when the service is not installed.
 """
 
 from __future__ import annotations
 
 import argparse
-import os
-import plistlib
+import importlib
 import sqlite3
-import subprocess
 import sys
 import time
 from datetime import datetime
 from pathlib import Path
+from types import ModuleType
 
-from . import store
-from .config import PROJECT_ROOT, load_settings
-from .run import SETTINGS_ERRORS
+from . import store, system
+from .config import SETTINGS_ERRORS, load_settings
+from .service_state import LAST_EXIT
 
-LABEL = "com.solar-monitor"
-PLIST_PATH = Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
-PROTECTED_FOLDERS = ("Downloads", "Desktop", "Documents", "Library/Mobile Documents")
-
-
-def plist_contents(python: str = sys.executable, root: Path = PROJECT_ROOT) -> dict:
-    """The launchd job definition."""
-    logs = root / "logs"
-    return {
-        "Label": LABEL,
-        "ProgramArguments": [python, "-m", "solar_monitor.run", "--log-file", str(logs / "solar.log")],
-        "WorkingDirectory": str(root),
-        "RunAtLoad": True,
-        "KeepAlive": True,
-        "ThrottleInterval": 30,
-        "ProcessType": "Interactive",
-        "Umask": 0o077,
-        "SoftResourceLimits": {"NumberOfFiles": 4096},
-        "StandardOutPath": str(logs / "launchd.out.log"),
-        "StandardErrorPath": str(logs / "launchd.err.log"),
-        "EnvironmentVariables": {"PYTHONUNBUFFERED": "1"},
-    }
+BACKENDS = {"darwin": "service_macos", "linux": "service_linux", "win32": "service_windows"}
 
 
-def protected_folder(root: Path = PROJECT_ROOT) -> str | None:
-    """Return the macOS privacy-protected folder the project is in, if any.
-
-    Background services are blocked from reading Downloads, Desktop, Documents,
-    iCloud Drive (``~/Library/Mobile Documents``) and other disks (``/Volumes``)
-    unless Python is granted Full Disk Access, so the project should live
-    elsewhere (for example ``~/solar-monitor``).
-    """
-    folders = {f"~/{name}": Path.home() / name for name in PROTECTED_FOLDERS}
-    folders["/Volumes"] = Path("/Volumes")
-    resolved = root.resolve()
-    for name, folder in folders.items():
-        if folder in resolved.parents or resolved == folder:
-            return name
-    return None
-
-
-def _domain() -> str:
-    """The launchd domain of the logged-in user's GUI session."""
-    return f"gui/{os.getuid()}"
-
-
-def _launchctl(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["launchctl", *args], capture_output=True, text=True)
+def _backend() -> ModuleType:
+    """The module for this system's service manager; only that one is imported."""
+    name = BACKENDS.get(sys.platform)
+    if name is None:
+        raise SystemExit(
+            f"The background service supports macOS, Linux and Windows, not this system ({sys.platform}).\n"
+            "Run Solar Monitor with Docker (see README.md), or have your system start this command:\n"
+            f"  {system.PYTHON} -m solar_monitor.run --log-file logs/solar.log"
+        )
+    return importlib.import_module(f".{name}", __package__)
 
 
 def install() -> int:
-    folder = protected_folder()
-    if folder:
-        print(
-            f"The project is inside {folder}, which macOS blocks for background services.\n"
-            f"Move it first, for example:  mv '{PROJECT_ROOT}' ~/solar-monitor\n"
-            "then run this command again from the new folder."
-        )
+    backend = _backend()
+    if sys.platform == "darwin":
+        return backend.install()
+    try:
+        port = load_settings().web_port
+    except SETTINGS_ERRORS as exc:
+        print(f"The settings are not valid ({exc}); fix config.toml or .env, then run this again.")
         return 1
-    (PROJECT_ROOT / "logs").mkdir(exist_ok=True)
-    PLIST_PATH.parent.mkdir(parents=True, exist_ok=True)
-    if PLIST_PATH.exists():
-        _launchctl("bootout", _domain(), str(PLIST_PATH))
-    with PLIST_PATH.open("wb") as handle:
-        plistlib.dump(plist_contents(), handle)
-    result = _launchctl("bootstrap", _domain(), str(PLIST_PATH))
-    if result.returncode != 0:
-        print(f"launchctl could not start the service: {result.stderr.strip()}")
-        return 1
-    print(f"Installed and started {LABEL}. Logs: {PROJECT_ROOT / 'logs'}")
-    return 0
+    return backend.install(port)
 
 
 def uninstall() -> int:
-    if PLIST_PATH.exists():
-        _launchctl("bootout", _domain(), str(PLIST_PATH))
-        PLIST_PATH.unlink()
-        print(f"Stopped and removed {LABEL}.")
-    else:
-        print("The service is not installed.")
-    return 0
+    return _backend().uninstall()
 
 
 def last_poll(db_path: Path) -> str:
@@ -133,52 +84,46 @@ def last_poll(db_path: Path) -> str:
     lines = [f"Last poll: FAILED at {when(polls['ts'])}: {polls['error']}"]
     good = polls["last_good"]
     lines.append(f"Last successful poll: {when(good)}." if good else "No successful poll yet.")
-    lines.append(
-        "If the connection test works in Terminal but the service fails, allow Python under\n"
-        "System Settings > Privacy & Security > Local Network."
-    )
+    lines.append(system.background_tip())
     return "\n".join(lines)
 
 
-def _plist_python() -> str | None:
-    """The Python the installed service runs, from its plist."""
-    try:
-        with PLIST_PATH.open("rb") as handle:
-            return plistlib.load(handle)["ProgramArguments"][0]
-    except (OSError, plistlib.InvalidFileException, KeyError, IndexError):
-        return None
-
-
 def status() -> int:
-    if not PLIST_PATH.exists():
+    """Show the service manager's facts, how the service last ended and its last poll.
+
+    launchd remembers the last exit by itself. systemd and Task Scheduler forget it once the service
+    runs again, so there the service leaves it in ``LAST_EXIT``.
+    """
+    found = _backend().state()
+    if found is None:
         print("The service is not installed.")
         return 1
-    python = _plist_python()
-    if python and not Path(python).exists():
+    if found.python and not Path(found.python).exists():
         print(
-            f"The service's Python ({python}) no longer exists.\n"
-            "Run  python3 -m solar_monitor.service install  again with the Python you use now."
+            f"The service's Python ({found.python}) no longer exists.\n"
+            f"Run  {system.PYTHON} -m solar_monitor.service install  again with the Python you use now."
         )
-    result = _launchctl("print", f"{_domain()}/{LABEL}")
-    running = result.returncode == 0
-    if running:
-        for line in result.stdout.splitlines():
-            line = line.strip()
-            if line.startswith(("state =", "pid =", "last exit code")):
-                print(line)
-    else:
+    for fact in found.facts:
+        print(fact)
+    if LAST_EXIT.exists():
+        ended = datetime.fromtimestamp(LAST_EXIT.stat().st_mtime)
+        print(f"last exit = {LAST_EXIT.read_text().strip()} ({ended:%Y-%m-%d %H:%M:%S})")
+    if not found.running:
         print("Installed but not running.")
+    for hint in found.hints:
+        print(hint)
     try:
         settings = load_settings()
     except SETTINGS_ERRORS as exc:
         print(f"The settings are not valid ({exc}); fix config.toml or .env.")
         return 1
     print(last_poll(settings.data_dir / "solar.db"))
-    return 0 if running else 1
+    return 0 if found.running else 1
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Manage the solar monitor background service (macOS).")
+    system.never_fail_to_print()
+    parser = argparse.ArgumentParser(description="Manage the solar monitor background service.")
     parser.add_argument("action", choices=["install", "uninstall", "status"])
     args = parser.parse_args(argv)
     return {"install": install, "uninstall": uninstall, "status": status}[args.action]()

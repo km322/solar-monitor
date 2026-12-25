@@ -2,8 +2,8 @@
 
 import json
 import unittest
-from pathlib import Path
 
+from solar_monitor.dev.mockpvs import FIXTURES
 from solar_monitor.pvs import (
     _split_host,
     build_supported,
@@ -18,8 +18,6 @@ from solar_monitor.pvs import (
     serial_matches,
     to_float,
 )
-
-FIXTURES = Path(__file__).parent / "fixtures"
 
 
 class PasswordTests(unittest.TestCase):
@@ -112,7 +110,7 @@ class NormalizeTests(unittest.TestCase):
 
 class DeviceGroupingTests(unittest.TestCase):
     def setUp(self):
-        self.values = json.loads((FIXTURES / "pvs6.json").read_text())
+        self.values = json.loads((FIXTURES / "pvs6.json").read_text(encoding="utf-8"))
 
     def test_inverters_grouped_by_index(self):
         inverters = group_devices(self.values, "inverter")

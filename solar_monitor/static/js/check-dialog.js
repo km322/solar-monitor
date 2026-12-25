@@ -60,7 +60,7 @@ function showLoading() {
 function showError(error) {
   $("cd-body").removeAttribute("aria-busy");
   const text = error && error.status
-    ? "The solar computer answered with an error. Try again; if it keeps happening, look at logs/solar.log on the Mac."
+    ? "The solar computer answered with an error. Try again; if it keeps happening, look at its log (logs/solar.log, or docker compose logs in Docker)."
     : "The solar computer did not answer. Check that it is on and connected to the Wi-Fi, then try again.";
   setChildren($("cd-status"), [el("span", { text: "Could not run the check" })]);
   setChildren($("cd-body"), [verdictCard("fail", "Could not run the check", text), foot(null)]);
@@ -107,7 +107,7 @@ function render(result) {
 function stepRow(step, index, nowTs) {
   return el("li", { className: "cd-step" }, [
     statusBadge(worst(step.items)),
-    el("div", { className: "cd-step-main" }, [
+    el("div", {}, [
       el("h4", { className: "cd-step-title" }, [el("span", { className: "cd-step-num", text: `${index + 1}.` }), step.title]),
       ...stepItems(step.items, nowTs),
     ]),
@@ -199,7 +199,7 @@ function loggerSummary(logger, nowTs) {
 function loggerRow({ kind, title, facts, note }) {
   return el("div", { className: "cd-step" }, [
     statusBadge(kind),
-    el("div", { className: "cd-step-main" }, [
+    el("div", {}, [
       el("h4", { className: "cd-step-title", text: title }),
       facts.length ? readings(facts) : null,
       note ? el("p", { className: "cd-note", text: note }) : null,

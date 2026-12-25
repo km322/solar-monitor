@@ -2,7 +2,6 @@
 
 import socket
 import ssl
-import tempfile
 import threading
 import time
 import unittest
@@ -98,9 +97,7 @@ class TricklingHeaderTests(unittest.TestCase):
         server.bind(("127.0.0.1", 0))
         server.listen()
         port = server.getsockname()[1]
-        certdir = tempfile.TemporaryDirectory(prefix="trickle-")
-        self.addCleanup(certdir.cleanup)
-        context = mockpvs._tls_context(Path(certdir.name))
+        context = mockpvs.tls_context()
         stop = threading.Event()
 
         def serve():
@@ -294,7 +291,7 @@ class ClientTests(unittest.TestCase):
         self.assertGreaterEqual(self.mock.state.connections, 2)
 
     def test_the_client_only_ever_sends_get(self):
-        source = Path(pvs.__file__).read_text()
+        source = Path(pvs.__file__).read_text(encoding="utf-8")
         self.assertEqual(source.count(".request("), 1)
         self.assertIn('connection.request("GET", path', source)
         self.assertEqual(source.count("check_allowed_request(path)"), 1)

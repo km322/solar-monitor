@@ -1,0 +1,3 @@
+services:
+  solar:
+    network_mode: host

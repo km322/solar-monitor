@@ -22,19 +22,17 @@ import functools
 import logging
 import logging.handlers
 import signal
-import socket
 import sqlite3
-import subprocess
 import threading
 import time
 from collections.abc import Callable
 from contextlib import ExitStack
 from datetime import date, timedelta
 from pathlib import Path
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
-from . import __version__, auth, billing, check, discover, pge, store, web
-from .config import DEFAULT_CONFIG, Settings, load_settings, resolve_timezone
+from . import __version__, auth, billing, check, discover, pge, store, system, web
+from .config import DEFAULT_CONFIG, SETTINGS_ERRORS, Settings, load_settings, resolve_timezone
 from .energy import add_months
 from .live import LiveFeed
 from .logger import Logger
@@ -42,7 +40,7 @@ from .pge_sync import PgeSync
 
 log = logging.getLogger("solar_monitor")
 
-SETTINGS_ERRORS = (AttributeError, OSError, TypeError, ValueError, ZoneInfoNotFoundError)
+STOP_SIGNALS = ("SIGTERM", "SIGINT", "SIGBREAK")
 PORT_RETRY_SECONDS = 60
 WATCHDOG_SECONDS = 60
 WATCHDOG_GRACE_SECONDS = 120
@@ -51,29 +49,22 @@ PGE_FIRST_CHECK_SECONDS = 60
 PGE_CHECK_SECONDS = 15 * 60
 
 
-def local_hostname() -> str:
-    """This Mac's Bonjour name (``<LocalHostName>.local``), which other devices on the Wi-Fi can open.
+def dashboard_url(port: int, hostname: str | None) -> str:
+    """The dashboard's address by this computer's ``.local`` name, which other devices on the Wi-Fi can open.
 
-    ``socket.gethostname()`` can be a name from the router (``Mac-mini.lan``), so it is only the
-    fallback, with everything after its first dot replaced by ``.local``.
+    ``hostname`` is ``SOLAR_HOSTNAME``. Without it a container on Docker's own network gives "":
+    its host name is a random ID that nobody can open.
     """
-    try:
-        result = subprocess.run(
-            ["scutil", "--get", "LocalHostName"], capture_output=True, text=True, timeout=5
-        )
-    except (OSError, subprocess.SubprocessError):
-        result = None
-    name = result.stdout.strip() if result and result.returncode == 0 else ""
-    return f"{name or socket.gethostname().split('.')[0]}.local"
+    if not hostname and discover.on_container_network():
+        return ""
+    name = (hostname or system.host_name()).split(".")[0]
+    return f"http://{name}.local:{port}"
 
 
-def dashboard_urls(port: int) -> list[str]:
-    """Addresses where the dashboard can be opened on the home network."""
-    urls = [f"http://{local_hostname()}:{port}"]
-    ip = discover.local_ipv4()
-    if ip:
-        urls.append(f"http://{ip}:{port}")
-    return urls
+def dashboard_urls(port: int, home_url: str) -> list[str]:
+    """Addresses where the dashboard can be opened on the home network: by name, then by IP address."""
+    ip = None if discover.on_container_network() else discover.local_ipv4()
+    return [url for url in (home_url, f"http://{ip}:{port}" if ip else "") if url]
 
 
 def _configure_logging(log_file: str | None) -> None:
@@ -81,7 +72,11 @@ def _configure_logging(log_file: str | None) -> None:
     handlers: list[logging.Handler] = [logging.StreamHandler()]
     if log_file:
         Path(log_file).parent.mkdir(parents=True, exist_ok=True)
-        handlers = [logging.handlers.RotatingFileHandler(log_file, maxBytes=5_000_000, backupCount=3)]
+        handlers = [
+            logging.handlers.RotatingFileHandler(
+                log_file, maxBytes=5_000_000, backupCount=3, encoding="utf-8"
+            )
+        ]
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s", handlers=handlers
     )
@@ -163,12 +158,13 @@ def _pge(settings: Settings, args: argparse.Namespace, db_path: Path, tz: ZoneIn
 class _Supervisor:
     """Runs the dashboard on the main thread and the logger on a background thread.
 
-    SIGTERM or SIGINT stops both and the exit code is 0. If the logger stops on
+    A stop signal (SIGTERM, Ctrl+C, or Ctrl+Break and closing the window on Windows)
+    stops both and the exit code is 0. If the logger stops on
     its own, or has not started a poll for three poll intervals plus
     ``WATCHDOG_GRACE_SECONDS`` (a hung poll), the dashboard is stopped too and the
     exit code is 1, so the service manager restarts everything. The watchdog
-    measures on ``clock``, a monotonic clock that stands still while the Mac
-    sleeps and ignores changes to the wall clock.
+    measures on ``clock``, which stands still while the computer sleeps and
+    ignores changes to the wall clock.
 
     With ``pge`` set to a daily-pulling ``PgeSync``, a ``pge-daily`` thread checks every
     ``PGE_CHECK_SECONDS`` whether the daily PG&E pull is due and runs it; it stops with the rest.
@@ -177,12 +173,14 @@ class _Supervisor:
     def __init__(
         self,
         logger: Logger | None,
-        clock: Callable[[], float] = time.monotonic,
+        clock: Callable[[], float] = system.awake_time,
         pge: PgeSync | None = None,
+        home_url: str = "",
     ):
         self.logger = logger
         self.clock = clock
         self.pge = pge
+        self.home_url = home_url
         self.stop = threading.Event()
         self.server: web.DashboardServer | None = None
         self.exit_code = 0
@@ -197,8 +195,9 @@ class _Supervisor:
 
     def run(self, open_server: Callable[[], web.DashboardServer], port: int) -> int:
         """Serve until stopped, retrying while the port or the database is unusable. Returns the exit code."""
-        signal.signal(signal.SIGTERM, self.shutdown)
-        signal.signal(signal.SIGINT, self.shutdown)
+        for name in STOP_SIGNALS:
+            if hasattr(signal, name):
+                signal.signal(getattr(signal, name), self.shutdown)
         if self.logger:
             threading.Thread(target=self._run_logger, name="logger", daemon=True).start()
             threading.Thread(target=self._watch_logger, name="watchdog", daemon=True).start()
@@ -213,16 +212,26 @@ class _Supervisor:
                 elif isinstance(exc, sqlite3.Error):
                     exc = f"cannot open the database ({exc})"
                 log.error("dashboard %s; retrying in %s s", exc, PORT_RETRY_SECONDS)
-                self.stop.wait(PORT_RETRY_SECONDS)
+                self._wait_to_retry()
                 continue
             if self.stop.is_set():
                 self.server.server_close()
                 break
-            log.info("dashboard: %s", "  or  ".join(dashboard_urls(port)))
+            urls = dashboard_urls(port, self.home_url)
+            log.info("dashboard: %s", "  or  ".join(urls) or f"port {port} of the computer that runs Docker")
             self.server.serve_forever()
             self.server.server_close()
             break
         return self.exit_code
+
+    def _wait_to_retry(self) -> None:
+        """Wait ``PORT_RETRY_SECONDS`` or until stopped, a second at a time.
+
+        On Windows a signal such as Ctrl+C is only noticed between waits.
+        """
+        deadline = time.monotonic() + PORT_RETRY_SECONDS
+        while time.monotonic() < deadline and not self.stop.wait(1):
+            pass
 
     def _watch_logger(self) -> None:
         """Stop everything when the logger's ``last_poll`` has not changed for too long."""
@@ -275,6 +284,9 @@ def main(argv: list[str] | None = None) -> int:
 
     _configure_logging(args.log_file)
     log.info("starting Solar Monitor %s", __version__)
+    if problem := system.time_zone_problem():
+        log.error("cannot start: %s", problem)
+        return 1
     try:
         settings = load_settings(Path(args.config))
         tz = resolve_timezone(settings.timezone)
@@ -284,11 +296,11 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     with ExitStack() as stack:
-        settings, db_path, run_logger = _select_mode(args, settings, tz, stack)
         try:
+            settings, db_path, run_logger = _select_mode(args, settings, tz, stack)
             store.connect(db_path).close()
         except (OSError, sqlite3.Error) as exc:
-            log.error("cannot open the database %s (%s)", db_path, exc)
+            log.error("cannot open the database in %s (%s)", settings.data_dir, exc)
             return 1
         try:
             logger = Logger(settings, db_path) if run_logger else None
@@ -296,7 +308,7 @@ def main(argv: list[str] | None = None) -> int:
             log.error("cannot start the logger: %s; fix .env", exc)
             return 1
         household = _household(settings, args.demo)
-        home_url = f"http://{local_hostname()}:{port}"
+        home_url = dashboard_url(port, settings.hostname)
         connection_test = functools.partial(check.diagnose, settings, db_path, logger, practice=args.demo)
         if settings.dashboard_login:
             log.info("dashboard sign-in is on")
@@ -320,7 +332,7 @@ def main(argv: list[str] | None = None) -> int:
                 live=live_feed,
             )
 
-        return _Supervisor(logger, pge=pge_sync).run(open_server, port)
+        return _Supervisor(logger, pge=pge_sync, home_url=home_url).run(open_server, port)
 
 
 if __name__ == "__main__":

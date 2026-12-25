@@ -43,27 +43,25 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from . import billing
+from . import billing, system
 from .api.pge_view import pvs_hours
 from .energy import local_date
 
 log = logging.getLogger("solar_monitor.pge")
 
 UTILITY = "pge"
-PGE_TIMEZONE = ZoneInfo("America/Los_Angeles")
+PGE_TIMEZONE = "America/Los_Angeles"
 REQUEST_TIMEOUT_SECONDS = 60
 HOUR_SECONDS = 3600
 REASON_LENGTH = 120
 REJECTION_PREFIXES = ("Login failed:", "Invalid MFA code:")
 URL_PATTERN = re.compile(r"""https?://([^/\s'"?#)]+)[^\s'")]*""")
 INSTALL_HINT = (
-    "The PG&E check needs the opower package, which is not installed. On the Mac that runs the "
-    "dashboard, run python3 -m pip install opower in Terminal, then restart the service."
+    f"The PG&E check needs the opower package, which is not installed. {system.install_hint('opower')}"
 )
 CERTIFICATE_HINT = (
-    "Python on this Mac can't check PG&E's security certificate, so it won't connect. In Finder, open "
-    "Applications, then the Python folder (for example Python 3.14), and double-click Install "
-    "Certificates.command (once). Then restart the service."
+    f"Python on this {'Mac' if system.MACOS else 'computer'} can't check PG&E's security certificate, so "
+    f"it won't connect. {system.certificate_hint('www.pge.com')}"
 )
 SSL_CERTIFICATE_ERROR = ("ssl", "SSLCertVerificationError")
 
@@ -182,7 +180,7 @@ def _total(values: Iterable[float | None]) -> float | None:
 
 def _aware(moment: datetime) -> datetime:
     """A read's time with its zone; opower gives zone-aware times, a bare one is PG&E's local time."""
-    return moment if moment.tzinfo is not None else moment.replace(tzinfo=PGE_TIMEZONE)
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=ZoneInfo(PGE_TIMEZONE))
 
 
 def aggregate_reads(reads: Iterable[Any]) -> list[UtilityHour]:
@@ -342,7 +340,7 @@ class OpowerClient:
     async def _guarded(self, call: Callable[[], Awaitable]):
         """Await ``call()``, turning opower's and aiohttp's errors into this module's exceptions.
 
-        A certificate that can't be checked is a setup problem on this Mac, not PG&E being
+        A certificate that can't be checked is a setup problem on this computer, not PG&E being
         down, so it is not retryable and says how to fix it, whatever opower wrapped it in.
         A python.org Python for macOS has no list of certificate authorities to trust until
         its "Install Certificates.command" is run; until then every secure connection fails.

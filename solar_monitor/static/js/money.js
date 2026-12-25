@@ -153,7 +153,7 @@ function costItem(m) {
   if (!isNum(m.net_cost_today)) return null;
   const fixed = isNum(m.fixed_today) ? m.fixed_today : 0;
   const credits = m.earned_today || 0;
-  return el("div", { className: "money-item money-cost" }, [
+  return el("div", { className: "money-item" }, [
     el("p", { className: "m-label" }, [icon("receipt"), "Cost today"]),
     el("p", { className: "m-big", text: fmtMoney(m.net_cost_today + fixed) }),
     costLines([

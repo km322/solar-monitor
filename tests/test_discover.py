@@ -4,9 +4,9 @@ import ipaddress
 import unittest
 from unittest import mock
 
-from solar_monitor import discover
+from solar_monitor import discover, system
 from solar_monitor.dev.mockpvs import MockPVS
-from tests.helpers import closed_port
+from tests.helpers import Clock, closed_port
 
 OTHER_SERIAL = "Z9999"
 LOOPBACK = ipaddress.IPv4Network("127.0.0.1/32")
@@ -42,6 +42,23 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(scanned[0], "10.0.0.1")
 
 
+class LocalNetworkTests(unittest.TestCase):
+    def network(self, ip, netmask):
+        with (
+            mock.patch.object(discover, "local_ipv4", return_value=ip),
+            mock.patch.object(system, "netmask", return_value=netmask),
+        ):
+            return discover.local_network()
+
+    def test_it_is_as_big_as_the_system_says_or_else_the_usual_size(self):
+        network = self.network("192.168.4.20", "255.255.252.0")
+        self.assertEqual(network, ipaddress.IPv4Network("192.168.4.0/22"))
+        self.assertEqual(self.network("192.168.4.20", None), ipaddress.IPv4Network("192.168.4.0/24"))
+
+    def test_without_an_address_there_is_none(self):
+        self.assertIsNone(self.network(None, None))
+
+
 class MacAddressTests(unittest.TestCase):
     """MAC addresses and the ARP cache. Addresses are documentation values (RFC 7042, RFC 5737)."""
 
@@ -54,17 +71,16 @@ class MacAddressTests(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 discover.normalize_mac(text)
 
-    def test_parses_arp_output(self):
-        output = (
-            "? (192.0.2.1) at 00:00:5e:00:53:02 on en1 ifscope [ethernet]\n"
-            "? (192.0.2.10) at 0:0:5e:0:53:1 on en1 ifscope [ethernet]\n"
-            "? (192.0.2.20) at (incomplete) on en1 ifscope [ethernet]\n"
-            "? (192.0.2.30) at 00:00:5e:00:53:03:04 on en1 ifscope [ethernet]\n"
-        )
-        self.assertEqual(
-            discover.parse_arp(output),
-            {"192.0.2.1": "00:00:5e:00:53:02", "192.0.2.10": "00:00:5e:00:53:01"},
-        )
+    def test_the_arp_table_has_normal_mac_addresses_and_skips_anything_else(self):
+        entries = [
+            ("192.0.2.1", "00:00:5e:00:53:02"),
+            ("192.0.2.10", "0:0:5e:0:53:1"),
+            ("192.0.2.30", "00:00:5e:00:53:03:04"),
+        ]
+        with mock.patch.object(system, "arp_entries", return_value=entries):
+            self.assertEqual(
+                discover.arp_table(), {"192.0.2.1": "00:00:5e:00:53:02", "192.0.2.10": "00:00:5e:00:53:01"}
+            )
 
     def test_sweep_sends_one_packet_to_every_address(self):
         sent = []
@@ -77,11 +93,29 @@ class MacAddressTests(unittest.TestCase):
             discover.sweep_arp(ipaddress.IPv4Network("192.0.2.0/30"))
         self.assertEqual(sent, [("192.0.2.1", 9), ("192.0.2.2", 9)])
 
+    def test_a_sweep_catches_up_after_sleeps_that_took_too_long(self):
+        """A system that can't sleep for less than 15 ms still sweeps 1022 addresses in about a second."""
+        clock = Clock(0.0)
+        sleeps = []
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            clock.now += max(seconds, 0.015) if seconds else 0.0
+
+        with (
+            mock.patch.object(discover.socket, "socket"),
+            mock.patch.object(discover.time, "sleep", sleep),
+            mock.patch.object(discover.time, "perf_counter", clock),
+        ):
+            discover.sweep_arp(ipaddress.IPv4Network("10.0.0.0/22"))
+        self.assertEqual(sleeps.pop(), discover.ARP_REPLY_WAIT_SECONDS)
+        self.assertEqual(len(sleeps), 1022)
+        self.assertAlmostEqual(clock.now - discover.ARP_REPLY_WAIT_SECONDS, 1.022, delta=0.02)
+
     def test_arp_table_sweeps_only_when_asked(self):
-        output = "? (192.0.2.10) at 00:00:5e:00:53:01 on en1 ifscope [ethernet]\n"
         with (
             mock.patch.object(discover, "sweep_arp") as sweep,
-            mock.patch.object(discover, "_command_output", return_value=output),
+            mock.patch.object(system, "arp_entries", return_value=[("192.0.2.10", "00:00:5e:00:53:01")]),
         ):
             self.assertEqual(discover.arp_table(), {"192.0.2.10": "00:00:5e:00:53:01"})
             sweep.assert_not_called()

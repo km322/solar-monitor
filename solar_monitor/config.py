@@ -15,6 +15,7 @@ Variable                           Meaning
 ``PVS_MAC``                        PVS MAC address, to find it fast if its address changes.
 ``SOLAR_SITE_NAME``                Name shown on the dashboard.
 ``SOLAR_DATA_DIR``                 Where the database lives (default ``data/``).
+``SOLAR_HOSTNAME``                 This computer's name, for a container, which has only a random one.
 ``DASHBOARD_USERNAME``             Dashboard sign-in username (sign-in is on when both are set).
 ``DASHBOARD_PASSWORD``             Dashboard sign-in password.
 ``PGE_USERNAME``                   pge.com sign-in username (the PG&E check is on when both are set).
@@ -46,13 +47,15 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from . import system
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG = PROJECT_ROOT / "config.toml"
 PRIVATE_TOML_KEYS = {"pvs": ("host", "serial", "mac"), "site": ("name", "data_dir")}
 TARIFF_DIR = Path(__file__).resolve().parent / "tariffs"
-LOCALTIME = Path("/etc/localtime")
+SETTINGS_ERRORS = (AttributeError, OSError, TypeError, ValueError, ZoneInfoNotFoundError)
 MIN_POLL_SECONDS = 300
 MAX_POLL_SECONDS = 600
 PLAN_CODE_ALIASES = {"nem2s": "nem2"}
@@ -190,12 +193,13 @@ log = logging.getLogger("solar_monitor.config")
 
 @dataclass
 class Settings:
-    """All runtime settings. ``timezone`` is an IANA name; None means this computer's."""
+    """All runtime settings. ``timezone`` (an IANA name) and ``hostname`` are None for this computer's own."""
 
     host: str | None = None
     serial: str | None = None
     mac: str | None = None
     timezone: str | None = None
+    hostname: str | None = None
     data_dir: Path = PROJECT_ROOT / "data"
     web_host: str = "0.0.0.0"
     web_port: int = 8080
@@ -265,6 +269,7 @@ def load_settings(path: Path = DEFAULT_CONFIG) -> Settings:
         serial=env.get("PVS_SERIAL") or None,
         mac=env.get("PVS_MAC") or None,
         timezone=site.get("timezone") or None,
+        hostname=(env.get("SOLAR_HOSTNAME") or "").strip() or None,
         data_dir=Path(data_dir).expanduser() if data_dir else defaults.data_dir,
         web_host=web.get("host") or defaults.web_host,
         web_port=int(web.get("port") or defaults.web_port),
@@ -353,16 +358,21 @@ def billing_from_env(env: dict[str, str]) -> dict | None:
 
 
 def resolve_timezone(name: str | None) -> ZoneInfo:
-    """Return the configured time zone, else this computer's, else UTC.
+    """Return the configured time zone, else this computer's, else UTC with a warning.
 
     An unknown configured name raises ``ZoneInfoNotFoundError`` (or ``ValueError``
-    for a malformed one) instead of silently falling back.
+    for a malformed one) instead of silently falling back. Without a time zone
+    database every name is unknown: check ``system.time_zone_problem`` first.
     """
     if name:
         return ZoneInfo(name)
-    try:
-        link = LOCALTIME.resolve()
-        return ZoneInfo(str(link).split("zoneinfo/", 1)[1])
-    except (IndexError, OSError, ValueError, KeyError):
-        log.warning("could not detect the time zone; set [site] timezone in config.toml")
-        return ZoneInfo("UTC")
+    for candidate in system.time_zone_names():
+        try:
+            return ZoneInfo(candidate)
+        except (OSError, ValueError, KeyError):
+            continue
+    log.warning(
+        "this computer's time zone is unknown or UTC, so days and prices follow UTC; "
+        "set [site] timezone in config.toml"
+    )
+    return ZoneInfo("UTC")

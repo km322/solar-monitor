@@ -27,6 +27,11 @@ def digits_hidden(text: str) -> str:
     return re.sub(r"\d+", "9", text)
 
 
+def expected_output(name: str) -> str:
+    """What the command printed when its layout was last changed on purpose, with the digits hidden."""
+    return (FIXTURES / name).read_text(encoding="utf-8")
+
+
 def run_check(*argv: str) -> tuple[int, str]:
     """Run the command with no config file, no .env and no PVS or billing variables."""
     with tempfile.TemporaryDirectory() as tmp, clean_environment():
@@ -45,6 +50,14 @@ class CheckCommandTests(unittest.TestCase):
         self.assertRegex(output, r"panel data is from 4\.\d hours ago")
         self.assertNotIn("382 W", output, output)
         self.assertIn("normal after sunset", output, output)
+
+    def test_a_mistake_in_the_settings_is_explained(self):
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, clean_environment(), redirect_stdout(out):
+            config = Path(tmp) / "config.toml"
+            config.write_text("[dashboard\n")
+            self.assertEqual(check.main(["--config", str(config)]), 1)
+        self.assertIn("The settings are not valid", out.getvalue())
 
     def test_missing_serial_fails_without_logging_in(self):
         with MockPVS() as pvs:
@@ -121,6 +134,19 @@ class CheckCommandTests(unittest.TestCase):
         self.assertIn("This computer is not on a network.", output, output)
         self.assertNotIn("None", output, output)
         find_pvs.assert_not_called()
+
+    def test_a_container_on_dockers_network_says_what_to_do_instead_of_scanning(self):
+        with (
+            mock.patch.object(discover, "on_container_network", return_value=True),
+            mock.patch.object(discover, "find_pvs") as find_pvs,
+        ):
+            code, output = run_check("--serial", OTHER_SERIAL)
+            _, unreachable = run_check("--host", f"127.0.0.1:{closed_port()}", "--serial", OTHER_SERIAL)
+        find_pvs.assert_not_called()
+        self.assertEqual(code, 1, output)
+        self.assertIn(discover.CONTAINER_HELP, output, output)
+        self.assertNotIn("GUEST network", output, output)
+        self.assertNotIn("This computer's address", unreachable, unreachable)
 
     def test_old_firmware_names_the_minimum_builds(self):
         with MockPVS() as pvs:
@@ -314,7 +340,7 @@ class OutputLayoutTests(unittest.TestCase):
     def test_a_practice_run_prints_exactly_this(self):
         code, output = run_check("--mock")
         self.assertEqual(code, 0, output)
-        self.assertEqual(digits_hidden(output), (FIXTURES / "check_output_mock.txt").read_text())
+        self.assertEqual(digits_hidden(output), expected_output("check_output_mock.txt"))
         self.assertNotIn(PRACTICE_PASSWORD, output, output)
         numbers = [line.split("]")[0] for line in output.splitlines() if line.startswith("[")]
         self.assertEqual(numbers, [f"[{n}" for n in range(1, 8)], output)
@@ -323,7 +349,7 @@ class OutputLayoutTests(unittest.TestCase):
         with mock.patch.object(discover, "local_ipv4", return_value="192.168.1.20"):
             code, output = run_check("--host", f"127.0.0.1:{closed_port()}", "--serial", OTHER_SERIAL)
         self.assertEqual(code, 1, output)
-        self.assertEqual(digits_hidden(output), (FIXTURES / "check_output_unreachable.txt").read_text())
+        self.assertEqual(digits_hidden(output), expected_output("check_output_unreachable.txt"))
 
 
 class TestEnvironmentTests(unittest.TestCase):
@@ -338,6 +364,21 @@ class TestEnvironmentTests(unittest.TestCase):
 
 
 class CaptureTests(unittest.TestCase):
+    def test_a_folder_that_cannot_be_written_does_not_spoil_the_test(self):
+        """A container's own files can be read-only."""
+        out = io.StringIO()
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            clean_environment(),
+            MockPVS() as pvs,
+            mock.patch.object(check, "save_readings", side_effect=PermissionError("read-only")),
+            redirect_stdout(out),
+        ):
+            options = ["--host", pvs.address, "--serial", pvs.state.serial]
+            code = check.main([*options, "--config", str(Path(tmp) / "missing.toml")])
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertIn("could not be saved: read-only", out.getvalue())
+
     def test_saved_readings_hide_the_password_and_device_serials(self):
         readings = {
             "identity": {"/sys/info/serialnum": "ZT000000000000T0001", "/sys/info/model": "PVS6"},
@@ -349,7 +390,7 @@ class CaptureTests(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(check, "CAPTURES_DIR", Path(tmp)):
             path = check.save_readings(readings)
-            text = path.read_text()
+            text = path.read_text(encoding="utf-8")
         saved = json.loads(text)
         self.assertEqual(saved["identity"]["/sys/info/serialnum"], "ZT000000000000*****")
         self.assertEqual([i["sn"] for i in saved["inverters"]], ["inverter-1", "inverter-2"])

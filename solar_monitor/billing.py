@@ -43,6 +43,7 @@ from .energy import (
     counter_deltas,
     distribute,
     local_date,
+    long_date,
     midnight,
     span_buckets,
 )
@@ -503,7 +504,8 @@ def money(conn: sqlite3.Connection, household: Household, tz: ZoneInfo, now_ts: 
     today = local_date(now_ts, tz)
     today_hours = [h for h in hours(conn, tariff, tz, today, today) if h.start <= now_ts]
     totals = summarize(today_hours) if today_hours else {}
-    note = f"Estimate using {tariff.label} (NEM 2.0) rates in effect since {tariff.rates_as_of:%B %-d, %Y}."
+    since = long_date(tariff.rates_as_of)
+    note = f"Estimate using {tariff.label} (NEM 2.0) rates in effect since {since}."
     caveats = list(household.caveats)
     if today > tariff.review_by:
         caveats.insert(0, "Prices may be out of date; PG&E usually changes them in January.")

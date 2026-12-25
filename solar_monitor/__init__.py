@@ -8,13 +8,14 @@ Python it found and says to use a newer one. The ruff rule UP036 calls that vers
 outdated, but it has to stay: it runs on exactly those old Pythons to explain the problem.
 """
 
-__version__ = "0.6.1"
+__version__ = "0.7.0"
 
 import sys
 
 if sys.version_info < (3, 11):  # noqa: UP036
+    example = "py -3.13 instead of python" if sys.platform == "win32" else "python3.13 instead of python3"
     raise SystemExit(
         f"Solar Monitor needs Python 3.11 or newer, but {sys.executable} is Python "
         f"{sys.version.split()[0]}. Install a newer Python (for example from python.org) "
-        "and run the command again with it, for example python3.13 instead of python3."
+        f"and run the command again with it, for example {example}."
     )

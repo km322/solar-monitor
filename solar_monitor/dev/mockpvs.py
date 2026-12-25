@@ -1,12 +1,15 @@
 """A practice PVS: a local HTTPS server that imitates the PVS varserver API.
 
-It serves the real PVS6 capture in ``tests/fixtures`` and reproduces the
+It serves the real PVS6 capture in ``dev/fixtures`` and reproduces the
 behaviors the client must handle: Basic-auth login with a session cookie,
 session expiry, no-login identity reads, raw (not percent-encoded) queries,
 ``400 0x0040`` for empty matches, and inverters going dark or stale at night.
 
 Run standalone with ``python3 -m solar_monitor.dev.mockpvs`` and point
 ``solar_monitor.check`` at the printed address.
+
+Like a real PVS it has a certificate nobody signed: ``practice-certificate.pem``, whose
+private key is public and protects nothing.
 """
 
 from __future__ import annotations
@@ -15,10 +18,7 @@ import argparse
 import base64
 import json
 import secrets
-import shutil
 import ssl
-import subprocess
-import tempfile
 import threading
 import time
 from collections import deque
@@ -26,9 +26,10 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from ..config import PROJECT_ROOT
+from .. import system
 
-FIXTURES = PROJECT_ROOT / "tests" / "fixtures"
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+CERTIFICATE = FIXTURES.with_name("practice-certificate.pem")
 
 PUBLIC_VARS = frozenset(
     {
@@ -151,8 +152,8 @@ def _boundary(ts: int) -> str:
 
 def load_fixture_variables() -> dict[str, str]:
     """Load the PVS6 fixture capture plus PV-only livedata into one variable map."""
-    variables = json.loads((FIXTURES / "pvs6.json").read_text())
-    variables.update(json.loads((FIXTURES / "livedata_pv_only.json").read_text()))
+    variables = json.loads((FIXTURES / "pvs6.json").read_text(encoding="utf-8"))
+    variables.update(json.loads((FIXTURES / "livedata_pv_only.json").read_text(encoding="utf-8")))
     return variables
 
 
@@ -271,11 +272,8 @@ class MockPVS:
     def __init__(self, port: int = 0):
         self.state = MockPVSState(load_fixture_variables())
         handler = type("BoundHandler", (MockPVSHandler,), {"state": self.state})
-        self._certdir = tempfile.TemporaryDirectory(prefix="mockpvs-")
         self.server = MockPVSServer(("127.0.0.1", port), handler, self.state)
-        self.server.socket = _tls_context(Path(self._certdir.name)).wrap_socket(
-            self.server.socket, server_side=True
-        )
+        self.server.socket = tls_context().wrap_socket(self.server.socket, server_side=True)
         self._thread = threading.Thread(
             target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
         )
@@ -292,7 +290,6 @@ class MockPVS:
         if self._thread.is_alive():
             self.server.shutdown()
         self.server.server_close()
-        self._certdir.cleanup()
 
     def __enter__(self) -> MockPVS:
         return self.start()
@@ -301,34 +298,10 @@ class MockPVS:
         self.stop()
 
 
-def _tls_context(certdir: Path) -> ssl.SSLContext:
-    """Create a self-signed certificate (like the real PVS) and a server TLS context."""
-    openssl = shutil.which("openssl")
-    if not openssl:
-        raise RuntimeError("the practice PVS needs the `openssl` command to make a test certificate")
-    cert, key = certdir / "cert.pem", certdir / "key.pem"
-    subprocess.run(
-        [
-            openssl,
-            "req",
-            "-x509",
-            "-newkey",
-            "rsa:2048",
-            "-nodes",
-            "-days",
-            "1",
-            "-subj",
-            "/CN=pvs-practice",
-            "-keyout",
-            str(key),
-            "-out",
-            str(cert),
-        ],
-        check=True,
-        capture_output=True,
-    )
+def tls_context() -> ssl.SSLContext:
+    """A server TLS context with the practice certificate."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(cert, key)
+    context.load_cert_chain(CERTIFICATE)
     return context
 
 
@@ -340,11 +313,13 @@ def main(argv: list[str] | None = None) -> int:
     mock = MockPVS(args.port)
     mock.state.night = args.night
     with mock:
-        print(f"Practice PVS running at {mock.address}  (serial {mock.state.serial})")
-        print(f"Try: python3 -m solar_monitor.check --host {mock.address} --serial {mock.state.serial}")
+        address, serial = mock.address, mock.state.serial
+        print(f"Practice PVS running at {address}  (serial {serial})")
+        print(f"Try: {system.PYTHON} -m solar_monitor.check --host {address} --serial {serial}")
         print("Press Ctrl+C to stop.")
         try:
-            threading.Event().wait()
+            while True:
+                time.sleep(1)
         except KeyboardInterrupt:
             pass
     return 0

@@ -91,7 +91,7 @@ def clean_samples(samples: list[tuple[int, float | None]], monotonic: bool) -> l
 def counter_deltas(
     samples: list[tuple[int, float | None]],
     monotonic: bool,
-    max_kw: float | None = None,
+    max_kw: float,
 ) -> list[tuple[int, int, float]]:
     """Return ``(t0, t1, kWh)`` for each pair of consecutive good samples.
 
@@ -108,7 +108,7 @@ def counter_deltas(
             if delta < -JITTER_KWH:
                 continue
             delta = 0.0
-        if max_kw is not None and abs(delta) > max_kw * (t1 - t0) / 3600 + JITTER_KWH:
+        if abs(delta) > max_kw * (t1 - t0) / 3600 + JITTER_KWH:
             continue
         deltas.append((t0, t1, delta))
     return deltas
@@ -175,6 +175,11 @@ def local_date(ts: float, tz: ZoneInfo) -> date:
     return datetime.fromtimestamp(ts, tz).date()
 
 
+def long_date(day: date) -> str:
+    """A date such as ``November 5, 2026`` (``%-d``, a day without its zero, does not exist on Windows)."""
+    return f"{day:%B} {day.day}, {day.year}"
+
+
 def add_months(day: date, months: int) -> date:
     """The first day of the month ``months`` after (or before, if negative) ``day``'s month."""
     index = day.year * 12 + day.month - 1 + months
@@ -195,17 +200,18 @@ def make_buckets(range_kind: str, anchor: date, tz: ZoneInfo, first_year: int | 
         buckets = []
         t = midnight(anchor, tz)
         while t < end:
-            label = datetime.fromtimestamp(t, tz).strftime("%-I %p")
-            buckets.append(Bucket(t, t + 3600, label))
+            hour = datetime.fromtimestamp(t, tz)
+            buckets.append(Bucket(t, t + 3600, f"{hour.hour % 12 or 12} {hour:%p}"))
             t += 3600
         return buckets
     if range_kind == "week":
         sunday = anchor - timedelta(days=(anchor.weekday() + 1) % 7)
-        return [_day_bucket(sunday + timedelta(days=i), tz, "%a") for i in range(7)]
+        days = [sunday + timedelta(days=i) for i in range(7)]
+        return [_day_bucket(day, tz, f"{day:%a}") for day in days]
     if range_kind == "month":
         first = anchor.replace(day=1)
-        days = (add_months(first, 1) - first).days
-        return [_day_bucket(first + timedelta(days=i), tz, "%-d") for i in range(days)]
+        days = [first + timedelta(days=i) for i in range((add_months(first, 1) - first).days)]
+        return [_day_bucket(day, tz, str(day.day)) for day in days]
     if range_kind == "year":
         months = [date(anchor.year, month, 1) for month in range(1, 13)]
         return [
@@ -248,8 +254,8 @@ def span_buckets(range_kind: str, first_day: date, last_day: date, tz: ZoneInfo)
     return buckets
 
 
-def _day_bucket(day: date, tz: ZoneInfo, label_format: str) -> Bucket:
-    return Bucket(midnight(day, tz), midnight(day + timedelta(days=1), tz), day.strftime(label_format))
+def _day_bucket(day: date, tz: ZoneInfo, label: str) -> Bucket:
+    return Bucket(midnight(day, tz), midnight(day + timedelta(days=1), tz), label)
 
 
 def shift_anchor(range_kind: str, anchor: date, steps: int) -> date:

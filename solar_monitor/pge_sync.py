@@ -27,9 +27,7 @@ import asyncio
 import dataclasses
 import json
 import logging
-import os
 import re
-import secrets
 import sqlite3
 import threading
 import time
@@ -40,8 +38,9 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from . import store
+from . import store, system
 from .api.pge_view import grid_reading_span
+from .auth import write_private
 from .energy import local_date, midnight
 from .pge import LoginRejected, NeedsCode, PgeUnavailable
 
@@ -65,7 +64,9 @@ AUTH_FAILED = (
 )
 WRONG_CODE = "That code didn't work. Check it and try again, or press Pull from PG&E now to get a new one."
 CODE_TIMED_OUT = "The code request timed out. Press Pull from PG&E now to try again."
-UNEXPECTED = "Something went wrong while talking to PG&E. Try again later; logs/solar.log has the details."
+UNEXPECTED = (
+    f"Something went wrong while talking to PG&E. Try again later; {system.log_name()} has the details."
+)
 BUSY = "PG&E is busy with another request. Wait for it to finish, then try again."
 NOT_WAITING = {
     "idle": "PG&E is not waiting for a sign-in code. Press Pull from PG&E now to start again.",
@@ -174,9 +175,8 @@ class PgeSync:
             self._finish(current)
         return self.status()
 
-    def due(self, now: float | None = None) -> bool:
+    def due(self) -> bool:
         """Whether the daily pull should run now: on, idle, nothing to fix, after 6 AM, none for 20 hours."""
-        now = self.clock() if now is None else now
         self.expire()
         if not self.auto or self.problem:
             return False
@@ -186,6 +186,7 @@ class PgeSync:
         saved = self._saved()
         if saved.get("auth_failed") or saved.get("needs_code"):
             return False
+        now = self.clock()
         if datetime.fromtimestamp(now, self.tz).hour < DAILY_FROM_HOUR:
             return False
         last = saved.get("last_attempt")
@@ -449,20 +450,15 @@ class PgeSync:
         return data if isinstance(data, dict) else None
 
     def _save_login_data(self, data: dict) -> None:
-        """Write the login data atomically, readable only by this user (it skips the code for months)."""
-        temp = self.login_file.with_name(f".{self.login_file.name}-{secrets.token_hex(4)}")
+        """Keep the login data where only this user can read it (it skips the code for months)."""
         try:
-            with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
-                json.dump(data, handle)
-            os.replace(temp, self.login_file)
+            write_private(self.login_file, json.dumps(data).encode())
         except OSError as exc:
             log.warning(
                 "PG&E: could not save the sign-in to %s (%s); PG&E will ask for a code next time",
                 self.login_file.name,
                 exc.strerror or exc,
             )
-        finally:
-            temp.unlink(missing_ok=True)
 
 
 def _count(value) -> int:

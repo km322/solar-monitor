@@ -2,6 +2,7 @@
 
 import os
 import socket
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -24,7 +25,10 @@ ENVIRONMENT_SETTINGS = (
     "PVS_HOST",
     "PVS_MAC",
     "SOLAR_SITE_NAME",
+    "SOLAR_HOSTNAME",
     "SOLAR_DATA_DIR",
+    "SOLAR_IN_DOCKER",
+    "TZ",
     "DASHBOARD_USERNAME",
     "DASHBOARD_PASSWORD",
     "PGE_USERNAME",
@@ -52,6 +56,11 @@ class Clock:
         return self.now
 
 
+def private_to_this_user(path: Path) -> bool:
+    """Whether only this user can read the file; Windows has no such file mode, so there always True."""
+    return os.name == "nt" or stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
 def closed_port() -> int:
     """A local port with nothing listening on it."""
     with socket.socket() as sock:
@@ -61,7 +70,7 @@ def closed_port() -> int:
 
 @contextmanager
 def clean_environment():
-    """Hide the real PVS, site, sign-in, PG&E and ``BILLING_*`` settings from the environment meanwhile."""
+    """Hide the real PVS, site, sign-in, PG&E, time zone and ``BILLING_*`` settings meanwhile."""
     with mock.patch.dict(os.environ):
         for name in [n for n in os.environ if n in ENVIRONMENT_SETTINGS or n.startswith("BILLING_")]:
             del os.environ[name]

@@ -36,6 +36,7 @@ PEER_TODAY_KWH = 0.2
 IDLE_KW = 0.001
 NO_ENERGY_KWH = 0.001
 PANEL_LOOKBACK_SECONDS = 3 * 86400
+DETAIL_DAYS = 7
 
 
 @dataclass(frozen=True)
@@ -202,8 +203,8 @@ def _card(
     }
 
 
-def panel_detail(conn: sqlite3.Connection, sn: str, tz: ZoneInfo, now_ts: int, days: int = 7) -> dict | None:
-    """One panel: daily kWh for the last ``days`` days and today's power curve.
+def panel_detail(conn: sqlite3.Connection, sn: str, tz: ZoneInfo, now_ts: int) -> dict | None:
+    """One panel: daily kWh for the last ``DETAIL_DAYS`` days and today's power curve.
 
     The average spreads the full days' energy over every full day since the
     panel was first seen while the logger was running, so a day the panel was
@@ -215,14 +216,14 @@ def panel_detail(conn: sqlite3.Connection, sn: str, tz: ZoneInfo, now_ts: int, d
         return None
     today = local_date(now_ts, tz)
     energy = {}
-    for offset in range(days, -1, -1):
+    for offset in range(DETAIL_DAYS, -1, -1):
         day = today - timedelta(days=offset)
         energy[day] = _panel_energy(conn, midnight(day, tz), min(end_of_day(day, tz), now_ts), sn).get(
             sn, (None, False)
         )
-    recent_days = [today - timedelta(days=offset) for offset in range(days - 1, -1, -1)]
+    recent_days = [today - timedelta(days=offset) for offset in range(DETAIL_DAYS - 1, -1, -1)]
     first_day = local_date(panel["first_seen"], tz)
-    full_days = [today - timedelta(days=offset) for offset in range(days, 0, -1)]
+    full_days = [today - timedelta(days=offset) for offset in range(DETAIL_DAYS, 0, -1)]
     counted = [day for day in full_days if day > first_day and _counts(conn, sn, tz, energy, full_days, day)]
     known = [energy[day][0] for day in counted if energy[day][0] is not None]
     readings = conn.execute(

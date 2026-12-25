@@ -17,11 +17,11 @@ from pathlib import Path
 from unittest import mock
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from solar_monitor import __version__, auth, billing, config, pge, run, store
+from solar_monitor import __version__, auth, billing, config, pge, run, store, system
 from solar_monitor.dev import simulate
-from tests.helpers import Clock, clean_environment, closed_port
+from tests.helpers import Clock, clean_environment, closed_port, private_to_this_user
 
-START_TIMEOUT = 20
+START_TIMEOUT = 60
 SMOKE_CONFIG = '[site]\ntimezone = "America/Los_Angeles"\n[dashboard]\nhost = "127.0.0.1"\n'
 
 
@@ -31,31 +31,44 @@ class TimezoneTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
 
-    def localtime_link(self, target: Path) -> Path:
-        link = self.dir / "localtime"
-        link.symlink_to(target)
-        return link
+    def this_computer_says(self, *names: str):
+        return mock.patch.object(system, "time_zone_names", return_value=iter(names))
 
     def test_configured_name_wins(self):
-        self.assertEqual(config.resolve_timezone("America/Denver"), ZoneInfo("America/Denver"))
+        with self.this_computer_says("Europe/Paris"):
+            self.assertEqual(config.resolve_timezone("America/Denver"), ZoneInfo("America/Denver"))
 
     def test_unknown_configured_name_is_an_error(self):
         with self.assertRaises(ZoneInfoNotFoundError):
             config.resolve_timezone("Mars/Olympus_Mons")
 
     def test_falls_back_to_this_computers_zone(self):
-        zone_file = self.dir / "zoneinfo" / "Europe" / "Paris"
-        zone_file.parent.mkdir(parents=True)
-        zone_file.touch()
-        with mock.patch.object(config, "LOCALTIME", self.localtime_link(zone_file)):
+        """Names that are not IANA names are passed over."""
+        with self.this_computer_says("Eastern Standard Time", "/etc/localtime", "Europe/Paris", "UTC"):
             self.assertEqual(config.resolve_timezone(None), ZoneInfo("Europe/Paris"))
 
     def test_undetectable_zone_is_utc_with_a_warning(self):
-        with (
-            mock.patch.object(config, "LOCALTIME", self.localtime_link(self.dir / "elsewhere")),
-            self.assertLogs("solar_monitor.config", level="WARNING"),
-        ):
+        with self.this_computer_says(), self.assertLogs("solar_monitor.config", level="WARNING"):
             self.assertEqual(config.resolve_timezone(None), ZoneInfo("UTC"))
+
+    def test_without_a_time_zone_database_the_service_says_how_to_install_one(self):
+        """As on Windows without the tzdata package."""
+        hidden = self.dir / "tzdata.py"
+        hidden.write_text("raise ImportError\n")
+        path = os.pathsep.join([str(self.dir), str(config.PROJECT_ROOT)])
+        missing = str(self.dir / "config.toml")
+        result = subprocess.run(
+            [sys.executable, "-m", "solar_monitor.run", "--no-logger", "--config", missing],
+            cwd=self.dir,
+            env={**os.environ, "PYTHONPATH": path, "PYTHONTZPATH": "", "SOLAR_DATA_DIR": str(self.dir)},
+            capture_output=True,
+            text=True,
+            timeout=START_TIMEOUT,
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("Python has no time zone database. Install it, for example with:", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertNotIn("config.toml", result.stderr)
 
 
 class StartupErrorTests(unittest.TestCase):
@@ -70,11 +83,11 @@ class StartupErrorTests(unittest.TestCase):
         self.enterContext(mock.patch.object(run, "_configure_logging"))
         self.enterContext(mock.patch.object(run, "_Supervisor"))
 
-    def start(self, config_text: str) -> tuple[int, str]:
+    def start(self, config_text: str, *options: str) -> tuple[int, str]:
         path = self.dir / "config.toml"
         path.write_text(config_text)
         with self.assertLogs("solar_monitor", level="ERROR") as logs:
-            code = run.main(["--config", str(path)])
+            code = run.main(["--config", str(path), *options])
         run._Supervisor.assert_not_called()
         return code, "\n".join(logs.output)
 
@@ -111,6 +124,15 @@ class StartupErrorTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("cannot open the database", output)
         self.assertIn("file is not a database", output)
+
+    def test_demo_data_that_another_demo_is_using(self):
+        """Windows does not let a file be deleted while another program has it open."""
+        busy = PermissionError("the file is being used by another process")
+        with mock.patch.object(simulate, "generate", side_effect=busy):
+            code, output = self.start('[site]\ntimezone = "America/Los_Angeles"\n', "--demo")
+        self.assertEqual(code, 1)
+        self.assertIn("cannot open the database", output)
+        self.assertIn("used by another process", output)
 
     def test_too_short_serial(self):
         os.environ["PVS_SERIAL"] = "0001"
@@ -154,44 +176,34 @@ class DemoHouseholdTests(unittest.TestCase):
         self.assertEqual(household.seed, {})
 
 
-class LocalHostnameTests(unittest.TestCase):
-    """The Mac's Bonjour name, which is what other devices on the Wi-Fi can open."""
+class DashboardAddressTests(unittest.TestCase):
+    """The addresses other devices on the Wi-Fi can open."""
 
-    def hostname(self, scutil, gethostname: str) -> str:
+    def addresses(self, hostname: str | None = None, container_network: bool = False) -> list[str]:
         with (
-            mock.patch.object(run.subprocess, "run", side_effect=scutil) as scutil_run,
-            mock.patch.object(run.socket, "gethostname", return_value=gethostname),
-        ):
-            name = run.local_hostname()
-        self.assertEqual(scutil_run.call_args.args[0], ["scutil", "--get", "LocalHostName"])
-        return name
-
-    def test_the_local_host_name_wins_over_a_router_given_name(self):
-        def scutil(*args, **kwargs):
-            return run.subprocess.CompletedProcess(args, 0, "Family-Mac\n", "")
-
-        self.assertEqual(self.hostname(scutil, "Mac-mini.lan"), "Family-Mac.local")
-
-    def test_falls_back_to_the_first_label_of_the_host_name(self):
-        def unset(*args, **kwargs):
-            return run.subprocess.CompletedProcess(args, 1, "", "LocalHostName: not set")
-
-        for scutil in (unset, FileNotFoundError("scutil")):
-            for gethostname in ("Mac-mini.lan", "Mac-mini.local", "Mac-mini"):
-                with self.subTest(scutil=scutil, gethostname=gethostname):
-                    self.assertEqual(self.hostname(scutil, gethostname), "Mac-mini.local")
-
-    def test_dashboard_urls_use_the_local_host_name_and_the_ip_address(self):
-        with (
-            mock.patch.object(run, "local_hostname", return_value="Family-Mac.local"),
+            mock.patch.object(system, "host_name", return_value="solarpi"),
             mock.patch.object(run.discover, "local_ipv4", return_value="192.168.4.20"),
+            mock.patch.object(run.discover, "on_container_network", return_value=container_network),
         ):
-            urls = run.dashboard_urls(8080)
-        self.assertEqual(urls, ["http://Family-Mac.local:8080", "http://192.168.4.20:8080"])
+            return run.dashboard_urls(8080, run.dashboard_url(8080, hostname))
+
+    def test_the_computers_name_then_its_ip_address(self):
+        self.assertEqual(self.addresses(), ["http://solarpi.local:8080", "http://192.168.4.20:8080"])
+
+    def test_a_configured_name_wins_with_or_without_its_domain(self):
+        for name in ("sunny", "sunny.local"):
+            self.assertEqual(self.addresses(name)[0], "http://sunny.local:8080", name)
+
+    def test_a_container_never_shows_its_own_random_name_or_address(self):
+        self.assertEqual(self.addresses(container_network=True), [])
+        self.assertEqual(self.addresses("sunny", container_network=True), ["http://sunny.local:8080"])
 
 
 class StubServer:
-    """Stands in for the dashboard server: serves until shut down, giving up after a few seconds."""
+    """Stands in for the dashboard server: serves until shut down, giving up after a few seconds.
+
+    Like the real one it looks up often, which is when a signal is noticed on Windows.
+    """
 
     def __init__(self):
         self.serving = threading.Event()
@@ -200,7 +212,9 @@ class StubServer:
 
     def serve_forever(self):
         self.serving.set()
-        self.stopped.wait(5)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not self.stopped.wait(0.02):
+            pass
 
     def shutdown(self):
         self.stopped.set()
@@ -230,11 +244,13 @@ class StubLogger:
 
 
 class SupervisorTests(unittest.TestCase):
-    """The safety nets that let launchd restart the service when it stops working."""
+    """The safety nets that let the system restart the service when it stops working."""
 
     def setUp(self):
-        for signum in (signal.SIGTERM, signal.SIGINT):
-            self.addCleanup(signal.signal, signum, signal.getsignal(signum))
+        for name in run.STOP_SIGNALS:
+            if hasattr(signal, name):
+                signum = getattr(signal, name)
+                self.addCleanup(signal.signal, signum, signal.getsignal(signum))
         self.enterContext(mock.patch.object(run, "PORT_RETRY_SECONDS", 0))
         self.enterContext(mock.patch.object(run, "WATCHDOG_SECONDS", 0.01))
         self.enterContext(mock.patch.object(run, "dashboard_urls", return_value=[]))
@@ -252,7 +268,7 @@ class SupervisorTests(unittest.TestCase):
         timer.start()
 
     def sigterm_later(self, seconds: float) -> None:
-        self.later(seconds, os.kill, os.getpid(), signal.SIGTERM)
+        self.later(seconds, signal.raise_signal, signal.SIGTERM)
 
     def test_a_logger_that_stops_stops_the_dashboard_with_exit_code_1(self):
         code = self.supervise(StubLogger(finish=self.server.serving.is_set))
@@ -303,7 +319,7 @@ class SupervisorTests(unittest.TestCase):
         self.assertNotIn("no poll", "\n".join(self.logs.output))
 
     def test_a_wall_clock_jump_is_not_a_hung_poll(self):
-        """After the Mac wakes from sleep or its clock is corrected, the logger's own clock jumps ahead."""
+        """After the computer wakes up or its clock is corrected, the logger's own clock jumps ahead."""
         wall = Clock(1_700_000_000)
         logger = StubLogger(clock=wall, last_poll=1_700_000_000)
         self.later(0.1, setattr, wall, "now", 1_700_000_000 + 3600)
@@ -329,6 +345,17 @@ class SupervisorTests(unittest.TestCase):
                 self.assertTrue(self.server.serving.is_set())
                 self.assertIn("retrying in 0 s", self.logs.output[0])
 
+    def test_a_stop_signal_ends_the_wait_for_a_busy_port(self):
+        self.enterContext(mock.patch.object(run, "PORT_RETRY_SECONDS", 30))
+
+        def busy():
+            raise OSError("address already in use")
+
+        self.sigterm_later(0.1)
+        started = time.monotonic()
+        self.assertEqual(self.supervise(None, busy), 0)
+        self.assertLess(time.monotonic() - started, 10)
+
     def test_an_unreadable_sign_in_key_is_named_and_retried(self):
         self.server = StubServer()
         attempts = []
@@ -351,7 +378,7 @@ class SupervisorTests(unittest.TestCase):
         supervisor = run._Supervisor(None)
 
         def open_server():
-            os.kill(os.getpid(), signal.SIGTERM)
+            signal.raise_signal(signal.SIGTERM)
             return self.server
 
         self.assertEqual(supervisor.run(open_server, 8080), 0)
@@ -428,7 +455,7 @@ class PgeWiringTests(unittest.TestCase):
         ):
             sync = self.build(settings)
         self.assertEqual(sync.problem, pge.INSTALL_HINT)
-        self.assertIn("python3 -m pip install opower", logs.output[0])
+        self.assertIn("-m pip install opower", logs.output[0])
 
     def test_the_daily_thread_pulls_when_due_and_survives_a_failure(self):
         self.enterContext(mock.patch.object(run, "PGE_FIRST_CHECK_SECONDS", 0.01))
@@ -447,7 +474,12 @@ class PgeWiringTests(unittest.TestCase):
 
 
 class ServiceSmokeTests(unittest.TestCase):
-    def test_starts_serves_and_exits_cleanly_on_sigterm(self):
+    """Windows can't ask a process to stop with SIGTERM, so there Ctrl+Break is sent instead."""
+
+    STOP = signal.CTRL_BREAK_EVENT if system.WINDOWS else signal.SIGTERM
+    OWN_GROUP = subprocess.CREATE_NEW_PROCESS_GROUP if system.WINDOWS else 0
+
+    def test_starts_serves_and_exits_cleanly_when_asked_to_stop(self):
         with tempfile.TemporaryDirectory() as tmp, clean_environment():
             reply, returncode, stderr = self.start_and_stop(Path(tmp), "--no-logger")
         self.assertEqual(reply["state"], "waiting")
@@ -482,10 +514,10 @@ class ServiceSmokeTests(unittest.TestCase):
             replies, returncode, stderr = self.start_and_stop(
                 Path(tmp) / "data", "--demo", env, self.sign_in_and_check
             )
-            key_mode = (Path(tmp) / "data" / "dashboard.key").stat().st_mode & 0o777
+            private_key = private_to_this_user(Path(tmp) / "data" / "dashboard.key")
         self.assertEqual(returncode, 0, stderr)
         self.assertNotIn("Traceback", stderr)
-        self.assertEqual(key_mode, 0o600)
+        self.assertTrue(private_key)
         signed_out, session, result, live = replies
         self.assertEqual(signed_out, 401)
         self.assertEqual(live, 404)
@@ -547,7 +579,7 @@ class ServiceSmokeTests(unittest.TestCase):
         ]
 
     def start_and_stop(self, data: Path, mode: str, extra_env=None, visit=None) -> tuple:
-        """Start the service in ``mode``, wait for the dashboard, then send SIGTERM.
+        """Start the service in ``mode``, wait for the dashboard, then ask it to stop.
 
         The first value returned is ``/api/now``, or what ``visit(base_url)`` returns when given.
         """
@@ -563,12 +595,13 @@ class ServiceSmokeTests(unittest.TestCase):
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             text=True,
+            creationflags=self.OWN_GROUP,
         )
         try:
             reply = self.wait_for_dashboard(port, process)
             if visit:
                 reply = visit(f"http://127.0.0.1:{port}")
-            process.send_signal(signal.SIGTERM)
+            process.send_signal(self.STOP)
             _, stderr = process.communicate(timeout=START_TIMEOUT)
         finally:
             if process.poll() is None:

@@ -1,0 +1,8 @@
+*
+!LICENSE
+!config.toml
+!docker/entrypoint.py
+!docker/healthcheck.py
+!solar_monitor
+**/.*
+**/__pycache__

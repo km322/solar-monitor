@@ -70,14 +70,19 @@ def _load_secret(path: Path) -> bytes:
     if len(secret) >= SECRET_BYTES:
         return secret
     secret = secrets.token_bytes(SECRET_BYTES)
+    write_private(path, secret)
+    return secret
+
+
+def write_private(path: Path, data: bytes) -> None:
+    """Write a file whole or not at all, readable only by this user."""
     temp = path.with_name(f".{path.name}-{secrets.token_hex(4)}")
     try:
         with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as handle:
-            handle.write(secret)
+            handle.write(data)
         os.replace(temp, path)
     finally:
         temp.unlink(missing_ok=True)
-    return secret
 
 
 def cookie_values(header: str | None, name: str) -> list[str]:
