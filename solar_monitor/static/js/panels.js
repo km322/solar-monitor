@@ -4,7 +4,7 @@ import { lowGlyph } from "./charts.js";
 import { $, el, icon, setChildren, setPressed } from "./dom.js";
 import { fmtKwh, fmtWatts, fmtWhen, isNum } from "./format.js";
 import { openPanel } from "./panel-dialog.js";
-import { badge, inkOn, panelFullScale, panelIcon, panelLook, panelMetricText, panelsAsOf, RAMP, renderHealth, STATUS, STATUS_ORDER } from "./panel-status.js";
+import { badge, panelFullScale, panelIcon, panelLook, panelMetricText, panelsAsOf, RAMP, renderHealth, STATUS, STATUS_ORDER } from "./panel-status.js";
 import * as roofEditor from "./roof-editor.js";
 import { directionName, serialsOf, startingRoof } from "./roof-layout.js";
 import { compass, drawRoof, isTight } from "./roof-map.js";
@@ -132,13 +132,12 @@ function roofTextPx(sections) {
 
 /** A panel at its place on the roof, with upright text. Small ones leave out the unit and have the badge beside the number. */
 function roofPanel(panel, section, look, isTall) {
-  const ink = look.kind === "lit" ? inkOn(look.fill) : "light";
   const note = look.note ? el("span", { className: `rp-note edge-${look.noteTone}`, text: look.note }) : null;
   return el(
     "button",
     {
       type: "button",
-      className: `rp ink-${ink}${look.ring}`,
+      className: `rp${look.ring}`,
       "data-sn": panel.sn,
       "aria-label": `Panel ${panel.number}, ${section.name}. ${look.label}`,
       onclick: () => openPanel(panel),

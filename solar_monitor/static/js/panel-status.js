@@ -202,12 +202,6 @@ function rampColor(t) {
   return `rgb(${a.map((v, k) => Math.round(v + (b[k] - v) * f)).join(",")})`;
 }
 
-/** The text color that reads best on a ramp color: "dark" or "light". */
-export function inkOn(fill) {
-  const [r, g, b] = fill.match(/\d+/g).map((part) => (part / 255) ** 2.2);
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.18 ? "dark" : "light";
-}
-
 /** A solar panel icon: face with a cell grid. kind: "lit" (fill = ramp), "zero" (slate) or "nodata" (hatched). */
 export function panelIcon(kind, fill) {
   const node = svgEl("svg", { viewBox: "0 0 60 84", preserveAspectRatio: "none", class: "panel-icon", "aria-hidden": "true", focusable: "false" });

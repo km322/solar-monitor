@@ -286,7 +286,7 @@ function panelButton(sn, where, onclick) {
     "button",
     {
       type: "button",
-      className: "rp ink-light",
+      className: "rp",
       title: sn,
       "data-sn": sn,
       "data-key": `panel-${sn}`,
@@ -600,7 +600,7 @@ function dragPanel(node) {
   return {
     onStart() {
       const [width, height] = [node.offsetWidth, node.offsetHeight];
-      ghost.className = "rp ink-light re-ghost";
+      ghost.className = "rp re-ghost";
       ghost.style.cssText = `--w:${width}px;--h:${height}px`;
       root.append(ghost);
       node.classList.add("is-dragged");
