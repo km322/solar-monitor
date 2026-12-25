@@ -14,7 +14,7 @@ Compared with the version for a Mac, Windows PC, Linux computer or Docker, the b
 - only US, Canadian and Mexican time zones that are whole hours from UTC;
 - a history of its own. It starts empty, and one made by the computer version can't be copied to it.
 
-It keeps the energy of every hour, and of every panel on every day, for over ten years (at least eight in the worst case), and single 5-minute readings for one to four weeks.
+It keeps the energy of every hour, and of every panel on every day, for over ten years (at least eight in the worst case), and single 5-minute readings for one to four weeks. **Replay a day** needs those readings: it goes back about three weeks with 20 panels and 8 days with 48.
 
 ## What to buy
 

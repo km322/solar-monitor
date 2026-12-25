@@ -14,6 +14,7 @@ Routes:
 * ``/api/history?range=day|week|month|year|lifetime&date=YYYY-MM-DD``: History charts.
 * ``/api/panels``: Panels screen.
 * ``/api/panels/<serial>``: one panel's 7-day history and today's power curve.
+* ``/api/timelapse?date=YYYY-MM-DD``: every panel's power and energy through one day, to replay it.
 * ``/api/roof``: the roof drawing of the Panels screen, ``{"layout": <object or null>}``; a ``POST``
   of the same JSON replaces it, and null removes it (``roof``).
 * ``/api/session``: whether the Troubleshoot window can run a check,
@@ -55,13 +56,14 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import Future
-from datetime import date, datetime
+from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 from zoneinfo import ZoneInfo
 
 from . import __version__, api, auth, billing, roof, store, system
+from .energy import local_date
 from .pge_sync import Conflict, PgeSync
 
 log = logging.getLogger("solar_monitor.web")
@@ -198,21 +200,30 @@ class SharedRun:
         return future.result()
 
 
+def parse_date(query: dict[str, list[str]], today: date) -> date:
+    """The ``date`` (default and maximum: today) of a request.
+
+    Raises ``ValueError`` with a message for the client when it is invalid.
+    """
+    try:
+        day = date.fromisoformat((query.get("date") or [today.isoformat()])[0])
+    except ValueError:
+        raise ValueError("date must be YYYY-MM-DD") from None
+    if day < EARLIEST_DATE:
+        raise ValueError(f"date must be on or after {EARLIEST_DATE.isoformat()}")
+    return min(day, today)
+
+
 def parse_history_query(query: dict[str, list[str]], today: date) -> tuple[str, date]:
-    """The ``range`` (default ``day``) and anchor ``date`` (default and maximum: today) of a History request.
+    """The ``range`` (default ``day``) and anchor ``date`` (see ``parse_date``) of a History request.
 
     Raises ``ValueError`` with a message for the client when either is invalid.
     """
+    anchor = parse_date(query, today)
     range_kind = (query.get("range") or ["day"])[0]
-    try:
-        anchor = date.fromisoformat((query.get("date") or [today.isoformat()])[0])
-    except ValueError:
-        raise ValueError("date must be YYYY-MM-DD") from None
     if range_kind not in api.RANGES:
         raise ValueError(f"range must be one of {', '.join(api.RANGES)}")
-    if anchor < EARLIEST_DATE:
-        raise ValueError(f"date must be on or after {EARLIEST_DATE.isoformat()}")
-    return range_kind, min(anchor, today)
+    return range_kind, anchor
 
 
 class DashboardServer(ThreadingHTTPServer):
@@ -533,6 +544,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return 404, {"error": "not found"}
         now_ts = int(self.server.clock())
         tz = self.server.tz
+        today = local_date(now_ts, tz)
         conn = self._open_readonly()
         try:
             if path == "/api/now":
@@ -546,7 +558,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     pge.status if pge is not None else None,
                 )
             if path == "/api/history":
-                today = datetime.fromtimestamp(now_ts, tz).date()
                 try:
                     range_kind, anchor = parse_history_query(query, today)
                 except ValueError as error:
@@ -557,6 +568,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if path.startswith("/api/panels/"):
                 detail = api.panel_detail(conn, path[len("/api/panels/") :], tz, now_ts)
                 return (200, detail) if detail else (404, {"error": "unknown panel"})
+            if path == "/api/timelapse":
+                try:
+                    day = parse_date(query, today)
+                except ValueError as error:
+                    return 400, {"error": str(error)}
+                return 200, api.timelapse(conn, day, tz, now_ts)
             if path == "/api/pge":
                 status = self.server.pge.status()
                 return 200, api.pge_report(conn, tz, now_ts, status, self.server.household)

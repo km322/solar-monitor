@@ -49,18 +49,26 @@ struct Site {
     }
 };
 
-/// A browser that leaves before the first piece of an answer.
+/// A browser that leaves before the first piece of an answer. The lock must be free between the parts of a long one.
 class LeavingBrowser final : public FakeResponse {
    public:
+    explicit LeavingBrowser(const FakeLock& lock) : lock_(lock) {}
     bool write(std::string_view) override { return false; }
-    void allow_more_time() override { ++days; }
-    int days = 0;
+    void allow_more_time() override {
+        EXPECT(lock_.taken == 0);
+        ++parts;
+    }
+    int parts = 0;
+
+   private:
+    const FakeLock& lock_;
 };
 
 void test_unset_clock() {
     Site site;
     site.clock.set_ = false;
-    for (const char* path : {"/api/now", "/api/live", "/api/history", "/api/panels", "/api/panels/x"}) {
+    for (const char* path :
+         {"/api/now", "/api/live", "/api/history", "/api/panels", "/api/panels/x", "/api/timelapse"}) {
         EXPECT(site.get(path).status == 503);
     }
     EXPECT(site.get("/api/nothing").status == 404);
@@ -145,9 +153,29 @@ void test_csv() {
     EXPECT(whole.body.substr(0, 6) == "start,");
     EXPECT(site.get("/export/other.csv").status == 404);
 
-    LeavingBrowser browser;
+    LeavingBrowser browser(site.lock);
     site.ask(browser, Method::kGet, "/export/hours.csv");
-    EXPECT(browser.days > 0 && browser.days < 10);
+    EXPECT(browser.parts > 0 && browser.parts < 10);
+}
+
+void test_timelapse() {
+    Site site;
+    const auto midnight = static_cast<uint32_t>(site.settings.zone->day_start(site.clock.now()));
+    site.history.panels.resize(1);
+    site.history.readings.resize(100);
+    for (uint32_t i = 0; i < 100; ++i) {
+        solar::ReadingRecord& reading = site.history.readings[i];
+        reading.panel_count = 1;
+        reading.panels[0].measured = reading.polled = midnight + i * solar::Timelapse::kFrameSeconds;
+    }
+    const FakeResponse whole = site.get("/api/timelapse?date=2999-01-01");
+    EXPECT(whole.status == 200 && whole.type == "application/json" && whole.cache_control == "no-store");
+    EXPECT(whole.body.find("{\"t\": " + std::to_string(midnight + 99 * 300)) != std::string::npos);
+    EXPECT(site.get("/api/timelapse?date=1999-12-31").status == 400);
+
+    LeavingBrowser browser(site.lock);
+    site.ask(browser, Method::kGet, "/api/timelapse");
+    EXPECT(browser.parts > 0 && browser.parts < 50);
 }
 
 void test_roof() {
@@ -195,5 +223,6 @@ int main() {
     test_old_cookies_while_the_clock_is_not_set();
     test_sign_in_form_that_is_too_long();
     test_csv();
+    test_timelapse();
     test_roof();
 }

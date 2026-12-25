@@ -2,12 +2,12 @@
 
 import { chartLegend, columnChart, energySeries, legend, NARROW_CHART_PX, partialBuckets, SERIES, WEEKDAY_SHORT } from "./charts.js";
 import { $, setPressed } from "./dom.js";
-import { fmtKwh, fmtLongDay, fmtMoney, fmtWhen, isNum, isoDate, LOCALE, median, midDate, parseLocalDate, RANGE_WORDS } from "./format.js";
+import { fmtKwh, fmtLongDay, fmtMoney, fmtWhen, isNum, isoDate, LOCALE, median, midDate, RANGE_WORDS } from "./format.js";
 import { energyTooltipRows, renderEnergyTable, renderTotals, scaleInfo } from "./energy.js";
 import { isFilled } from "./filled.js";
 import { hasMoney, moneyInfo, moneyTooltipRows, renderMoneyTable, renderMoneyTotals } from "./money.js";
 import { fetchWithNow, getJSON, loadHistMode, offlineCutoffTs, saveHistMode, serverNow, state } from "./state.js";
-import { closePopover, infoButton, reportLoadError, scalePill, setBanner, setSiteName } from "./ui.js";
+import { closePopover, dayTitle, infoButton, reportLoadError, scalePill, setBanner, setSiteName } from "./ui.js";
 
 const capitalize = (word) => word[0].toUpperCase() + word.slice(1);
 const chartTitle = (range, mode) => `${mode === "money" ? "Cost" : "Energy"} by ${RANGE_WORDS[range].piece}`;
@@ -16,8 +16,6 @@ const MONEY_KEYS = ["without_solar", "net_cost"];
 const LOW_DAY_SHARE = 0.5;
 /** Low days are only marked when at least this many complete days set the normal. */
 const MIN_NORMAL_DAYS = 4;
-/** Below this width the History title uses the short date. */
-const PHONE_PX = 640;
 let historyRequest = 0;
 /** The range and anchor on screen, so the 60 s refresh does not dim the view. */
 let shownPeriod = null;
@@ -103,10 +101,7 @@ function labeledHistory(raw, mode) {
 
 function historyTitle(raw) {
   if (raw.range === "lifetime") return state.lifetimeSince ? `Since ${state.lifetimeSince}` : "All years";
-  if (raw.range === "day" && window.innerWidth < PHONE_PX) {
-    return parseLocalDate(raw.anchor).toLocaleDateString(LOCALE, { weekday: "short", month: "short", day: "numeric", year: "numeric" });
-  }
-  return raw.title;
+  return raw.range === "day" ? dayTitle(raw.title, raw.anchor) : raw.title;
 }
 
 /** Render the loaded period: pager, unit toggle (only with money), tiles, chart and table. */

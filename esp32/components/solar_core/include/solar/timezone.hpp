@@ -36,6 +36,8 @@ std::string_view month_name(int month);
 using DateText = Text<12>;
 /// "2026-11-05".
 DateText to_iso(Date date);
+/// "Thursday, November 5, 2026".
+Text<48> long_date(Date date);
 /// YYYY-MM-DD, if it is a real date.
 std::optional<Date> parse_iso_date(std::string_view text);
 

@@ -137,25 +137,25 @@ void test_reopening_writes_nothing() {
     EXPECT(flash.operations() == operations);
 }
 
-void test_panel_power() {
-    struct Points final : PowerPoints {
-        void on_power(Time time, std::optional<int32_t> power_kw) override {
-            points[time] = power_kw.value_or(0);
-        }
-        std::map<Time, int32_t> points;
-    };
+void test_visit_readings() {
     SimFlash flash(48);
     const auto store = open(flash);
     const std::vector<Poll> polls = MadeHouse(3).polls(day_time(0, 8), day_time(2, 15));
     add(*store, polls);
-    std::map<Time, int32_t> expected;
+    std::map<Time, int32_t> expected, found;
     for (const Poll& poll : polls) {
         if (poll.readings.panel_count < 3 || poll.time - 45 < day_time(2)) continue;
         expected[poll.time - 45] = *poll.readings.panels[2].power_kw;
     }
-    Points found;
-    store->panel_power(store->panel(2).id, day_time(2), found);
-    EXPECT(expected.size() > 80 && found.points == expected);
+    store->visit_readings(day_time(2), ReadingVisit([&](const ReadingRecord& reading) {
+        if (reading.panel_count == 3 && reading.panels[2].measured >= day_time(2)) {
+            found[reading.panels[2].measured] = *reading.panels[2].power_kw;
+        }
+        return found.size() < 50;
+    }));
+    EXPECT(expected.size() > 80 && found.size() == 50);
+    EXPECT(std::equal(found.begin(), found.end(), expected.begin()));
+    EXPECT(!store->readings_gone_before());
 }
 
 void test_below_zero() {
@@ -228,6 +228,16 @@ void test_an_id_is_used_again() {
     const uint8_t id = store->panel(index).id;
     EXPECT(store->panel(index).first_seen > day_time(2, 11));
     EXPECT(!store->panel_day(id, day_time(1)).reported && store->panel_day(id, day_time(3)).kwh > kOne);
+    int readings = 0;
+    store->visit_readings(day_time(0), ReadingVisit([&](const ReadingRecord& reading) {
+        for (int i = 0; i < reading.panel_count; ++i) {
+            if (reading.panels[i].id != id) continue;
+            EXPECT(reading.panels[i].measured >= store->panel(index).first_seen);
+            ++readings;
+        }
+        return true;
+    }));
+    EXPECT(readings > 30);
     expect_same(*store, *open(flash));
 }
 
@@ -469,7 +479,7 @@ int main() {
     test_empty();
     test_answers();
     test_reopening_writes_nothing();
-    test_panel_power();
+    test_visit_readings();
     test_below_zero();
     test_hosts();
     test_an_id_is_used_again();

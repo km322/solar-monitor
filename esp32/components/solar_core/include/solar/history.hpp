@@ -57,12 +57,24 @@ struct PanelDay {
     bool reported = false;  ///< it had a reading that day
 };
 
-class PowerPoints {
+class ReadingVisitor {
    public:
-    virtual void on_power(Time time, std::optional<int32_t> power_kw) = 0;
+    /// False: no more of them.
+    virtual bool on_reading(const ReadingRecord& reading) const = 0;
 
    protected:
-    ~PowerPoints() = default;
+    ~ReadingVisitor() = default;
+};
+
+/// A visitor made of a function.
+template <class Visit>
+class ReadingVisit final : public ReadingVisitor {
+   public:
+    explicit ReadingVisit(Visit visit) : visit_(visit) {}
+    bool on_reading(const ReadingRecord& reading) const override { return visit_(reading); }
+
+   private:
+    Visit visit_;
 };
 
 /// What the answers need from the stored history.
@@ -91,8 +103,10 @@ class HistoryReader {
     virtual PanelDay panel_day(uint8_t id, Time midnight) const = 0;
     /// Of the days that start at or after `from`.
     virtual PanelPeaks panel_peaks(Time from) const = 0;
-    /// Oldest first.
-    virtual void panel_power(uint8_t id, Time from, PowerPoints& points) const = 0;
+    /// Every stored reading that may have a panel measured at `from` or later, oldest first; some without one too.
+    virtual void visit_readings(Time from, const ReadingVisitor& visitor) const = 0;
+    /// The oldest stored reading, when there were older ones that are gone.
+    virtual std::optional<Time> readings_gone_before() const = 0;
 
     /// The first day that starts after `after`, which moves on to it; null at the end. Valid while the lock is
     /// held.

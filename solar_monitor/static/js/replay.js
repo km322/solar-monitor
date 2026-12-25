@@ -1,0 +1,201 @@
+/** The replay on the Panels screen: one day of every panel, 5 minutes at a time, with a clock to play or to slide. */
+
+import { $, el, icon } from "./dom.js";
+import { fmtHourTs, fmtTime, isoDate } from "./format.js";
+import { panelFullScale, panelMetricText, valueLook } from "./panel-status.js";
+import { fetchWithNow, serverNow, state } from "./state.js";
+import { daySteps, hourMarks, powerCurve, stepAt } from "./timelapse.js";
+import { dayTitle, reportLoadError, setBanner, setSiteName } from "./ui.js";
+
+/** Milliseconds for each step of 5 minutes: a day of sun plays in about 20 seconds. */
+const STEP_MS = 140;
+
+/** The day that shows, as the server sent it; null while the replay is closed. */
+let day = null;
+/** The date to load next: the chosen one, also after it could not be loaded. Null is today. */
+let wanted = null;
+let steps = [];
+/** The step that shows; undefined on a day without readings. */
+let shown;
+let timer = null;
+let lastRequest = 0;
+let drawPanels;
+/** Shows other values on the drawn panels. */
+let repaint;
+let onClosed;
+
+export const isOpen = () => day !== null;
+
+/**
+ * Load the wanted day. The one that shows already keeps its moment and goes on playing; another one starts paused at its
+ * end. Before today's first reading the replay opens on the last day that has some.
+ */
+export async function load() {
+  const request = ++lastRequest;
+  const view = $("view-panels");
+  if (!day || wanted !== day.date) view.setAttribute("aria-busy", "true");
+  try {
+    const { data, now } = await fetchWithNow(`/api/timelapse${wanted ? `?date=${wanted}` : ""}`);
+    if (request !== lastRequest) return;
+    if (!day && !data.frames.length && data.prev) {
+      wanted = data.prev;
+      return load();
+    }
+    if (now) state.now = now;
+    setSiteName(state.now);
+    setBanner("");
+    if (!day || data.date !== day.date) {
+      pause();
+      shown = undefined;
+    }
+    day = data;
+    wanted = day.date;
+    steps = daySteps(day);
+    redraw();
+  } finally {
+    if (request === lastRequest) view.removeAttribute("aria-busy");
+  }
+}
+
+async function open() {
+  await load();
+  $("panels-shown").scrollIntoView();
+  $(steps.length ? "replay-play" : "replay-close").focus({ preventScroll: true });
+}
+
+function close() {
+  pause();
+  lastRequest++;
+  day = wanted = null;
+  $("view-panels").removeAttribute("aria-busy");
+  $("panels-shown").classList.remove("is-replay");
+  onClosed();
+  $("replay-open").focus();
+}
+
+/** Draw the day again, for example for another width or color choice, at the moment that shows. */
+export function redraw() {
+  $("panels-shown").classList.add("is-replay");
+  $("replay-title").textContent = dayTitle(day.title, day.date);
+  $("replay-prev").disabled = !day.prev;
+  $("replay-next").disabled = !day.next;
+  showDate();
+  $("replay-empty").hidden = steps.length > 0;
+  $("replay-clock").hidden = !steps.length;
+  const readings = { panels: steps.flatMap((step) => step.panels), scale: day.scale };
+  const fullScale = panelFullScale(readings, state.metric);
+  const lookOf = (panel) => valueLook(panel, state.metric, fullScale, state.metric === "today" ? "so far" : "then");
+  repaint = drawPanels(day.panels, fullScale, lookOf);
+  if (!steps.length) return;
+  drawClock(panelFullScale(readings, "power") * day.panels.length);
+  show(stepAt(steps, shown?.t));
+}
+
+/** Leaves the date alone while someone is typing one: browsers report every part of it as a change. */
+function showDate() {
+  const input = $("replay-date");
+  if (input === document.activeElement) return;
+  input.min = day.first;
+  input.max = isoDate(new Date(serverNow() * 1000));
+  input.value = day.date;
+}
+
+/** The slider's length, the curve behind it and the hours below. top: the power at the curve's full height. */
+function drawClock(top) {
+  $("replay-slider").max = steps.length - 1;
+  const { line, area } = powerCurve(steps, top);
+  $("replay-line").setAttribute("d", line);
+  $("replay-area").setAttribute("d", area);
+  $("replay-hours").replaceChildren(...hourMarks(steps).map(({ t, at }) => el("span", { text: fmtHourTs(t), style: `left:${at}%` })));
+}
+
+/** "3.43 kW" or "14.49 kWh", or "--" when it is not known. */
+function amount(value, metric) {
+  if (value === null) return "--";
+  const { num, unit } = panelMetricText(value, metric);
+  return `${num} ${unit}`;
+}
+
+function show(step) {
+  shown = step;
+  const time = fmtTime(step.t);
+  $("replay-slider").value = steps.indexOf(step);
+  $("replay-slider").setAttribute("aria-valuetext", time);
+  $("replay-time").textContent = time;
+  $("replay-power").textContent = amount(step.power_w, "power");
+  $("replay-energy").textContent = amount(step.energy_kwh, "today");
+  repaint(step.panels);
+}
+
+const isAtEnd = () => shown === steps.at(-1);
+
+/** On a phone the player can cover the panels: scroll until it doesn't, or until they reach the top of the screen. */
+function uncoverPanels() {
+  const { top, bottom } = $("all-panels").getBoundingClientRect();
+  const covered = bottom - $("replay-player").getBoundingClientRect().top;
+  window.scrollBy(0, Math.max(0, Math.min(covered, top)));
+}
+
+function play() {
+  uncoverPanels();
+  if (isAtEnd()) show(steps[0]);
+  timer = setInterval(() => (isAtEnd() ? pause() : show(steps[steps.indexOf(shown) + 1])), STEP_MS);
+  showPlaying();
+}
+
+function pause() {
+  clearInterval(timer);
+  timer = null;
+  showPlaying();
+}
+
+function goTo(step) {
+  pause();
+  uncoverPanels();
+  show(step);
+}
+
+/** Go to where the curve was clicked. Most browsers have done so already, but on an iPhone only the knob can be dragged. */
+function goToClick({ clientX }) {
+  const { left, width } = $("replay-curve").getBoundingClientRect();
+  const share = Math.max(0, Math.min(1, (clientX - left) / width));
+  const index = Math.round(share * (steps.length - 1));
+  if (Math.abs(index - steps.indexOf(shown)) > 1) goTo(steps[index]);
+}
+
+function showPlaying() {
+  const button = $("replay-play");
+  button.replaceChildren(icon(timer ? "pause" : "play"));
+  button.setAttribute("aria-label", timer ? "Pause" : "Play");
+}
+
+/**
+ * Wire the replay's controls. draw(panels, fullScale, lookOf) draws the panels and returns repaint(panels), which only
+ * shows other values on them; onClose runs after the replay closes.
+ */
+export function init(draw, onClose) {
+  drawPanels = draw;
+  onClosed = onClose;
+  showPlaying();
+  const go = (date) => {
+    wanted = date;
+    load().catch(reportLoadError);
+  };
+  const dateInput = $("replay-date");
+  const isDate = () => dateInput.value && dateInput.validity.valid;
+  dateInput.addEventListener("change", () => {
+    if (isDate()) go(dateInput.value);
+  });
+  dateInput.addEventListener("blur", () => {
+    if (!isDate()) dateInput.value = day.date;
+  });
+  $("replay-prev").addEventListener("click", () => go(day.prev));
+  $("replay-next").addEventListener("click", () => go(day.next));
+  $("replay-open").addEventListener("click", () => open().catch(reportLoadError));
+  $("replay-close").addEventListener("click", close);
+  $("replay-play").addEventListener("click", () => (timer ? pause() : play()));
+  $("replay-slider").addEventListener("input", (event) => goTo(steps[event.target.value]));
+  $("replay-slider").addEventListener("click", goToClick);
+  window.addEventListener("hashchange", pause);
+  document.addEventListener("visibilitychange", pause);
+}

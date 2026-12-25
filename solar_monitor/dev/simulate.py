@@ -3,8 +3,10 @@
 Readings are produced in the PVS's own response shapes and stored through
 ``store.record_poll``, the same path the real logger uses. The demo includes:
 
-* 16 panels with slightly different orientation, two shaded in the afternoon,
-* day-to-day cloud cover and a seasonal day length (southern California),
+* 16 panels, ten on the house and six on a garage that faces west and peaks later,
+  two of those shaded in the afternoon,
+* passing clouds, more on some days than on others, and a seasonal day length
+  (southern California),
 * a home load with morning and evening peaks,
 * a 6-hour Wi-Fi outage 10 days ago (shows as an "estimated" gap),
 * one panel that stopped producing 3 days ago (red) and one that stopped
@@ -35,6 +37,8 @@ PANEL_COUNT = 16
 PANEL_PEAK_KW = 0.33
 DEAD_PANEL = 5
 SILENT_PANEL = 11
+GARAGE_PANELS = range(10, 16)
+WEST_LEAN = 0.2
 SHADED_PANELS = (14, 15)
 DEMO_HOST = "192.168.1.50"
 SEED = 7
@@ -48,17 +52,26 @@ def _iso(ts: int) -> str:
     return datetime.fromtimestamp(ts, UTC).strftime(MSMT_FORMAT)
 
 
-def _sun_factor(ts: int, tz: ZoneInfo, shift_hours: float = 0.0) -> float:
-    """Clear-sky output fraction (0-1) for a moment, with a seasonal day length."""
+def _sun_factor(ts: int, tz: ZoneInfo, lean: float) -> float:
+    """Clear-sky output fraction (0-1) for a moment, with a seasonal day length.
+
+    ``lean`` is 1 for a panel that peaks at noon, and more for one that faces west and peaks later.
+    """
     local = datetime.fromtimestamp(ts, tz)
     day_of_year = local.timetuple().tm_yday
     day_length = 12 + 2.2 * math.sin(2 * math.pi * (day_of_year - 80) / 365)
     noon = 12.75 if local.dst() else 11.75
-    hour = local.hour + local.minute / 60 - shift_hours
+    hour = local.hour + local.minute / 60
     x = (hour - (noon - day_length / 2)) / day_length
     if not 0 < x < 1:
         return 0.0
-    return math.sin(math.pi * x) ** 1.4
+    return math.sin(math.pi * x**lean) ** 1.4
+
+
+def _light_through_clouds(ts: int, day_share: float) -> float:
+    """The share of the sunlight that gets through now, on a day when ``day_share`` of it does on average."""
+    hours = ts / 3600
+    return day_share + day_share * (1 - day_share) * math.sin(5 * hours) * math.sin(1.7 * hours)
 
 
 def _home_load_kw(ts: int, tz: ZoneInfo, rng: random.Random) -> float:
@@ -96,8 +109,8 @@ def generate(db_path: Path, days: int, tz_name: str, end_ts: int | None = None) 
         day_key = datetime.fromtimestamp(ts, tz).date()
         if day_key not in clouds:
             clouds[day_key] = rng.choice([1.0, 1.0, 1.0, 0.95, 0.85, 0.6, 0.35])
-        cloud = clouds[day_key] * rng.uniform(0.96, 1.0)
-        inverters, total_kw = _panel_readings(panels, ts, tz, cloud, fault_start)
+        light = _light_through_clouds(ts, clouds[day_key]) * rng.uniform(0.96, 1.0)
+        inverters, total_kw = _panel_readings(panels, ts, tz, light, fault_start)
         load_kw = _home_load_kw(ts, tz, rng)
         counters.add(total_kw, load_kw)
 
@@ -135,7 +148,7 @@ def _make_panels(rng: random.Random) -> list[dict]:
     return [
         {
             "sn": _serial(i),
-            "shift": rng.uniform(-0.6, 0.6),
+            "lean": rng.uniform(0.97, 1.03) + (WEST_LEAN if i in GARAGE_PANELS else 0),
             "scale": rng.uniform(0.93, 1.03),
             "lifetime": 4800 + rng.uniform(0, 300),
         }
@@ -144,7 +157,7 @@ def _make_panels(rng: random.Random) -> list[dict]:
 
 
 def _panel_readings(
-    panels: list[dict], ts: int, tz: ZoneInfo, cloud: float, fault_start: int
+    panels: list[dict], ts: int, tz: ZoneInfo, light: float, fault_start: int
 ) -> tuple[list[dict], float]:
     """Advance every panel by one step. Returns the reporting inverters and the total kW.
 
@@ -155,7 +168,7 @@ def _panel_readings(
     inverters = []
     total_kw = 0.0
     for index, panel in enumerate(panels):
-        kw = PANEL_PEAK_KW * panel["scale"] * cloud * _sun_factor(ts, tz, panel["shift"])
+        kw = PANEL_PEAK_KW * panel["scale"] * light * _sun_factor(ts, tz, panel["lean"])
         if index in SHADED_PANELS and hour >= 14:
             kw *= 0.45
         if index == DEAD_PANEL and ts >= fault_start:

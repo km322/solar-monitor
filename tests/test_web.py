@@ -117,7 +117,7 @@ class WebTests(unittest.TestCase):
     def test_static_files_are_revalidated_and_api_answers_are_never_cached(self):
         for path in ("/", "/static/app.js", "/static/style.css"):
             self.assertEqual(self.get(path)[1]["Cache-Control"], "no-cache", path)
-        for path in ("/api/now", "/api/history", "/api/panels", "/api/nothing"):
+        for path in ("/api/now", "/api/history", "/api/panels", "/api/timelapse", "/api/nothing"):
             self.assertEqual(self.get(path)[1]["Cache-Control"], "no-store", path)
 
     def test_static_path_traversal_is_blocked(self):
@@ -183,6 +183,23 @@ class WebTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(detail["sn"], sn)
         self.assertEqual(self.get("/api/panels/nope")[0], 404)
+
+    def test_the_timelapse_of_a_day(self):
+        for query, day, following in (
+            ("", "2026-11-20", None),
+            ("?date=2999-01-01", "2026-11-20", None),
+            ("?date=2026-11-19", "2026-11-19", "2026-11-20"),
+        ):
+            with self.subTest(query=query):
+                status, data = self.get_json(f"/api/timelapse{query}")
+                self.assertEqual((status, data["date"], data["next"]), (200, day, following))
+                self.assertGreater(len(data["frames"]), 50)
+
+    def test_the_timelapse_refuses_the_dates_history_refuses(self):
+        for day in ("not-a-date", "2026-02-30", "1999-12-31", "0001-01-15"):
+            answer = self.get_json(f"/api/timelapse?date={day}")
+            self.assertEqual(answer, self.get_json(f"/api/history?date={day}"), day)
+            self.assertEqual(answer[0], 400, day)
 
     def test_write_methods_are_not_supported(self):
         for method in ("POST", "PUT", "DELETE", "PATCH"):
@@ -627,6 +644,19 @@ class JsonContractTests(unittest.TestCase):
         for point in data["today_curve"]:
             self.assertKeys(point, {"t", "w"})
 
+    def test_timelapse(self):
+        for base in (DEMO, EMPTY):
+            data = self.get_json("/api/timelapse", base)
+            self.assertKeys(data, {"date", "title", "first", "prev", "next", "panels", "frames", "scale"})
+            self.assertKeys(data["scale"], {"power_w_max", "today_kwh_max"})
+            self.assertEqual(bool(data["frames"]), base == DEMO)
+            for panel in data["panels"]:
+                self.assertKeys(panel, {"sn", "number"})
+            for frame in data["frames"]:
+                self.assertKeys(frame, {"t", "power_w", "energy_kwh"})
+                self.assertEqual(len(frame["power_w"]), simulate.PANEL_COUNT)
+                self.assertEqual(len(frame["energy_kwh"]), simulate.PANEL_COUNT)
+
 
 def module_file(name: str) -> Path | None:
     """The source file of package module ``name``, or None if it is not a module of the package."""
@@ -792,7 +822,14 @@ class SignInTests(unittest.TestCase):
                 status, headers, body = self.get(path, method=method)
                 self.assertEqual((status, headers["Location"]), (303, "/login"), (method, path))
                 self.assertEqual(body, b"", path)
-            for path in ("/api/now", "/api/history", "/api/panels", "/api/panels/x", "/api/session"):
+            for path in (
+                "/api/now",
+                "/api/history",
+                "/api/panels",
+                "/api/panels/x",
+                "/api/timelapse",
+                "/api/session",
+            ):
                 status, headers, body = self.get(path, method=method)
                 self.assertEqual(status, 401, (method, path))
                 self.assertEqual(headers["Cache-Control"], "no-store", path)
@@ -821,7 +858,14 @@ class SignInTests(unittest.TestCase):
         self.assertIn("SameSite=Lax", cookie)
         self.assertNotIn("Max-Age", cookie)
         session = cookie.split(";", 1)[0]
-        for path in ("/", "/static/app.js", "/api/now", "/api/history?range=week", "/api/panels"):
+        for path in (
+            "/",
+            "/static/app.js",
+            "/api/now",
+            "/api/history?range=week",
+            "/api/panels",
+            "/api/timelapse",
+        ):
             self.assertEqual(self.get(path, session)[0], 200, path)
         self.assertEqual(
             json.loads(self.get("/api/session", session)[2]),

@@ -44,6 +44,9 @@ export const fmtShortDay = (date) => date.toLocaleDateString(LOCALE, { month: "s
 /** "Friday, Nov 20". */
 export const fmtLongDay = (date) => date.toLocaleDateString(LOCALE, { weekday: "long", month: "short", day: "numeric" });
 
+/** "Fri, Nov 20, 2026". */
+export const fmtFullDay = (date) => date.toLocaleDateString(LOCALE, { weekday: "short", month: "short", day: "numeric", year: "numeric" });
+
 const isSameDay = (ts, nowTs) => new Date(ts * 1000).toDateString() === new Date(nowTs * 1000).toDateString();
 
 /** "today at 10:08 AM", or "Nov 26 at 10:08 AM" when ts is not on nowTs's day. */

@@ -2,6 +2,10 @@
 
 import { $, el, icon, setChildren } from "./dom.js";
 import { isFilled } from "./filled.js";
+import { fmtFullDay, parseLocalDate } from "./format.js";
+
+/** Below this width a day's title is the short one. */
+const PHONE_PX = 640;
 
 const tooltip = $("tooltip");
 const popover = $("popover");
@@ -261,6 +265,9 @@ export function dataTable({ head, rows, foot = null }) {
     foot ? el("tfoot", {}, row(foot)) : null,
   ]);
 }
+
+/** The server's title of a day ("Friday, November 20, 2026"), or a short one on a phone. */
+export const dayTitle = (title, iso) => (window.innerWidth < PHONE_PX ? fmtFullDay(parseLocalDate(iso)) : title);
 
 export function setBanner(message) {
   const banner = $("banner");

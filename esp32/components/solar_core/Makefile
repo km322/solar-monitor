@@ -35,7 +35,8 @@ $(BUILD)/libsolar_core.a: $(OBJECTS)
 $(BUILD)/test_%: tests/test_%.cpp $(SUPPORT) $(BUILD)/libsolar_core.a
 	$(CXX) $(FLAGS) $(CXXFLAGS) $(SANITIZE) $< -L$(BUILD) -lsolar_core -o $@
 
-$(BUILD)/dashboard_files.inc: ../../tools/embed_dashboard.py $(shell find ../../../solar_monitor/static -type f)
+$(BUILD)/dashboard_files.inc: ../../tools/embed_dashboard.py ../../../solar_monitor/__init__.py \
+		$(shell find ../../../solar_monitor/static -type f)
 	python3 $< $(BUILD)
 
 $(BUILD)/host: tests/host.cpp $(SUPPORT) $(BUILD)/dashboard_files.inc $(BUILD)/libsolar_core.a

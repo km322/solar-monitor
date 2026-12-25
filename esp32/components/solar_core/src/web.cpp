@@ -14,6 +14,7 @@ constexpr std::string_view kPanel = "/api/panels/";
 constexpr std::string_view kExport = "/export/";
 constexpr std::string_view kPublicFiles[] = {"/static/style.css", "/static/icon.svg", "/static/apple-touch-icon.png"};
 constexpr std::string_view kRoof = "/api/roof";
+constexpr std::string_view kTimelapse = "/api/timelapse";
 constexpr std::string_view kPostPaths[] = {"/login", "/logout", "/api/check", kRoof};
 constexpr std::string_view kNoRoof = R"({"layout": null})";
 constexpr size_t kPathBytes = 128;
@@ -22,6 +23,12 @@ constexpr char kClockNotSet[] = "the clock is not set yet";
 template <size_t N>
 bool contains(const std::string_view (&list)[N], std::string_view text) {
     return std::find(std::begin(list), std::end(list), text) != std::end(list);
+}
+
+/// What comes after the "?".
+std::string_view query_of(const Request& request) {
+    const size_t question = request.target.find('?');
+    return question == std::string_view::npos ? "" : request.target.substr(question + 1);
 }
 
 void send_roof(Response& response, std::string_view layout) {
@@ -65,6 +72,8 @@ void Dashboard::answer_get(const Request& request, std::string_view path, Respon
     } else if (path == kRoof) {
         const std::string_view saved = roof_.load();
         send_roof(response, check_roof(saved) == Roof::kLayout ? saved : kNoRoof);
+    } else if (path == kTimelapse) {
+        send_timelapse(request, response);
     } else if (starts_with(path, kApi)) {
         answer_api(request, path, response);
     } else if (starts_with(path, kExport)) {
@@ -118,11 +127,8 @@ void Dashboard::answer_api(const Request& request, std::string_view path, Respon
     const Guard guard(lock_);
     const ApiContext context{history_, *settings_.zone, logger_.status(), settings_.site_name.view(), clock_.now()};
     if (is_history) {
-        const size_t question = request.target.find('?');
         HistoryQuery query;
-        const char* error =
-            parse_history_query(question == std::string_view::npos ? "" : request.target.substr(question + 1),
-                                context.zone.date(context.now), query);
+        const char* error = parse_history_query(query_of(request), context.zone.date(context.now), query);
         if (error) return send_json_error(response, 400, error);
         begin();
         write_history(json, context, query);
@@ -207,6 +213,29 @@ void Dashboard::send_csv(Response& response, std::string_view name) const {
         response.allow_more_time();
         const Guard guard(lock_);
         more = csv.write_day(out);
+    }
+    out.finish();
+}
+
+void Dashboard::send_timelapse(const Request& request, Response& response) {
+    if (!clock_.is_set()) return send_json_error(response, 503, kClockNotSet);
+    const ApiContext context{history_, *settings_.zone, logger_.status(), settings_.site_name.view(), clock_.now()};
+    Date date;
+    const char* error = parse_date(query_of(request), context.zone.date(context.now), date);
+    if (error) return send_json_error(response, 400, error);
+    response.start(200, kJsonType, kNoStore, "");
+    Out out(response);
+    Json json(out);
+    Timelapse timelapse(context, date, replayed_);
+    {
+        const Guard guard(lock_);
+        timelapse.write_start(json);
+    }
+    bool more = true;
+    while (more && !out.failed()) {
+        response.allow_more_time();
+        const Guard guard(lock_);
+        more = timelapse.write_next(json);
     }
     out.finish();
 }

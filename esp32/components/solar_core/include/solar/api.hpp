@@ -24,7 +24,8 @@ struct HistoryQuery {
     Range range = Range::kDay;
     Date anchor;
 };
-/// From the part of the address after "?". Null, or Python's message for a 400 answer.
+/// These two take the part of the address after "?". Null, or Python's message for a 400 answer.
+const char* parse_date(std::string_view query, Date today, Date& date);
 const char* parse_history_query(std::string_view query, Date today, HistoryQuery& parsed);
 
 /// The answers have the same members in the same order as solar_monitor/api, without the money ones. They are
@@ -37,5 +38,7 @@ void write_panel(Json& json, const ApiContext& context, const PanelInfo& panel);
 
 /// Adds count, lowest_kw, last_ts and days to the object that is being written.
 void write_below_zero(Json& json, const BelowZero& below);
+/// {"power_w_max", "today_kwh_max"}: what a panel at full color makes.
+void write_panel_scale(Json& json, const ApiContext& context);
 
 }

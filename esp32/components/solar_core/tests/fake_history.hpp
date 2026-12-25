@@ -11,6 +11,8 @@ class FakeHistory final : public solar::HistoryReader {
     std::optional<solar::Time> first;
     std::vector<solar::PanelInfo> panels;
     std::vector<solar::DayRecord> days;
+    std::vector<solar::ReadingRecord> readings;
+    std::optional<solar::Time> gone_before;
     solar::Energy hourly;
     solar::PanelDay panel_today;
     std::optional<solar::Time> producing;
@@ -39,10 +41,12 @@ class FakeHistory final : public solar::HistoryReader {
     solar::PanelInfo panel(int index) const override { return panels[index]; }
     solar::PanelDay panel_day(uint8_t, solar::Time) const override { return panel_today; }
     solar::PanelPeaks panel_peaks(solar::Time) const override { return {}; }
-    void panel_power(uint8_t, solar::Time from, solar::PowerPoints& points) const override {
-        points.on_power(from + 36'000, 250'000);
-        points.on_power(from + 36'300, std::nullopt);
+    void visit_readings(solar::Time, const solar::ReadingVisitor& visitor) const override {
+        for (const solar::ReadingRecord& each : readings) {
+            if (!visitor.on_reading(each)) return;
+        }
     }
+    std::optional<solar::Time> readings_gone_before() const override { return gone_before; }
     const solar::DayRecord* next_day(solar::Time& after) const override {
         for (const solar::DayRecord& day : days) {
             if (day.totals.start > after) {

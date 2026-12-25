@@ -20,6 +20,7 @@ void test_dates() {
     EXPECT(weekday_name(weekday({2026, 12, 25})) == "Friday");
     EXPECT(weekday_name(weekday({1969, 12, 28})) == "Sunday");
     EXPECT(month_name(1) == "January" && month_name(12) == "December");
+    EXPECT(long_date({2026, 9, 30}).view() == "Wednesday, September 30, 2026");
 }
 
 void test_iso_dates() {

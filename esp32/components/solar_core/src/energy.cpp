@@ -140,6 +140,70 @@ HourRecord* SiteSums::hour_at(uint32_t time) {
     return &oldest.hours[(time - oldest.start) / kHourSeconds];
 }
 
+std::optional<Micro> PanelCounter::count(const PanelSample& sample, uint32_t day_start, PanelDayRecord* today) {
+    if (time_ && time_ + kPanelLookback < day_start) time_ = drop_time_ = 0;
+    if (drop_time_ && drop_time_ + kPanelLookback < day_start) drop_time_ = 0;
+    if (today) {
+        today->reported = true;
+        today->known |= time_ && has_interval_;
+    }
+    if (!sample.lifetime_kwh) return std::nullopt;
+    std::optional<Micro> energy;
+    if (time_ && !(first_ && is_bad_first(value_, *sample.lifetime_kwh))) {
+        follow_drop(sample, day_start, today);
+        energy = count_energy(sample, day_start, today);
+    }
+    first_ = !time_;
+    value_ = *sample.lifetime_kwh;
+    time_ = sample.measured;
+    return energy;
+}
+
+bool PanelCounter::recovers_with(const PanelSample& sample) const {
+    return drop_time_ && sample.lifetime_kwh && is_back(drop_value_, *sample.lifetime_kwh);
+}
+
+void PanelCounter::follow_drop(const PanelSample& sample, uint32_t day_start, PanelDayRecord* today) {
+    if (recovers_with(sample)) {
+        value_ = drop_value_;
+        time_ = drop_time_;
+        drop_time_ = 0;
+        if (today && drop_day_ == day_start) {
+            today->energy = before_drop_.energy;
+            today->steady = before_drop_.steady;
+            today->estimated = before_drop_.estimated;
+        }
+        return;
+    }
+    if (!is_drop(drop_value_, *sample.lifetime_kwh) || drop_from_ + kFinalSeconds < sample.measured) drop_time_ = 0;
+    if (drop_time_ || !is_drop(value_, *sample.lifetime_kwh)) return;
+    drop_value_ = value_;
+    drop_time_ = time_;
+    drop_from_ = sample.measured;
+    drop_day_ = day_start;
+    before_drop_ = today ? *today : PanelDayRecord{};
+}
+
+std::optional<Micro> PanelCounter::count_energy(const PanelSample& sample, uint32_t day_start,
+                                                PanelDayRecord* today) {
+    const uint32_t seconds = sample.measured - time_;
+    const auto energy = rise(time_, value_, sample.measured, *sample.lifetime_kwh, kPanelMaxKw);
+    if (!energy) return std::nullopt;
+    has_interval_ = true;
+    if (!today) return energy;
+    const bool gap = seconds > kGapSeconds;
+    const bool whole = gap || time_ >= day_start;
+    today->known = true;
+    today->energy +=
+        static_cast<int32_t>(whole ? *energy : divide_rounded(*energy * (sample.measured - day_start), seconds));
+    if (gap) {
+        today->estimated |= *energy >= kEstimateMin;
+    } else {
+        today->steady += static_cast<int32_t>(*energy);
+    }
+    return energy;
+}
+
 void EnergyEngine::begin(uint32_t closed_until) {
     closed_until_ = closed_until;
     waiting_ = 0;
@@ -222,68 +286,13 @@ void EnergyEngine::count_site(uint32_t polled, const SiteReading& site, DaySink&
 
 void EnergyEngine::count_panel(const PanelSample& sample, uint32_t day_start, OpenDay* day) {
     PanelTrack& track = panels_[sample.id];
-    PanelDayRecord* today = day ? &day->panels[sample.id] : nullptr;
-    if (track.time && track.time + kPanelLookback < day_start) track.time = track.drop_time = 0;
-    if (track.drop_time && track.drop_time + kPanelLookback < day_start) track.drop_time = 0;
-    if (today) {
-        today->reported = true;
-        today->known |= track.time && track.has_interval;
+    if (day) {
         const int32_t power = std::max<int32_t>(sample.power_kw.value_or(0), 0);
         day->top_power = std::max(day->top_power, static_cast<uint32_t>(power));
     }
-    if (!sample.lifetime_kwh) return;
-    if (track.time && !(track.first && is_bad_first(track.value, *sample.lifetime_kwh))) {
-        follow_drop(track, sample, day_start, today);
-        count_panel_energy(track, sample, day_start, today);
-    }
-    track.first = !track.time;
-    track.value = *sample.lifetime_kwh;
-    track.time = sample.measured;
-}
-
-void EnergyEngine::follow_drop(PanelTrack& track, const PanelSample& sample, uint32_t day_start,
-                               PanelDayRecord* today) {
-    if (track.drop_time && is_back(track.drop_value, *sample.lifetime_kwh)) {
-        track.value = track.drop_value;
-        track.time = track.drop_time;
-        track.drop_time = 0;
-        if (today && track.drop_day == day_start) {
-            today->energy = track.before_drop.energy;
-            today->steady = track.before_drop.steady;
-            today->estimated = track.before_drop.estimated;
-        }
-        return;
-    }
-    if (!is_drop(track.drop_value, *sample.lifetime_kwh) || track.drop_from + kFinalSeconds < sample.measured) {
-        track.drop_time = 0;
-    }
-    if (track.drop_time || !is_drop(track.value, *sample.lifetime_kwh)) return;
-    track.drop_value = track.value;
-    track.drop_time = track.time;
-    track.drop_from = sample.measured;
-    track.drop_day = day_start;
-    track.before_drop = today ? *today : PanelDayRecord{};
-}
-
-void EnergyEngine::count_panel_energy(PanelTrack& track, const PanelSample& sample, uint32_t day_start,
-                                      PanelDayRecord* today) {
-    const uint32_t seconds = sample.measured - track.time;
-    const auto energy = rise(track.time, track.value, sample.measured, *sample.lifetime_kwh, kPanelMaxKw);
+    const auto energy = track.counter.count(sample, day_start, day ? &day->panels[sample.id] : nullptr);
     if (!energy) return;
-    if (today) {
-        const bool gap = seconds > kGapSeconds;
-        const bool whole = gap || track.time >= day_start;
-        today->known = true;
-        today->energy +=
-            static_cast<int32_t>(whole ? *energy : divide_rounded(*energy * (sample.measured - day_start), seconds));
-        if (gap) {
-            today->estimated |= *energy >= kEstimateMin;
-        } else {
-            today->steady += static_cast<int32_t>(*energy);
-        }
-    }
     track.interval_mark = producing_;
-    track.has_interval = true;
     track.pending += static_cast<int32_t>(*energy);
     if (track.pending > kEstimateMin) {
         track.energy_mark = producing_;
@@ -373,7 +382,7 @@ std::optional<uint32_t> EnergyEngine::producing_since(Time now) const {
 
 bool EnergyEngine::made_energy(uint8_t panel) const {
     const PanelTrack& track = panels_[panel];
-    if (producing_ < kRedSeconds || !track.has_interval) return true;
+    if (producing_ < kRedSeconds || !track.counter.has_interval()) return true;
     const uint32_t window_start = producing_ - kRedSeconds;
     return track.interval_mark <= window_start || (track.has_mark && track.energy_mark > window_start);
 }

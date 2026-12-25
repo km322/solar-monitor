@@ -6,7 +6,7 @@ Reads the SunPower PVS (the solar monitoring box) directly over the home network
 
 - **Home:** a picture of what the system is doing right now (Solar, Home and Grid power), a warnings card (panel health, plus the PG&E check's warnings when that check is on), today's totals (Solar, Home use, Grid and Energy Mix), the Money card and today's chart by hour.
 - **History:** Day, Week, Month, Year and Lifetime charts of Solar Production and Home Consumption, with Net Grid Usage in the totals and the table. With money estimates on, a **$** button shows the same periods in dollars.
-- **Panels:** each panel's energy today and power now, with status colors. Tap a panel to see its last 7 days. It can show every panel at its [real place on your roof](#show-the-panels-on-your-roof).
+- **Panels:** each panel's energy today and power now, with status colors. Tap a panel to see its last 7 days. It can show every panel at its [real place on your roof](#show-the-panels-on-your-roof) and [play back a whole day](#replay-a-day).
 - **Troubleshoot** (at the bottom of every screen): runs the connection test on the computer that runs Solar Monitor and shows what the logger last recorded, with what to try for each problem.
 - **Check against PG&E** (optional, at the bottom of every screen): compares the PVS's grid readings with PG&E's own meter, hour by hour, so a current sensor that reads wrong shows up within a day or two.
 
@@ -254,6 +254,14 @@ The **Panels** screen draws your roof from above. At first the panels are in the
 
 The drawing is kept in `data/roof.json`, readable only by your user. Anyone who can open the dashboard can also change the drawing; turn on the sign-in (step 2) if you don't want that.
 
+## Replay a day
+
+Press **Replay a day** on the **Panels** screen to watch every panel at work through a day. It opens on today, or before sunrise on the last day with readings. Choose another day with the arrows or the date, then press play: a whole day takes about 20 seconds. Drag the knob or tap the curve to go straight to a time, for example noon.
+
+The two buttons above the panels choose what the colors show. With **Energy so far** the panels fill up through the day; with **Power then** they brighten and dim with the sun. The colors mean the same on every day, so a cloudy day looks dimmer than a sunny one. A striped panel with `--` sent no reading at that time, as in an outage or before it woke up. **Back to now** returns to the live numbers.
+
+You can go back to the first day the logger recorded. An ESP32 board goes back 8 days with 48 panels, or about three weeks with 20.
+
 ## Try it without a PVS
 
 Run `python3 -m solar_monitor.run --demo --port 8081` and open http://localhost:8081 (a different port, so it doesn't clash with the running service). It shows two months of simulated data, including an outage, two failing panels and a made-up bill balance. With Docker, from the project folder:
@@ -437,10 +445,10 @@ node --test 'tests/js/*.test.mjs'
 - `solar_monitor/pge.py` and `pge_sync.py`: the optional check against PG&E (signing in through `opower`, the demo's pretend PG&E, and the on-demand and daily pulls).
 - `solar_monitor/outage_fill.py`: shares a logger outage over its hours with PG&E's hourly data (the striped gold and blue bars).
 - `solar_monitor/tariffs/pge/`: the PG&E rate tables the money estimates read.
-- `solar_monitor/api/`: the dashboard's answers, one module per screen (`home_view`, `history_view`, `panels_view`, `pge_view`), plus the shared chart scales (`scales`) and helpers (`common`).
+- `solar_monitor/api/`: the dashboard's answers, one module per screen (`home_view`, `history_view`, `panels_view` with `timelapse_view` for its replay, `pge_view`), plus the shared chart scales (`scales`) and helpers (`common`).
 - `solar_monitor/roof.py`: checks and keeps the roof drawing, the only thing the dashboard can change.
 - `solar_monitor/web.py`: the dashboard's HTTP server, and `auth.py`: its sign-in (session cookies and the brake on guessing).
-- `solar_monitor/static/`: the dashboard page; `app.js` loads one module per screen from `static/js/`. The `roof-*.js` modules there read the roof file, draw the roof and edit it.
+- `solar_monitor/static/`: the dashboard page; `app.js` loads one module per screen from `static/js/`. The `roof-*.js` modules there read the roof file, draw the roof and edit it; `replay.js` and `timelapse.js` play a day back.
 - `solar_monitor/run.py` and `check.py`: the service, and the connection test (also run by **Troubleshoot**, through `check.diagnose`).
 - `solar_monitor/service.py`: `install`, `status` and `uninstall`, through `service_macos.py` (launchd), `service_linux.py` (systemd) or `service_windows.py` (Task Scheduler); `service_state.py` is what they share.
 - `solar_monitor/dev/`: the practice PVS and the demo-data generator, used by tests, `--mock` and `--demo`. `fixtures/` holds the scrubbed real PVS responses the practice PVS serves, and `practice-certificate.pem` its certificate, whose private key is public on purpose: it protects nothing.

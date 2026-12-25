@@ -6,6 +6,7 @@
 #include "solar/http.hpp"
 #include "solar/roof.hpp"
 #include "solar/sign_in.hpp"
+#include "solar/timelapse.hpp"
 
 namespace solar {
 
@@ -44,6 +45,7 @@ class Dashboard {
     void send_signin_page(Response& response, int status, std::string_view error, std::string_view username,
                           bool remember) const;
     void send_csv(Response& response, std::string_view name) const;
+    void send_timelapse(const Request& request, Response& response);
     void send_misdirected(Response& response, std::string_view path) const;
     bool signed_in(const Request& request) const;
 
@@ -56,6 +58,7 @@ class Dashboard {
     const DashboardSettings& settings_;
     RoofStore& roof_;
     Throttle throttle_;
+    Timelapse::Panel replayed_[kMaxPanels];
 };
 
 }

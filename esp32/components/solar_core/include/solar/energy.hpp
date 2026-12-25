@@ -83,6 +83,37 @@ class SiteSums {
     Day days_[2];
 };
 
+/// One panel's lifetime counter. Turns each reading into energy when it comes, by the rules of DESIGN.md
+/// section 1.
+class PanelCounter {
+   public:
+    /// Counts a reading of the local day that starts at `day_start` into `today`, which may be null. The energy
+    /// since the reading before it; nothing if there is none to measure from.
+    std::optional<Micro> count(const PanelSample& sample, uint32_t day_start, PanelDayRecord* today);
+
+    /// There has been energy to count, if only 0.
+    bool has_interval() const { return has_interval_; }
+    /// The first of the low readings that may still turn out to be bad ones; 0 = none.
+    uint32_t low_since() const { return drop_time_ ? drop_from_ : 0; }
+    /// This next reading shows that they were.
+    bool recovers_with(const PanelSample& sample) const;
+
+   private:
+    /// Remembers what a drop of the counter hides, and puts it back when the counter recovers.
+    void follow_drop(const PanelSample& sample, uint32_t day_start, PanelDayRecord* today);
+    std::optional<Micro> count_energy(const PanelSample& sample, uint32_t day_start, PanelDayRecord* today);
+
+    Micro value_ = 0;
+    Micro drop_value_ = 0;        ///< before the drop that may still turn out to be bad reads
+    uint32_t time_ = 0;           ///< of `value_`, 0 = none yet
+    uint32_t drop_time_ = 0;      ///< of `drop_value_`, 0 = no such drop
+    uint32_t drop_from_ = 0;      ///< the first low reading
+    uint32_t drop_day_ = 0;       ///< the day `before_drop_` is about
+    PanelDayRecord before_drop_;  ///< put back when the counter recovers on the same day
+    bool first_ = false;          ///< `value_` is the first of its series
+    bool has_interval_ = false;
+};
+
 /// Gets every day that is over, oldest first, to write it to the day log.
 class DaySink {
    public:
@@ -129,19 +160,11 @@ class EnergyEngine {
         PanelDayRecord panels[kMaxPanels];
     };
     struct PanelTrack {
-        Micro value = 0;
-        Micro drop_value = 0;        ///< before the drop that may still turn out to be bad reads
-        uint32_t time = 0;           ///< of `value`, 0 = none yet
-        uint32_t drop_time = 0;      ///< of `drop_value`, 0 = no such drop
-        uint32_t drop_from = 0;      ///< the first low reading
-        uint32_t drop_day = 0;       ///< the day `before_drop` is about
-        PanelDayRecord before_drop;  ///< put back when the counter recovers on the same day
+        PanelCounter counter;
         uint32_t energy_mark = 0;    ///< producing_ when it last had made more than 1 Wh
         uint32_t interval_mark = 0;  ///< producing_ at its last interval, whatever its energy
         int32_t pending = 0;         ///< energy since energy_mark, up to 1 Wh
-        bool first = false;          ///< `value` is the first of its series
         bool has_mark = false;
-        bool has_interval = false;
     };
     /// 2.5 hours of polls and some to spare. When it is full, the oldest reading is final early.
     static constexpr int kWindow = 40;
@@ -150,10 +173,6 @@ class EnergyEngine {
     void settle(uint32_t polled);
     void count_site(uint32_t polled, const SiteReading& site, DaySink& days, DayRecord& scratch);
     void count_panel(const PanelSample& sample, uint32_t day_start, OpenDay* day);
-    /// Remembers what a drop of the counter hides, and puts it back when the counter recovers.
-    static void follow_drop(PanelTrack& track, const PanelSample& sample, uint32_t day_start, PanelDayRecord* today);
-    /// The energy since the reading before.
-    void count_panel_energy(PanelTrack& track, const PanelSample& sample, uint32_t day_start, PanelDayRecord* today);
     /// The open day that holds `time`. Opens it if need be and closes the oldest to make room; null for a day
     /// that is stored already, or while both open days may still change.
     OpenDay* day_at(uint32_t time, uint32_t polled, DaySink& days, DayRecord& scratch);

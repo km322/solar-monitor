@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Iterable
 from concurrent.futures import ProcessPoolExecutor
 from datetime import date, datetime, timedelta
@@ -49,6 +50,7 @@ KWH = {
     "today_kwh_max",
     "daily_kwh_max",
     "seven_day_average_kwh",
+    "energy_kwh",
 }
 SITE_VALUES = ("solar_kw", "home_kw", "grid_kw", "solar_kwh", "home_kwh", "grid_kwh")
 COUNTERS = ("solar_kwh", "home_kwh", "grid_kwh")
@@ -125,10 +127,12 @@ class PythonApp:
             return api.now(self.conn, self.zone, now, "Test Home")
         if url.path == "/api/panels":
             return api.panels(self.conn, self.zone, now)
+        query, today = parse_qs(url.query), datetime.fromtimestamp(now, self.zone).date()
         if url.path == "/api/history":
-            today = datetime.fromtimestamp(now, self.zone).date()
-            kind, anchor = web.parse_history_query(parse_qs(url.query), today)
+            kind, anchor = web.parse_history_query(query, today)
             return api.history(self.conn, kind, anchor, self.zone, today)
+        if url.path == "/api/timelapse":
+            return api.timelapse(self.conn, web.parse_date(query, today), self.zone, now)
         return api.panel_detail(self.conn, url.path.rpartition("/")[2], self.zone, now)
 
 
@@ -149,7 +153,7 @@ def differences(expected: object, got: object, where: str = "") -> Iterable[str]
         for index, pair in enumerate(zip(expected, got, strict=True)):
             yield from differences(*pair, f"{where}[{index}]")
     elif expected != got:
-        name = re.search(r"\.(\w+)$", where)
+        name = re.search(r"\.(\w+)(\[\d+])?$", where)
         if not (name and name[1] in KWH and abs(expected - got) <= MAX_DIFFERENCE * 1.01):
             yield f"{where}: expected {expected!r}, got {got!r}"
 
@@ -232,7 +236,9 @@ class Case:
         serials = [row[0] for row in self.python.conn.execute("SELECT sn FROM panels ORDER BY sn")]
         today, day = self.day(self.now), self.day(self.first) - timedelta(days=1)
         periods = {"range=lifetime": None}
+        days = []
         while day <= today:
+            days.append(day)
             for kind, start in (
                 ("day", day),
                 ("week", day - timedelta(days=(day.weekday() + 1) % 7)),
@@ -246,6 +252,7 @@ class Case:
             "/api/panels",
             *(f"/api/panels/{serial}" for serial in serials),
             *(f"/api/history?{period}" for period in periods),
+            *(f"/api/timelapse?date={day}" for day in days),
         ]
 
     def energy(self, series: str, period: str = "range=lifetime") -> int:
@@ -521,17 +528,19 @@ def bad_reads_for_three_hours() -> Problems:
     return c.finish()
 
 
-def bad_panel(reading: Reading) -> None:
+def bad_panel(reading: Reading, kwh: int = 0) -> None:
     measured, kw, _ = reading.panels["E00000000000002"]
-    reading.panels["E00000000000002"] = (measured, kw, 0)
+    reading.panels["E00000000000002"] = (measured, kw, kwh)
 
 
-@case(8)
-def bad_reads_of_one_panel() -> Problems:
+@case(8, (0,), (60_000,))
+def bad_reads_of_one_panel(step: int) -> Problems:
+    """Each is ``step`` more than the one before: until the counter is back, that is energy."""
     c = Case("2026-08-04 08:00")
     c.run("2026-08-05 13:20")
-    c.polls(3, bad_panel)
-    c.compare()
+    for count in range(3):
+        c.polls(1, lambda reading, kwh=count * step: bad_panel(reading, kwh))
+        c.compare("/api/panels", "/api/timelapse")
     c.run("2026-08-07 12:00")
     c.compare()
     return c.finish()
@@ -659,6 +668,24 @@ def silent_panel(hours: float) -> Problems:
     c.run(c.at("2026-08-06 13:03") - int(hours * 3600))
     c.home.panels["E00000000000002"].reports = False
     c.run("2026-08-06 13:03")
+    c.compare()
+    return c.finish()
+
+
+@case(11, (1,), (3,), (40,))
+def panel_whose_readings_come_late(polls: int) -> Problems:
+    """Each frame of a replay still has all its readings."""
+    c = Case("2026-08-04 08:00")
+    waiting = deque()
+
+    def delay(reading: Reading) -> None:
+        waiting.append(reading.panels["E00000000000002"])
+        reading.panels["E00000000000002"] = waiting[max(0, len(waiting) - 1 - polls)]
+
+    c.run("2026-08-05 13:20", delay)
+    c.compare()
+    c.skip("2026-08-05 15:00")
+    c.run("2026-08-06 12:00", delay)
     c.compare()
     return c.finish()
 
@@ -887,6 +914,13 @@ def full_rings() -> Problems:
     before = c.python.conn.execute("SELECT MAX(ts) FROM site WHERE ts < ?", (kept,)).fetchone()[0]
     c.python.conn.execute("DELETE FROM site WHERE ts < ?", (before,))
     c.python.conn.execute("UPDATE site SET ts = ? WHERE ts = ?", (kept, before))
+    replayed = date.fromisoformat(c.answer("/api/timelapse")["first"])
+    c.adjust = lambda answer: answer.update(first=str(replayed), prev=None)
+    c.compare(f"/api/timelapse?date={replayed}")
+    gone = c.answer(f"/api/timelapse?date={replayed - timedelta(days=1)}")
+    c.expect((gone["frames"], gone["next"]), ([], str(replayed)), "a day whose readings are gone")
+    c.adjust = None
+    c.python.conn.execute("DELETE FROM panel_readings WHERE msmt < ?", (c.at(str(replayed)),))
     c.first = c.now - 100 * 86400
     c.compare()
     c.first = c.now
@@ -912,7 +946,7 @@ def another_time_zone(zone: str) -> Problems:
     c.restart(zone)
     c.zone = c.python.zone = ZoneInfo(zone)
     c.run(c.now + 2 * 86400)
-    c.compare("/api/now", *(path for path in c.addresses() if "history" in path))
+    c.compare("/api/now", *(path for path in c.addresses() if "history" in path or "timelapse" in path))
     return c.finish()
 
 
@@ -938,6 +972,9 @@ ADDRESSES = (
     *("/api/history", "/api/history?range=week", "/api/history?range=day&date=2999-01-01"),
     *("/api/history?range=decade", "/api/history?range=day&date=not-a-date", "/api/history?date=1999-12-31"),
     *("/api/history?range=month&date=0001-01-15", "/api/history?range=ye%61r&range=day&date="),
+    *("/api/timelapse", "/api/timelapse/", "/api/timelapse?date=2026-08-01", "/api/timelapse?date="),
+    *("/api/timelapse?date=2999-01-01&range=decade", "/api/timelapse?date=1999-12-31"),
+    "/api/timelapse?date=2026-13-01",
 )
 HOST_NAMES = (
     *("127.0.0.1", "127.0.0.1:80", "192.168.4.20:8080", "[::1]", "[fe80::1]:80", "localhost", "LOCALHOST:80"),

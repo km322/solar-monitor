@@ -125,33 +125,79 @@
     <section id="view-panels" class="view" aria-labelledby="panels-heading" hidden>
       <h1 class="sr-only" id="panels-heading">Panels</h1>
       <div id="panels-shown">
-        <section class="health" id="panels-health" aria-label="Panel health" hidden></section>
-        <div class="tiles tiles-2" id="panel-summary"></div>
+        <div class="replay-day replay-only">
+          <button type="button" class="btn btn-quiet" id="replay-close">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M19.5 12h-15M10.5 6l-6 6 6 6"/></svg>
+            <span>Back to now</span>
+          </button>
+          <input type="date" class="replay-date" id="replay-date" aria-label="Choose a day">
+          <div class="pager">
+            <button type="button" class="icon-btn" id="replay-prev" aria-label="Previous day">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M15 5l-7 7 7 7"/></svg>
+            </button>
+            <h2 class="pager-title" id="replay-title" aria-live="polite"></h2>
+            <button type="button" class="icon-btn" id="replay-next" aria-label="Next day">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 5l7 7-7 7"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="now-only">
+          <section class="health" id="panels-health" aria-label="Panel health" hidden></section>
+          <div class="tiles tiles-2" id="panel-summary"></div>
+        </div>
         <div class="controls-row" id="panel-controls" hidden>
           <div class="segmented" role="group" aria-label="Color the panels by" id="metric-buttons">
-            <button type="button" data-metric="today" aria-pressed="true">Energy today</button>
-            <button type="button" data-metric="power" aria-pressed="false">Power now</button>
+            <button type="button" data-metric="today" aria-pressed="true"><span class="now-only">Energy today</span><span class="replay-only">Energy so far</span></button>
+            <button type="button" data-metric="power" aria-pressed="false"><span class="now-only">Power now</span><span class="replay-only">Power then</span></button>
           </div>
+          <button type="button" class="btn btn-quiet replay-open now-only" id="replay-open">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 5v14l11-7Z"/></svg>
+            <span>Replay a day</span>
+          </button>
           <div class="ramp-legend" id="ramp-legend"></div>
         </div>
-        <div class="card roof-card" id="roof-card" hidden>
-          <div class="roof-bar" id="roof-bar">
-            <p class="roof-hint" id="roof-hint" hidden>Press Edit to match your roof.</p>
-            <button type="button" class="btn btn-quiet" id="roof-zoom" aria-pressed="false" hidden>
-              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0ZM15.3 15.3l5.2 5.2M10.5 8v5M8 10.5h5"/></svg>
-              <span>Closer</span>
-            </button>
-            <button type="button" class="btn btn-quiet" id="roof-edit">
-              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4.5 19.5l1-4.5L16 4.5l3.5 3.5L9 18.5ZM13.5 7l3.5 3.5"/></svg>
-              <span>Edit</span>
-            </button>
+        <div id="all-panels">
+          <div class="card roof-card" id="roof-card" hidden>
+            <div class="roof-bar" id="roof-bar">
+              <p class="roof-hint now-only" id="roof-hint" hidden>Press Edit to match your roof.</p>
+              <button type="button" class="btn btn-quiet" id="roof-zoom" aria-pressed="false" hidden>
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0ZM15.3 15.3l5.2 5.2M10.5 8v5M8 10.5h5"/></svg>
+                <span>Closer</span>
+              </button>
+              <button type="button" class="btn btn-quiet now-only" id="roof-edit">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4.5 19.5l1-4.5L16 4.5l3.5 3.5L9 18.5ZM13.5 7l3.5 3.5"/></svg>
+                <span>Edit</span>
+              </button>
+            </div>
+            <div class="roof-scroll" id="roof-scroll">
+              <div class="roof-map" id="roof-map"></div>
+            </div>
           </div>
-          <div class="roof-scroll" id="roof-scroll">
-            <div class="roof-map" id="roof-map"></div>
+          <h2 class="loose-title" id="loose-title" hidden>Not placed yet</h2>
+          <div class="loose-panels" id="panel-tiles" hidden></div>
+        </div>
+        <div class="card replay-player replay-only" id="replay-player">
+          <p class="empty-line" id="replay-empty">No panel readings on this day.</p>
+          <div id="replay-clock">
+            <div class="replay-moment">
+              <button type="button" class="icon-btn replay-play" id="replay-play"></button>
+              <p class="replay-time" id="replay-time"></p>
+              <dl class="replay-totals">
+                <div><dt>Power</dt><dd id="replay-power"></dd></div>
+                <div><dt>So far</dt><dd id="replay-energy"></dd></div>
+              </dl>
+            </div>
+            <div class="replay-track">
+              <svg class="chart-svg" id="replay-curve" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+                <path class="area" id="replay-area"/>
+                <path class="baseline" d="M0,100H100"/>
+                <path class="line" id="replay-line"/>
+              </svg>
+              <input type="range" id="replay-slider" aria-label="Time of day">
+            </div>
+            <div class="strip-ticks" id="replay-hours" aria-hidden="true"></div>
           </div>
         </div>
-        <h2 class="loose-title" id="loose-title" hidden>Not placed yet</h2>
-        <div class="loose-panels" id="panel-tiles" hidden></div>
       </div>
       <section class="roof-editor" id="roof-editor" aria-labelledby="re-title" hidden></section>
     </section>

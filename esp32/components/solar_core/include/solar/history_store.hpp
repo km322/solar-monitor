@@ -46,7 +46,8 @@ class HistoryStore final : public HistoryReader, public ReadingStore, private Da
     PanelInfo panel(int index) const override;
     PanelDay panel_day(uint8_t id, Time midnight) const override;
     PanelPeaks panel_peaks(Time from) const override;
-    void panel_power(uint8_t id, Time from, PowerPoints& points) const override;
+    void visit_readings(Time from, const ReadingVisitor& visitor) const override;
+    std::optional<Time> readings_gone_before() const override;
     const DayRecord* next_day(Time& after) const override;
 
    private:
@@ -86,6 +87,8 @@ class HistoryStore final : public HistoryReader, public ReadingStore, private Da
     bool append_reading();
     /// Brings everything in RAM up to date with reading_, which is stored.
     void count_reading();
+    /// Leaves out of reading_ what is about a panel that had an id before.
+    void drop_former_panels() const;
     void count_below_zero(Micro home_kw);
     void list_panels();
     void on_day_over(const DayRecord& day) override;

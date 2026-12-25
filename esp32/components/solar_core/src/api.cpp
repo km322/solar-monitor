@@ -141,24 +141,19 @@ Date next_bucket(Range range, Date date) {
 
 Title range_title(Range range, Date anchor, const Span& span) {
     char text[48];
-    const std::string_view month = month_name(anchor.month);
-    const int month_length = static_cast<int>(month.size());
     switch (range) {
-        case Range::kDay: {
-            const std::string_view day = weekday_name(weekday(anchor));
-            std::snprintf(text, sizeof text, "%.*s, %.*s %d, %d", static_cast<int>(day.size()), day.data(),
-                          month_length, month.data(), anchor.day, anchor.year);
-            break;
-        }
+        case Range::kDay: return long_date(anchor);
         case Range::kWeek: {
             const Date last = add_days(span.end, -1);
             std::snprintf(text, sizeof text, "%.3s %d - %.3s %d, %d", month_name(span.first.month).data(),
                           span.first.day, month_name(last.month).data(), last.day, last.year);
             break;
         }
-        case Range::kMonth:
-            std::snprintf(text, sizeof text, "%.*s %d", month_length, month.data(), anchor.year);
+        case Range::kMonth: {
+            const std::string_view month = month_name(anchor.month);
+            std::snprintf(text, sizeof text, "%.*s %d", static_cast<int>(month.size()), month.data(), anchor.year);
             break;
+        }
         case Range::kYear: std::snprintf(text, sizeof text, "%d", anchor.year); break;
         case Range::kLifetime: return Title("Since the logger started");
     }
@@ -251,14 +246,12 @@ PanelScale panel_scale(const ApiContext& context) {
     return {};
 }
 
-void write_panels_end(Json& json, std::optional<Time> updated, std::optional<Time> site_updated,
-                      const PanelScale& scale) {
+void write_panels_end(Json& json, const ApiContext& context, std::optional<Time> updated,
+                      std::optional<Time> site_updated) {
     json.key("updated").integer(updated);
     json.key("last_site_update").integer(site_updated);
-    json.key("scale").begin_object();
-    json.key("power_w_max").watts(scale.power_kw);
-    json.key("today_kwh_max").micro(scale.day_kwh);
-    json.end_object();
+    json.key("scale");
+    write_panel_scale(json, context);
     json.end_object();
 }
 
@@ -296,22 +289,24 @@ Fleet read_fleet(const ApiContext& context, const PanelNumbers& numbers, const s
     return fleet;
 }
 
-class PowerCurve final : public PowerPoints {
-   public:
-    explicit PowerCurve(Json& json) : json_(json) {}
-    void on_power(Time time, std::optional<int32_t> power_kw) override {
-        const Micro power = power_kw.value_or(0);
-        json_.begin_object();
-        json_.key("t").integer(time);
-        json_.key("w").watts(power);
-        json_.end_object();
-        peak = std::max(peak, std::optional(power));
-    }
+/// The panel's readings from `start` on. The highest power; nothing if there are none.
+std::optional<Micro> write_power_curve(Json& json, const HistoryReader& history, uint8_t panel, Time start) {
     std::optional<Micro> peak;
-
-   private:
-    Json& json_;
-};
+    history.visit_readings(start, ReadingVisit([&](const ReadingRecord& reading) {
+        for (int i = 0; i < reading.panel_count; ++i) {
+            const PanelSample& sample = reading.panels[i];
+            if (sample.id != panel || sample.measured < start) continue;
+            const Micro power = sample.power_kw.value_or(0);
+            json.begin_object();
+            json.key("t").integer(sample.measured);
+            json.key("w").watts(power);
+            json.end_object();
+            peak = std::max(peak, std::optional(power));
+        }
+        return true;
+    }));
+    return peak;
+}
 
 class PanelDays {
    public:
@@ -355,16 +350,19 @@ class PanelDays {
 
 }
 
-const char* parse_history_query(std::string_view query, Date today, HistoryQuery& parsed) {
-    parsed = {Range::kDay, today};
+const char* parse_date(std::string_view query, Date today, Date& date) {
     Text<16> text;
-    const Field date = read_field(query, "date", text);
-    if (date == Field::kBad) return "date must be YYYY-MM-DD";
-    if (!text.empty()) {
-        const std::optional<Date> anchor = parse_iso_date(text.view());
-        if (!anchor) return "date must be YYYY-MM-DD";
-        parsed.anchor = *anchor;
-    }
+    const Field field = read_field(query, "date", text);
+    const std::optional<Date> asked = text.empty() ? today : parse_iso_date(text.view());
+    if (field == Field::kBad || !asked) return "date must be YYYY-MM-DD";
+    if (*asked < kEarliestDate) return "date must be on or after 2000-01-01";
+    date = std::min(*asked, today);
+    return nullptr;
+}
+
+const char* parse_history_query(std::string_view query, Date today, HistoryQuery& parsed) {
+    parsed.range = Range::kDay;
+    if (const char* error = parse_date(query, today, parsed.anchor)) return error;
     Text<16> name;
     const Field range = read_field(query, "range", name);
     if (range == Field::kBad || !name.empty()) {
@@ -372,8 +370,6 @@ const char* parse_history_query(std::string_view query, Date today, HistoryQuery
         if (found == std::end(kRangeNames)) return "range must be one of day, week, month, year, lifetime";
         parsed.range = static_cast<Range>(found - kRangeNames);
     }
-    if (parsed.anchor < kEarliestDate) return "date must be on or after 2000-01-01";
-    if (today < parsed.anchor) parsed.anchor = today;
     return nullptr;
 }
 
@@ -486,7 +482,7 @@ void write_panels(Json& json, const ApiContext& context) {
         json.key("panels").begin_array().end_array();
         json.key("total_power_w").null();
         json.key("today_kwh").null();
-        write_panels_end(json, std::nullopt, site_updated, {});
+        write_panels_end(json, context, std::nullopt, site_updated);
         return;
     }
     const PanelNumbers numbers(history);
@@ -519,7 +515,7 @@ void write_panels(Json& json, const ApiContext& context) {
     json.end_array();
     json.key("total_power_w").watts(fleet.site_fresh ? std::optional(total_kw) : std::nullopt);
     json.key("today_kwh").micro(total_kwh);
-    write_panels_end(json, fleet.newest, site_updated, panel_scale(context));
+    write_panels_end(json, context, fleet.newest, site_updated);
 }
 
 void write_panel(Json& json, const ApiContext& context, const PanelInfo& panel) {
@@ -548,10 +544,9 @@ void write_panel(Json& json, const ApiContext& context, const PanelInfo& panel) 
     json.key("daily_kwh_max").micro(scale.day_kwh);
     json.end_object();
     json.key("today_curve").begin_array();
-    PowerCurve curve(json);
-    context.history.panel_power(panel.id, context.zone.day_start(context.now), curve);
+    const auto peak = write_power_curve(json, context.history, panel.id, context.zone.day_start(context.now));
     json.end_array();
-    json.key("peak_w_today").watts(curve.peak);
+    json.key("peak_w_today").watts(peak);
     json.key("details").begin_object();
     json.key("lifetime_kwh").micro(panel.last.lifetime_kwh);
     json.key("temp_c");
@@ -567,6 +562,14 @@ void write_below_zero(Json& json, const BelowZero& below) {
     json.key("lowest_kw").micro(below.lowest_kw);
     json.key("last_ts").integer(below.last);
     json.key("days").integer(kBelowZeroDays);
+}
+
+void write_panel_scale(Json& json, const ApiContext& context) {
+    const PanelScale scale = panel_scale(context);
+    json.begin_object();
+    json.key("power_w_max").watts(scale.power_kw);
+    json.key("today_kwh_max").micro(scale.day_kwh);
+    json.end_object();
 }
 
 }

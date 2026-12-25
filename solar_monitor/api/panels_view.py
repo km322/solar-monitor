@@ -299,40 +299,50 @@ def _panel_latest(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     ).fetchall()
 
 
+def panel_samples(
+    conn: sqlite3.Connection, start: int, end: int, sn: str | None = None
+) -> dict[str, list[tuple[int, float | None, float | None]]]:
+    """``{serial: [(time, lifetime kWh, kW), ...]}`` between ``start`` and ``end``, oldest first.
+
+    Up to ``PRIOR_SAMPLES`` readings from the previous few days come before them, to give
+    each panel a baseline and a reference for the bad-read filter. ``CROSS JOIN`` makes
+    SQLite look the readings up panel by panel; it would read the whole history otherwise.
+    """
+    where_sn = "WHERE p.sn = ?" if sn else ""
+    params_sn = (sn,) if sn else ()
+    rows = conn.execute(
+        f"""
+        SELECT p.sn, r.msmt, r.lifetime_kwh, r.p_kw
+        FROM panels p CROSS JOIN panel_readings r
+        ON r.sn = p.sn AND r.msmt <= ? AND r.msmt >= MAX(?, COALESCE((
+            SELECT msmt FROM panel_readings WHERE sn = p.sn AND msmt < ?
+            ORDER BY msmt DESC LIMIT 1 OFFSET {PRIOR_SAMPLES - 1}
+        ), 0))
+        {where_sn}
+        ORDER BY p.sn, r.msmt
+        """,
+        (end, start - PANEL_LOOKBACK_SECONDS, start, *params_sn),
+    ).fetchall()
+    samples: dict[str, list[tuple[int, float | None, float | None]]] = {}
+    for panel_sn, msmt, lifetime, p_kw in rows:
+        samples.setdefault(panel_sn, []).append((msmt, lifetime, p_kw))
+    return samples
+
+
 def _panel_energy(
     conn: sqlite3.Connection, start: int, end: int, sn: str | None = None
 ) -> dict[str, tuple[float | None, bool]]:
     """``{serial: (kWh or None, estimated)}`` between ``start`` and ``end`` from lifetime counters.
 
     kWh is None when the panel has no reading inside the window (a gap, not zero)
-    or no earlier reading to measure from (its first reading). Up to
-    ``PRIOR_SAMPLES`` readings from the previous few days give each panel a
-    baseline and a reference for the bad-read filter.
+    or no earlier reading to measure from (its first reading).
     """
-    where_sn = "AND sn = ?" if sn else ""
-    params_sn = (sn,) if sn else ()
-    rows = conn.execute(
-        f"""
-        SELECT sn, msmt, lifetime_kwh FROM (
-            SELECT sn, msmt, lifetime_kwh,
-                   ROW_NUMBER() OVER (PARTITION BY sn ORDER BY msmt DESC) AS rn
-            FROM panel_readings WHERE msmt < ? AND msmt >= ? {where_sn}
-        ) WHERE rn <= {PRIOR_SAMPLES}
-        UNION ALL
-        SELECT sn, msmt, lifetime_kwh FROM panel_readings WHERE msmt >= ? AND msmt <= ? {where_sn}
-        ORDER BY 1, 2
-        """,
-        (start, start - PANEL_LOOKBACK_SECONDS, *params_sn, start, end, *params_sn),
-    ).fetchall()
-    samples: dict[str, list[tuple[int, float | None]]] = {}
-    for row in rows:
-        samples.setdefault(row[0], []).append((row[1], row[2]))
     result: dict[str, tuple[float | None, bool]] = {}
-    for panel_sn, points in samples.items():
-        if not any(start <= t <= end for t, _ in points):
+    for panel_sn, samples in panel_samples(conn, start, end, sn).items():
+        if samples[-1][0] < start:
             result[panel_sn] = (None, False)
             continue
-        deltas = counter_deltas(points, True, PANEL_MAX_KW)
+        deltas = counter_deltas([(t, lifetime) for t, lifetime, _ in samples], True, PANEL_MAX_KW)
         if not deltas:
             result[panel_sn] = (None, False)
             continue

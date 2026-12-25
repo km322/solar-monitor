@@ -5,11 +5,12 @@ import { $, el, icon, setChildren, setPressed } from "./dom.js";
 import { fmtKwh, fmtWatts, fmtWhen, isNum } from "./format.js";
 import { openPanel } from "./panel-dialog.js";
 import { badge, panelFullScale, panelIcon, panelLook, panelMetricText, panelsAsOf, RAMP, renderHealth, STATUS, STATUS_ORDER } from "./panel-status.js";
+import * as replay from "./replay.js";
 import * as roofEditor from "./roof-editor.js";
 import { directionName, serialsOf, startingRoof } from "./roof-layout.js";
 import { compass, drawRoof, isTight } from "./roof-map.js";
 import { fetchWithNow, getJSON, serverNow, state } from "./state.js";
-import { infoButton, setBanner, setSiteName, tile } from "./ui.js";
+import { infoButton, reportLoadError, setBanner, setSiteName, tile } from "./ui.js";
 
 /** The smallest text on the drawn roof, and the smallest in a closer look, which may be wider than the screen. */
 const TEXT_PX = 7.5;
@@ -18,6 +19,7 @@ let isClose = false;
 const northUp = compass();
 
 export async function load() {
+  if (replay.isOpen()) return replay.load();
   const before = state.roof;
   const [{ data, now }, roof] = await Promise.all([fetchWithNow("/api/panels"), getJSON("/api/roof").catch(() => null)]);
   if (roof && state.roof === before) state.roof = roof.layout;
@@ -51,8 +53,19 @@ function summaryTiles(data) {
   ];
 }
 
+/** The rings and badges in the info window, which a replay leaves out. */
+function statusHelp() {
+  return [
+    el("li", {}, [el("span", { className: "ramp-ring", "aria-hidden": "true" }), el("span", {}, [el("strong", { text: "Orange ring" }), " Needs a look."])]),
+    el("li", {}, [badge("low"), el("span", {}, [el("strong", { text: "Low or nothing" }), " Far below the other panels today."])]),
+    el("li", {}, [badge("nodata"), el("span", {}, [el("strong", { text: "No data today" }), " The others made power; this one sent nothing."])]),
+    ...STATUS_ORDER.map((s) => el("li", {}, [badge(s), el("span", {}, [el("strong", { text: STATUS[s].label }), ` ${STATUS[s].long}`])])),
+  ];
+}
+
 /** "0 [ramp] 3.2 kWh best day" plus the info button that explains every panel look. */
 function rampLegend(metric, fullScale) {
+  const isNow = !replay.isOpen();
   const { num, unit } = panelMetricText(fullScale, metric);
   const refText = `${num} ${unit}`;
   const bar = el("span", { className: "ramp-bar", "aria-hidden": "true" });
@@ -65,41 +78,53 @@ function rampLegend(metric, fullScale) {
     infoButton("Panel colors", () => [
       el("p", {
         text: metric === "today"
-          ? `Brighter means more energy today. Full brightness is ${refText}, the best day one panel has made recently.`
-          : `Brighter means more power right now. Full brightness is ${refText}, the most one panel has made recently.`,
+          ? `Brighter means more energy ${isNow ? "today" : "so far that day"}. Full brightness is ${refText}, the best day one panel has made recently.`
+          : `Brighter means more power ${isNow ? "right now" : "at that moment"}. Full brightness is ${refText}, the most one panel has made recently.`,
       }),
       el("p", { text: "Panels are compared with that fixed amount, not with each other, so a cloudy day looks dim and a weak panel stands out." }),
       el("ul", { className: "badge-list" }, [
         el("li", {}, [el("span", { className: "ramp-zero", "aria-hidden": "true" }), el("span", {}, [el("strong", { text: "Dark panel, 0" }), " Made nothing."])]),
         el("li", {}, [el("span", { className: "ramp-hatch", "aria-hidden": "true" }), el("span", {}, [el("strong", { text: "Striped panel, --" }), " No data. We don't know."])]),
-        el("li", {}, [el("span", { className: "ramp-ring", "aria-hidden": "true" }), el("span", {}, [el("strong", { text: "Orange ring" }), " Needs a look."])]),
-        el("li", {}, [badge("low"), el("span", {}, [el("strong", { text: "Low or nothing" }), " Far below the other panels today."])]),
-        el("li", {}, [badge("nodata"), el("span", {}, [el("strong", { text: "No data today" }), " The others made power; this one sent nothing."])]),
-        ...STATUS_ORDER.map((s) => el("li", {}, [badge(s), el("span", {}, [el("strong", { text: STATUS[s].label }), ` ${STATUS[s].long}`])])),
+        ...(isNow ? statusHelp() : []),
       ]),
-      el("p", { className: "muted", text: "Tap a panel to see its last 7 days." }),
+      isNow ? el("p", { className: "muted", text: "Tap a panel to see its last 7 days." }) : null,
     ]),
   ];
 }
 
+/** A panel's node: a button that opens its last 7 days, or during a replay just a picture. */
+function panelNode(panel, name, className, look, children) {
+  const attrs = { className: `${className}${look.ring}`, "data-sn": panel.sn, "data-name": name };
+  const node = replay.isOpen() ? el("span", { role: "img", ...attrs }, children) : el("button", { type: "button", onclick: () => openPanel(panel), ...attrs }, children);
+  showValue(node, look);
+  return node;
+}
+
+/** Show a look's color, value and label on a panel's node, changing only what differs: a replay does this for every step. */
+function showValue(node, look) {
+  const panel = node.querySelector(".panel-icon");
+  if (panel.dataset.kind !== look.kind) panel.replaceWith(panelIcon(look.kind, look.fill));
+  else if (look.kind === "lit") panel.querySelector(".pi-lit").style.fill = look.fill;
+  node.setAttribute("aria-label", `${node.dataset.name}. ${look.label}`);
+  const { num, unit } = look.text || { num: "--", unit: "" };
+  for (const [selector, text] of [[".panel-num", num], [".panel-unit", unit]]) {
+    const part = node.querySelector(selector);
+    if (part && part.textContent !== text) part.textContent = text;
+  }
+}
+
 /** A panel without a place on the roof, as a tile. The note sits on the icon like a tag, so every tile keeps the same height. */
 function panelTile(panel, look) {
-  return el(
-    "button",
-    { type: "button", className: `ptile${look.ring}`, "data-sn": panel.sn, "aria-label": `Panel ${panel.number}. ${look.label}`, onclick: () => openPanel(panel) },
-    [
-      el("span", { className: "pt-icon" }, [
-        panelIcon(look.kind, look.fill),
-        look.badge,
-        look.note ? el("span", { className: `pt-status edge-${look.noteTone}`, text: look.note }) : null,
-      ]),
-      el("span", { className: "pt-name", text: `Panel ${panel.number}` }),
-      el("span", { className: "pt-value" }, [
-        look.isLow ? lowGlyph() : null,
-        ...(look.text ? [look.text.num, el("span", { className: "pt-unit", text: look.text.unit })] : ["--"]),
-      ]),
-    ]
-  );
+  const name = `Panel ${panel.number}`;
+  return panelNode(panel, name, "ptile", look, [
+    el("span", { className: "pt-icon" }, [
+      panelIcon(look.kind, look.fill),
+      look.badge,
+      look.note ? el("span", { className: `pt-status edge-${look.noteTone}`, text: look.note }) : null,
+    ]),
+    el("span", { className: "pt-name", text: name }),
+    el("span", { className: "pt-value" }, [look.isLow ? lowGlyph() : null, el("span", { className: "panel-num" }), el("span", { className: "pt-unit panel-unit" })]),
+  ]);
 }
 
 /**
@@ -133,25 +158,15 @@ function roofTextPx(sections) {
 /** A panel at its place on the roof, with upright text. Small ones leave out the unit and have the badge beside the number. */
 function roofPanel(panel, section, look, isTall) {
   const note = look.note ? el("span", { className: `rp-note edge-${look.noteTone}`, text: look.note }) : null;
-  return el(
-    "button",
-    {
-      type: "button",
-      className: `rp${look.ring}`,
-      "data-sn": panel.sn,
-      "aria-label": `Panel ${panel.number}, ${section.name}. ${look.label}`,
-      onclick: () => openPanel(panel),
-    },
-    [
-      panelIcon(look.kind, look.fill),
-      el("span", { className: "rp-text" }, [
-        el("span", { className: "rp-number" }, [String(panel.number), isTall ? null : look.badge]),
-        el("span", { className: "rp-value", text: look.text ? look.text.num : "--" }),
-        isTall ? note || el("span", { className: "rp-unit", text: look.text ? look.text.unit : "" }) : null,
-      ]),
-      isTall ? look.badge : null,
-    ]
-  );
+  return panelNode(panel, `Panel ${panel.number}, ${section.name}`, "rp", look, [
+    panelIcon(look.kind, look.fill),
+    el("span", { className: "rp-text" }, [
+      el("span", { className: "rp-number" }, [String(panel.number), isTall ? null : look.badge]),
+      el("span", { className: "rp-value panel-num" }),
+      isTall ? note || el("span", { className: "rp-unit panel-unit" }) : null,
+    ]),
+    isTall ? look.badge : null,
+  ]);
 }
 
 const missingPanel = (sn) => el("span", { className: "rp-missing", role: "img", "aria-label": `Place of a panel that no longer reports, serial number ${sn}`, title: sn });
@@ -159,16 +174,33 @@ const missingPanel = (sn) => el("span", { className: "rp-missing", role: "img", 
 const sectionName = (section) => el("span", {}, [el("strong", { text: section.name }), ` ${directionName(section.faces).toLowerCase()}`]);
 
 /**
+ * Draw the panels, now or at a moment of a replayed day: on the roof, and as tiles those without a place on it. Also
+ * draws the legend. lookOf(panel): what a panel shows. Returns a function that shows other values of the same panels on
+ * this drawing.
+ */
+function drawPanels(panels, fullScale, lookOf) {
+  setChildren($("ramp-legend"), rampLegend(state.metric, fullScale));
+  const order = [...panels].sort((a, b) => a.number - b.number);
+  const placed = renderRoof(order, lookOf);
+  const loose = order.filter((panel) => !placed.has(panel.sn));
+  $("panel-tiles").hidden = $("loose-title").hidden = !loose.length;
+  $("panel-tiles").replaceChildren(...loose.map((panel) => panelTile(panel, lookOf(panel))));
+  const nodes = new Map([...$("panels-shown").querySelectorAll("[data-sn]")].map((node) => [node.dataset.sn, node]));
+  return (values) => values.forEach((panel) => showValue(nodes.get(panel.sn), lookOf(panel)));
+}
+
+/**
  * Render the Panels view: health card, summary tiles, color legend, the roof, and tiles for the panels without a place
- * on it. While the roof is being edited only the editor shows.
+ * on it. While the roof is being edited only the editor shows, and while a day is replayed only that day.
  */
 function render() {
   const data = state.panels;
-  if (!data) return;
-  if (roofEditor.isOpen()) {
-    roofEditor.redraw();
-    return;
-  }
+  if (roofEditor.isOpen()) roofEditor.redraw();
+  else if (replay.isOpen()) replay.redraw();
+  else if (data) renderNow(data);
+}
+
+function renderNow(data) {
   renderHealth($("panels-health"), data, { linkToPanels: false, onOpenPanel: openPanel, nowTs: serverNow() });
   $("panel-controls").hidden = !data.panels.length;
   $("roof-card").hidden = !data.panels.length;
@@ -183,16 +215,9 @@ function render() {
   $("panel-summary").replaceChildren(...summaryTiles(data));
   const metric = state.metric;
   const fullScale = panelFullScale(data, metric);
-  setChildren($("ramp-legend"), rampLegend(metric, fullScale));
-
   const asOf = panelsAsOf(data, serverNow());
-  const lookOf = (panel) => panelLook(data, panel, metric, fullScale, asOf);
   const focused = $("view-panels").contains(document.activeElement) ? document.activeElement.dataset.sn : null;
-  const order = [...data.panels].sort((a, b) => a.number - b.number);
-  const placed = renderRoof(order, lookOf);
-  const loose = order.filter((panel) => !placed.has(panel.sn));
-  $("panel-tiles").hidden = $("loose-title").hidden = !loose.length;
-  $("panel-tiles").replaceChildren(...loose.map((panel) => panelTile(panel, lookOf(panel))));
+  drawPanels(data.panels, fullScale, (panel) => panelLook(data, panel, metric, fullScale, asOf));
   if (focused) $("view-panels").querySelector(`[data-sn="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
 }
 
@@ -206,6 +231,10 @@ export function init() {
   });
   $("roof-edit").addEventListener("click", roofEditor.open);
   roofEditor.init(render);
+  replay.init(drawPanels, () => {
+    render();
+    load().catch(reportLoadError);
+  });
   for (const button of document.querySelectorAll("#metric-buttons button")) {
     button.addEventListener("click", () => {
       state.metric = button.dataset.metric;

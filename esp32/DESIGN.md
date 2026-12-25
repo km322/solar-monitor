@@ -14,7 +14,7 @@ Left out on the board: money, the PG&E check and its outage fill, battery values
 | Task | Does | Stack | Lock |
 | --- | --- | --- | --- |
 | PVS task (`PvsWorker`) | polls, live readings, search, connection test: one PVS connection at a time | 10 KB | only while storing |
-| Web server task (`Dashboard`) | every answer, one after the other | 8 KB | for an answer, 20 s at most; for CSV a day at a time |
+| Web server task (`Dashboard`) | every answer, one after the other | 8 KB | for an answer, 20 s at most; for CSV a day at a time, for a replay a frame |
 | Watch (timer) | restarts the board when it can't go on by itself | | none |
 
 ## 1. What is stored, and when
@@ -89,6 +89,19 @@ without any interval in those 24 h is not judged.
 two years back, with the panels' rating as the floor. They are worked out for each answer, not kept.
 **Home below zero** keeps the lowest value, last time and count per hour for 169 hours.
 
+### The replay of a day (`Timelapse`)
+
+`/api/timelapse` counts the stored readings again, with the `PanelCounter` that the engine uses too. So a panel's last
+value is what `/api/panels/<sn>` has for that day.
+
+- It starts with the 3 days before, for what each panel's energy is measured from. When the readings ring has gone round,
+  a day has frames only if all readings of those 3 days are still there too: 8 days back with 48 panels, about 21 with 20.
+- Then it reads one frame (5 minutes) after the other, and between them the lock is free. A frame may be in several polls:
+  the start finds the longest time between measuring and polling, and each frame looks that far ahead. The order of the
+  readings doesn't matter.
+- The energy of a frame must never be taken back. The engine counts low readings as a reset until the counter is back;
+  the replay looks ahead at the first one, and leaves bad reads out.
+
 ### Worked examples
 
 Each was worked out by hand and then checked with the Python app and the model described below: all the
@@ -133,6 +146,8 @@ The chart scales and home below zero are compared by the contract test only.
 | a panel's energy around bad reads | they go on over midnight, or are its last readings of a day | one panel, one day. The board finds the way back to the good value, Python only if it is among the 3 readings before the day |
 | a gap of exactly 1 Wh is estimated | always | Python's floats often make it a hair less |
 | a panel reading is ignored | it is over 10 minutes in the future, or it is a 65th serial number while no panel has been silent for a day | the PVS's clock is wrong; more panels than any PVS6 has |
+| a panel reading counts before its time has come | the PVS's clock is up to 10 minutes ahead | Python has it in its next answer |
+| `/api/timelapse` has no frames for an older day, and `first` and `prev` leave it out | a reading of that day or of the 3 days before it is gone | nobody could say anymore how much its panels had made when |
 | a value above 10^9 kW or kWh counts as missing | always | it can only be garbage |
 | "estimated" after exactly 0.001 kWh | a gap brought exactly that much | the board flags it; for Python, 709.060563 - 709.059563 is a little less than 0.001 |
 | hours not flagged estimated | days without any reading, before a change of source | the page shows "No data" for them either way |
@@ -275,18 +290,18 @@ seconds, and whole page loads by several browsers at once:
 | lowest, 4 browsers and polls | 80,820; largest block never below 69,632 |
 | lowest, 8 browsers and polls | 68,232; largest block never below 65,536 |
 
-No allocation failed. The buffer for the roof drawing came later and takes 6,144 bytes off each of these numbers. One
-TLS request needs 20 to 22 KB for its short life, which these numbers include. What is left is the reserve for slow
-radio links, where more Wi-Fi buffers wait: at most 26 KB for sending and 51 KB for receiving. Eight browsers loading at
-once is more than the board serves well: one of 600 requests timed out after 30 s.
+No allocation failed. The buffer for the roof drawing and the state of a replay came later and take 11,264 bytes off each
+of these numbers. One TLS request needs 20 to 22 KB for its short life, which these numbers include. What is left is the
+reserve for slow radio links, where more Wi-Fi buffers wait: at most 26 KB for sending and 51 KB for receiving. Eight
+browsers loading at once is more than the board serves well: one of 600 requests timed out after 30 s.
 
 | solar_core, static (sizes from the ESP32's compiler) | Bytes |
 | --- | --- |
 | `HistoryStore`, with 10.1 KB of `EnergyEngine` and 9.8 KB of scratch records | 27,568 |
 | `Readings`, what one poll gathers | 7,224 |
-| `Dashboard`, `Sessions`, `RoofFlash`, the buffer for bodies | 10,209 |
+| `Dashboard` with 5.0 KB for a replay, `Sessions`, `RoofFlash`, the buffer for bodies | 15,241 |
 | `PvsClient`, `Logger`, `LiveFeed`, `PvsWorker`, `VarsParser`, `Settings` and the rest | 1,590 |
-| **All** | **46,591** |
+| **All** | **51,623** |
 
 Each browser connection may hold 2,880 bytes that are on their way (`CONFIG_LWIP_TCP_SND_BUF_DEFAULT`), half of
 ESP-IDF's default. The finished firmware has Ethernet in the emulator; with a full history and 4 browsers that loaded
@@ -295,17 +310,18 @@ allocation.
 
 Nothing grows with the length of the history or a reply, and solar_core allocates nothing. **Stack** is what to watch:
 
-- The web task had 3,068 (esp32), 2,844 (esp32s3) and 3,624 (esp32c3) of its 8,192 bytes left after `web_test.py`, with
-  sign-in, 48 panels and a short history. At least 1.5 KB must stay free. `Out` alone takes 1.0 KB, so there must never
-  be two at a time: `send_json_error` works without one.
+- The web task had 3,064 (esp32), 2,832 (esp32s3) and 3,624 (esp32c3) of its 8,192 bytes left after `web_test.py`, with
+  sign-in, 48 panels and a full history. At least 1.5 KB must stay free. `Out` alone takes 1.0 KB, so there must never
+  be two at a time: `send_json_error` works without one. `/api/panels` takes more than a replay, which keeps its 80 bytes
+  for each panel in the `Dashboard`.
 - No function there keeps a `ReadingRecord` (2.7 KB) or `DayRecord` (1.6 KB) of its own: use the store's.
-- The PVS task had 2,564 (esp32), 2,836 (esp32s3) and 2,484 (esp32c3) of its 10,240 bytes left after connection
+- The PVS task had 2,564 (esp32), 2,836 (esp32s3) and 2,444 (esp32c3) of its 10,240 bytes left after connection
   tests, which take the most; with polls only, 4,180 (esp32).
 
 `/api/panels/<sn>` and the seven-day average need two passes over the same records (first the peak or the
 count, then the values) where JSON puts a sum before its parts. That is cheaper than a buffer.
 
-**Flash.** The app is 1,055 KB (esp32), 1,050 (esp32s3), 1,112 (esp32c3) and 1,198 KB (esp32c6) of 1,472.
+**Flash.** The app is 1,065 KB (esp32), 1,060 (esp32s3), 1,122 (esp32c3) and 1,208 KB (esp32c6) of 1,472.
 
 ## 4. Numbers as Python prints them
 
@@ -413,6 +429,8 @@ internet time, 4 for the PVS.
 - One task means that a long answer holds up the others: the panels' CSV of 11 years with 48 panels is 8.4 MB and
   takes 26 s in the emulator. A browser that took 4 minutes for it got the whole file, and the polls went on. The PVS
   task has the higher priority, so that a poll does not wait for the export.
+- A replay is 69 KB for 20 panels in June and up to 160 KB for 48. In the emulator, with a full history, those 160 KB take
+  1.2 s. The lock is held for 0.25 s at the start and about 5 ms for each frame.
 - For the test, hand the request over with `httpd_req_async_handler_begin`. The sweep for unused connections
   must leave that socket alone, and the handler must not "fail" then, which would close it.
 
@@ -484,12 +502,12 @@ GitHub Actions runs the first three and builds the firmware for all four chips. 
 emulator's Ethernet, because Wi-Fi takes about 57 KB more and at least 60 KB should stay free.
 
 **The contract test** makes one history, gives it to the Python app and to `tests/host` (all of solar_core over a
-simulated flash, with the commands that `host.cpp` lists on stdin), asks both for every address at the same moments, and
-compares the JSON: same members, same order, same types, kWh within 0.000002, everything else equal. Roof drawings must come
-back as the same text. It clears the Python
-app's `api.scales._scale_cache` before each question, because the board works the scales out every time. At the end of
-each case the board restarts and must give every answer again, byte for byte. Where the table in section 1 says that the
-answers differ, it checks for the board's own.
+simulated flash, with the commands that `host.cpp` lists on stdin), asks both for every address at the same moments (every
+period, and the replay of every day), and compares the JSON: same members, same order, same types, kWh within 0.000002,
+everything else equal. Roof drawings must come back as the same text. It clears the Python app's
+`api.scales._scale_cache` before each question, because the board works the scales out every time. At the end of each case
+the board restarts and must give every answer again, byte for byte. Where the table in section 1 says that the answers
+differ, it checks for the board's own.
 
 1. **Normal days**: June and December, 20 and 48 panels; every range, previous and next; each hour of one day.
 2. **Night**: resting, no new panel readings, panel values from the evening; sunrise with panels waking one by one.
@@ -500,20 +518,21 @@ answers differ, it checks for the board's own.
 7. **Resets**: solar, home and grid counters each alone and together; at 3:00 and 23:58; one panel's; a counter that
    started over and later passes nine tenths of its old value.
 8. **Bad reads**: 1, 3, 7 and 24 in a row, zero or tiny; solar only, home only, all; across midnight; as
-   the very first reading, also of a nearly new counter; still going on when asked; for 3 hours (a reset here); one panel's; a panel's
-   evening reading that comes after its day was written.
+   the very first reading, also of a nearly new counter; still going on when asked; for 3 hours (a reset here);
+   one panel's, also ones that climb; a panel's evening reading that comes after its day was written.
 9. **Missing values**: `nan` for each site value in turn; solar meter only (no home, no grid); a panel's day
    without any energy value.
 10. **Change of source**: live data to meters and back, with and without an outage of 2 days.
 11. **Panels**: dead for 1, 23, 25, 47 and 49 h; producing 0 for 24 h of sun (red) and just less; replaced
     (number passes on after 24 h, not before); added; two replaced at once; 48 panels, 16 replaced; red
-    again only after more sun when few readings were kept over a restart.
+    again only after more sun when few readings were kept over a restart; one whose readings come 5 minutes, 15 minutes or
+    over 3 hours late.
 12. **Home below zero**: now, this week only, 6 days 23 hours ago, 8 days ago.
 13. **Scales**: the floor of a new install; best hour in an estimated hour; best day 730 and 731 days ago.
 14. **Numbers**: values below 0.0001, whole numbers, 6 decimals, counters above 100,000 kWh.
 15. **Power cuts**: at every write and erase of a day with a change of day, bad reads and a new panel, then
     the same answers as without the cut, at most one reading short.
-16. **Full rings**: 13 years of days; the first day moves on, answers stay right.
+16. **Full rings**: 13 years of days; the first day moves on, answers stay right; how far back days can be replayed.
 17. **Settings**: another time zone (no hour counted twice), another PVS address, sign-in on.
 18. **Web**: every status code and header of `tests/test_web.py` and `test_auth.py` that applies; no method at any address
     writes to the flash. Roof drawings: the same valid and invalid ones to both, 3,000 more changed at random, kept

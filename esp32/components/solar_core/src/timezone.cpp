@@ -1,5 +1,7 @@
 #include "solar/timezone.hpp"
 
+#include <cstdio>
+
 #include "text.hpp"
 
 namespace solar {
@@ -99,6 +101,15 @@ DateText to_iso(Date date) {
     put(6, date.month);
     put(9, date.day);
     return DateText(text);
+}
+
+Text<48> long_date(Date date) {
+    const std::string_view day = weekday_name(weekday(date));
+    const std::string_view month = month_name(date.month);
+    char text[48];
+    std::snprintf(text, sizeof text, "%.*s, %.*s %d, %d", static_cast<int>(day.size()), day.data(),
+                  static_cast<int>(month.size()), month.data(), date.day, date.year);
+    return Text<48>(text);
 }
 
 std::optional<Date> parse_iso_date(std::string_view text) {

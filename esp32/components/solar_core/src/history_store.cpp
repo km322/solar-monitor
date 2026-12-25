@@ -246,11 +246,7 @@ void HistoryStore::count_reading() {
         if (reading_.site->grid_kwh && !has_grid_) has_grid_ = state_changed_ = true;
         if (reading_.site->home_kw) count_below_zero(*reading_.site->home_kw);
     }
-    const auto end = std::remove_if(
-        reading_.panels, reading_.panels + reading_.panel_count, [this](const PanelSample& sample) {
-            return sample.id >= panel_count_ || sample.measured < panels_[sample.id].first_seen;
-        });
-    reading_.panel_count = static_cast<int>(end - reading_.panels);
+    drop_former_panels();
     bool unlisted = false;
     for (int i = 0; i < reading_.panel_count; ++i) {
         const PanelSample& sample = reading_.panels[i];
@@ -266,6 +262,14 @@ void HistoryStore::count_reading() {
     }
     if (unlisted) list_panels();
     engine_.add(reading_, *this, day_);
+}
+
+void HistoryStore::drop_former_panels() const {
+    const auto end = std::remove_if(
+        reading_.panels, reading_.panels + reading_.panel_count, [this](const PanelSample& sample) {
+            return sample.id >= panel_count_ || sample.measured < panels_[sample.id].first_seen;
+        });
+    reading_.panel_count = static_cast<int>(end - reading_.panels);
 }
 
 void HistoryStore::count_below_zero(Micro home_kw) {
@@ -487,15 +491,20 @@ PanelPeaks HistoryStore::panel_peaks(Time from) const {
     return peaks;
 }
 
-void HistoryStore::panel_power(uint8_t id, Time from, PowerPoints& points) const {
-    const Time start = std::max<Time>(from, panels_[id].first_seen);
+void HistoryStore::visit_readings(Time from, const ReadingVisitor& visitor) const {
     each_reading(from - kFutureSeconds, [&](const SectorLog::Record&) {
-        for (int i = 0; i < reading_.panel_count; ++i) {
-            const PanelSample& sample = reading_.panels[i];
-            if (sample.id == id && sample.measured >= start) points.on_power(sample.measured, sample.power_kw);
-        }
-        return true;
+        drop_former_panels();
+        return visitor.on_reading(reading_);
     });
+}
+
+std::optional<Time> HistoryStore::readings_gone_before() const {
+    std::optional<Time> oldest;
+    each_reading(0, [&](const SectorLog::Record& record) {
+        if (record.sequence > 1) oldest = reading_.polled;
+        return false;
+    });
+    return oldest;
 }
 
 const DayRecord* HistoryStore::next_day(Time& after) const {

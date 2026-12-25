@@ -146,11 +146,18 @@ void test_panel_detail() {
     panel.last.temp_c10 = 355;
     panel.last.dc_volts10 = 577;
     history.panel_today = {kOne, false, true};
+    history.readings.resize(3);
+    for (uint32_t i = 0; i < 3; ++i) {
+        history.readings[i].panel_count = 2;
+        history.readings[i].panels[0].id = 7;
+        history.readings[i].panels[1].measured = kClocksBack - 300 + i * 300;
+    }
+    history.readings[1].panels[1].power_kw = 250'000;
     const std::string detail = json_text([&](Json& json) { write_panel(json, context(history), panel); });
     EXPECT(has(detail, R"({"sn": "E1", "model": null, )"));
     EXPECT(has(detail, R"("daily": [{"date": "2026-10-26", "label": "Mon", "kwh": 1.0, "estimated": false}, )"));
     EXPECT(has(detail, R"("seven_day_average_kwh": 1.0, )"));
-    EXPECT(has(detail, R"("today_curve": [{"t": 1793552400, "w": 250.0}, {"t": 1793552700, "w": 0.0}], )"));
+    EXPECT(has(detail, R"("today_curve": [{"t": 1793516400, "w": 250.0}, {"t": 1793516700, "w": 0.0}], )"));
     EXPECT(has(detail, R"("peak_w_today": 250.0, "details": {"lifetime_kwh": null, "temp_c": 35.5, "dc_volts": 57.7}})"));
 }
 
