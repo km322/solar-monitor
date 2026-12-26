@@ -18,7 +18,7 @@ idf_build_get_property(python PYTHON)
 add_custom_command(
     OUTPUT "${generated}/dashboard_files.bin" "${generated}/dashboard_files.inc"
     COMMAND ${python} "${embed_tool}" "${generated}"
-    DEPENDS ${static_files} "${embed_tool}" "${static_dir}/../__init__.py"
+    DEPENDS ${static_files} "${embed_tool}" "${static_dir}/../__init__.py" "${static_dir}/../web.py"
     VERBATIM)
 add_custom_target(dashboard_files DEPENDS "${generated}/dashboard_files.bin" "${generated}/dashboard_files.inc")
 add_dependencies(${COMPONENT_LIB} dashboard_files)

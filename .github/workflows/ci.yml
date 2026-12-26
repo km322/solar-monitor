@@ -64,7 +64,7 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24"
-      - name: Run the tests of the roof and the replay
+      - name: Run the tests of the page
         run: node --test 'tests/js/*.test.mjs'
 
   service:

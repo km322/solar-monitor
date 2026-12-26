@@ -17,7 +17,7 @@ const day = (date, count) => ({
   first: YESTERDAY,
   prev: date === TODAY ? YESTERDAY : null,
   next: date === TODAY ? null : TODAY,
-  scale: null,
+  scale: { power_w_max: null, today_kwh_max: null },
   panels: [{ sn: "A", number: 1 }],
   frames: Array.from({ length: count }, (_, i) => ({ t: start + 300 * i, power_w: [100 + i], energy_kwh: [i] })),
 });

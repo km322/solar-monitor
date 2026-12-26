@@ -1409,7 +1409,7 @@ This table is the original proposal. Only W1 is implemented: once today is past 
 | W3 | The NSC table has no entry for the household's true-up month by the 1st of that month | Show NSC as "estimated with <latest month> rate". |
 | W4 | No Climate Credit entry for the current year by August 1 | Info notice; exclude it from the estimate. |
 | W5 | A CCA file's `review_by` has passed, or its rates are older than 180 days | Banner on CCA-dependent figures. |
-| W6 | `household.defaults_used` is not empty | "Using defaults: ..." badge linking to Section 5's list. |
+| W6 | Some settings are not given | "Using defaults: ..." badge linking to Section 5's list. |
 | W7 | An hour falls before the earliest epoch | No dollar value; "No rates for this period." |
 | W8 | Optional: a user-run checker reports a changed Last-Modified header on a tariff PDF, the NSC table or the EEC ZIP | "PG&E published an update; review needed." |
 

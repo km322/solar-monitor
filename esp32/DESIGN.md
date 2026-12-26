@@ -294,7 +294,8 @@ solar/replay/2026/2026-12-25.json  "panels" and "frames" of /api/timelapse, once
   last 12 KB for the last row called `grid`. That row ends every reading, so what comes after it was cut off by a power
   cut and is removed. `unix_time` in it says when the reading was polled; the local times of the last hour in autumn
   come twice.
-- **A file without such a row** near its end was changed by a person. It is renamed to `.old` and the day written again.
+- **A file without such a row** near its end, or with a time more than 2 days from its own day there, was changed by a
+  person. It is renamed to `.old` and the day written again.
 - **Replays** are written as `replay/new.json` and then renamed, so one that has its name is whole. The web server sends
   the file as it is, after the date, the neighbours and the scale of now. "scale" comes before "panels" there. A day in
   between that the card lacks has no frames.
