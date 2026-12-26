@@ -12,6 +12,8 @@ namespace {
 constexpr uint64_t kReservedBytes = 1024 * 1024;
 /// More than two readings of 64 panels.
 constexpr size_t kTailBytes = 12 * 1024;
+/// A last row further than this from its file's day was changed by a person. No change of time zone moves it so far.
+constexpr int kSameDaySeconds = 2 * kDaySeconds;
 constexpr char kNewReplay[] = "replay/new.json";
 constexpr size_t kIsoDateLength = 10;
 constexpr char kEvents[] = "events.csv";
@@ -113,7 +115,8 @@ bool CardCopy::find_copied() {
         const size_t from = size > kTailBytes ? size - kTailBytes : 0;
         LastReading last(from);
         if (!card_.read(name.c_str(), from, last)) return false;
-        if (last.end == 0) {
+        const Time midnight = zone_.midnight(date);
+        if (last.polled < midnight - kSameDaySeconds || last.polled > midnight + kSameDaySeconds) {
             Name old = name;
             old.append(".old");
             if (!card_.rename(name.c_str(), old.c_str())) return false;

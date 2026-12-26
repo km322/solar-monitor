@@ -207,10 +207,14 @@ void test_a_file_that_was_changed() {
     board.add(polls[0]);
     board.step();
     const std::string good = board.rows();
-    board.card.files["2026/2026-11-09.csv"] = "my notes";
-    board.start();
-    EXPECT(board.step() == CardState::kSaving && board.rows() == good);
-    EXPECT(board.card.files.at("2026/2026-11-09.csv.old") == "my notes");
+    const std::string row = good.substr(0, good.size() - 2);
+    for (const std::string& changed : {std::string("my notes"), row + ",my note\r\n", row + ",-1e99\r\n",
+                                       row + ",-99999999999999999999\r\n"}) {
+        board.card.files["2026/2026-11-09.csv"] = changed;
+        board.start();
+        EXPECT(board.step() == CardState::kSaving && board.rows() == good);
+        EXPECT(board.card.files.at("2026/2026-11-09.csv.old") == changed);
+    }
 }
 
 void test_readings_from_the_future_that_were_dropped() {
