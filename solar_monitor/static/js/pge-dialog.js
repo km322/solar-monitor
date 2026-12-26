@@ -509,7 +509,6 @@ export function init(onClose) {
   $("pg-close").addEventListener("click", () => dialog.close());
   closeOnOutsideClick(dialog);
   dialog.addEventListener("close", () => {
-    pgeRequest++;
     clearTimeout(pollTimer);
     refocusOpener();
     const wasChanged = changed;

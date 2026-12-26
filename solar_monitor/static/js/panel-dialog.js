@@ -178,8 +178,6 @@ export function init(onClose) {
     if (event.target === dialog) dialog.close();
   });
   dialog.addEventListener("close", () => {
-    panelRequest++;
-    drawCharts = null;
     hideTooltip();
     closePopover();
     returnOverlaysToPage();

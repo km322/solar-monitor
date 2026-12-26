@@ -240,8 +240,5 @@ export function init(onClose) {
   $("check-open").addEventListener("click", runCheck);
   $("cd-close").addEventListener("click", () => dialog.close());
   closeOnOutsideClick(dialog);
-  dialog.addEventListener("close", () => {
-    checkRequest++;
-    onClose();
-  });
+  dialog.addEventListener("close", () => onClose());
 }
