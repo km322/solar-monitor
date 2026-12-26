@@ -231,12 +231,12 @@ function draw(message, focusKey = null) {
 
 /** Fit the open editor to a new window width. The height alone changes while a phone scrolls. */
 export function redraw() {
-  if (!isOpen() || parts.scroller.clientWidth === drawnWidth) return;
-  stopDrag();
-  drawSections();
+  if (isOpen() && parts.scroller.clientWidth !== drawnWidth) drawSections();
 }
 
+/** Draw the roof. That replaces what is being dragged, so a drag ends. */
 function drawSections() {
+  stopDrag();
   drawnWidth = parts.scroller.clientWidth;
   if (!sections.length) {
     view = null;

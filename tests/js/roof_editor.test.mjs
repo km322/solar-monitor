@@ -123,6 +123,16 @@ test("a typed name is not lost when the press that ended the typing drags a pane
   assert.equal(byKey("name").value, "Front");
 });
 
+test("undo ends a drag, so that the drop does not bring the undone move back", () => {
+  drag("name-0");
+  assert.equal(message(), "House moved.");
+  drag("name-0", () => {
+    fire(root, "keydown", { key: "z", ctrlKey: true });
+    fire(root, "pointerup", { pointerId: 1, clientX: 50, clientY: 0 });
+  });
+  assert.equal(message(), "The last change is undone.");
+});
+
 test("the roof from a file is used after it was shown", async () => {
   const [file] = root.querySelectorAll("input").filter((input) => input.attributes.type === "file");
   file.files = [new File(["Section,Garage\nFaces,W\nPanels,Portrait\nLayout\nC3,A1\n"], "roof.csv")];
