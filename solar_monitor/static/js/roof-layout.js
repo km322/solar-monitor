@@ -1,6 +1,6 @@
 /**
- * The roof layout and the changes the editor makes to it. Pure: every change returns new sections.
- * While editing, a cell without a serial (sn null) is an empty place; empty places are not saved.
+ * The roof layout and the changes the editor makes to it. Pure: a change returns new sections, or the same ones when it
+ * is not possible. A cell without a serial (sn null) is an empty place, which is not saved.
  */
 
 import { boundsOf, gridBox, withCells } from "./roof-geometry.js";
@@ -28,13 +28,11 @@ export const newSection = (name, faces, cells) => ({ name, faces, tilt: USUAL_TI
 
 export const serialsOf = (sections) => sections.flatMap((section) => section.cells.map((cell) => cell.sn)).filter(Boolean);
 
-const isAt = (cell, { row, col }) => cell.row === row && cell.col === col;
+export const isAt = (cell, { row, col }) => cell.row === row && cell.col === col;
 const overlaps = (cell, { row, col }) => Math.abs(cell.row - row) < 1 && Math.abs(cell.col - col) < 1;
 
-/** Whether a panel can go here: on an existing place, or where it covers no other panel. */
-function isOpen(cells, spot, sn) {
-  return cells.some((cell) => isAt(cell, spot)) || !cells.some((cell) => cell.sn && cell.sn !== sn && overlaps(cell, spot));
-}
+/** Whether this panel would cover another one here. */
+const isTaken = (cells, spot, sn) => cells.some((cell) => cell.sn && cell.sn !== sn && overlaps(cell, spot));
 
 /** Where a panel is: its section's index, row and column; null when it is not on the roof. */
 export function findPanel(sections, sn) {
@@ -52,7 +50,7 @@ function changeCells(sections, index, change) {
   const cells = change(sections[index].cells);
   const box = gridBox(cells);
   if (Math.max(box.bottom - box.top, box.right - box.left) > LIMITS.step) return sections;
-  return sections.map((section, i) => (i === index ? withCells(section, cells) : section));
+  return changeSection(sections, index, withCells(sections[index], cells));
 }
 
 /**
@@ -91,43 +89,39 @@ export function extend(sections, index, way) {
 
 /** Move a whole row to the side; nothing changes when it would cover a panel of another row. */
 export function shiftRow(sections, { section: index, row }, by) {
-  const cells = sections[index].cells;
-  const others = cells.filter((cell) => cell.row !== row);
-  const moved = cells.filter((cell) => cell.row === row).map((cell) => ({ ...cell, col: cell.col + by }));
-  return moved.some((cell) => others.some((other) => overlaps(other, cell))) ? sections : changeCells(sections, index, () => [...others, ...moved]);
+  const cells = sections[index].cells.map((cell) => (cell.row === row ? { ...cell, col: cell.col + by } : cell));
+  const isCovered = cells.some((cell) => cell.row === row && cells.some((other) => other.row !== row && overlaps(other, cell)));
+  return isCovered ? sections : changeCells(sections, index, () => cells);
 }
 
-/** Half steps from one panel outside the section's places to one panel past them, within the largest grid. */
-function reach(cells) {
+/** Whether a spot is at most one panel outside the section's places, and within the largest grid. */
+function isNear(cells, { row, col }) {
   const box = gridBox(cells);
-  const fits = (low, high) => high - low <= LIMITS.step;
-  return ({ row, col }) =>
-    row >= box.top - 1 && row <= box.bottom + 1 && col >= box.left - 1 && col <= box.right + 1 && fits(Math.min(row, box.top), Math.max(row, box.bottom)) && fits(Math.min(col, box.left), Math.max(col, box.right));
+  const isWithin = (value, low, high) => value >= Math.max(low - 1, high - LIMITS.step) && value <= Math.min(high + 1, low + LIMITS.step);
+  return isWithin(row, box.top, box.bottom) && isWithin(col, box.left, box.right);
 }
 
 /** The spot nearest to a point of a section's grid where a panel can go, with how far off it is; null when none is near. */
-export function snap(section, point, sn) {
-  const isNear = reach(section.cells);
+export function snap({ cells }, point, sn) {
   const halfSteps = (value) => [-0.5, 0, 0.5].map((step) => Math.round(value * 2) / 2 + step);
   const distance = (spot) => Math.max(Math.abs(spot.row - point.row), Math.abs(spot.col - point.col));
-  const places = section.cells.map((cell) => ({ row: cell.row, col: cell.col, off: distance(cell) - PLACE_PULL }));
+  const places = cells.map((cell) => ({ row: cell.row, col: cell.col, off: distance(cell) - PLACE_PULL }));
   const spots = halfSteps(point.row)
     .flatMap((row) => halfSteps(point.col).map((col) => ({ row, col })))
-    .filter((spot) => isNear(spot) && isOpen(section.cells, spot, sn))
+    .filter((spot) => isNear(cells, spot) && !isTaken(cells, spot, sn))
     .map((spot) => ({ ...spot, off: distance(spot) + (Number.isInteger(spot.row) ? 0 : HALF_ROW_PUSH) }));
-  return [...places, ...spots].filter((spot) => distance(spot) <= 1).reduce((best, spot) => (!best || spot.off < best.off ? spot : best), null);
+  const [nearest = null] = [...places, ...spots].filter((spot) => distance(spot) <= 1).sort((a, b) => a.off - b.off);
+  return nearest;
 }
 
 /** Move a panel by half steps in one direction of its grid, past any panel that is in the way. */
 export function nudge(sections, sn, { row, col }) {
   const from = findPanel(sections, sn);
   const { cells } = sections[from.section];
-  const isNear = reach(cells);
-  const taken = (spot) => cells.some((cell) => cell.sn && cell.sn !== sn && overlaps(cell, spot));
   for (let steps = 1; ; steps++) {
     const spot = { section: from.section, row: from.row + (row * steps) / 2, col: from.col + (col * steps) / 2 };
-    if (!isNear(spot)) return sections;
-    if (!taken(spot)) return putPanel(sections, sn, spot);
+    if (!isNear(cells, spot)) return sections;
+    if (!isTaken(cells, spot, sn)) return putPanel(sections, sn, spot);
   }
 }
 
@@ -146,15 +140,12 @@ export function startingRoof(serials) {
   return [newSection(freeName([]), 180, inRows(placed, Math.ceil(placed.length / rows)))];
 }
 
-const hundredths = (value) => Math.round(value * 100) / 100;
-const within = (value, limit) => Math.max(-limit, Math.min(limit, value));
-
 /** The layout to save: without empty places, and drawn around its own middle. Null when no section is left. */
 export function toLayout(sections) {
   if (!sections.length) return null;
   const kept = sections.map((section) => withCells(section, section.cells.filter((cell) => cell.sn)));
   const box = boundsOf(kept);
-  const metres = (value, middle) => within(hundredths(value - middle), LIMITS.metres);
+  const metres = (value, middle) => Math.max(-LIMITS.metres, Math.min(LIMITS.metres, Math.round((value - middle) * 100) / 100));
   return {
     sections: kept.map(({ name, faces, tilt, panels, x, y, cells }) => ({
       name,

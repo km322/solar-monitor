@@ -5,7 +5,7 @@ const START_PX = 6;
 const EDGE_PX = 48;
 const SCROLL_PX = 12;
 
-/** How far to scroll for a pointer at `at` between two edges: negative before the first, positive past the last. */
+/** How far to scroll for a pointer at `at`: negative near or before the low edge, positive near or past the high one. */
 function push(at, low, high) {
   const speed = (depth) => Math.min(1, depth / EDGE_PX) * SCROLL_PX;
   if (at < low + EDGE_PX) return -speed(low + EDGE_PX - at);
@@ -14,20 +14,22 @@ function push(at, low, high) {
 
 /**
  * Make things inside root draggable. pick(event) returns what a press would drag, or null: {onStart(), onMove(event),
- * onEnd(), onDrop(event)}; onEnd also runs when the drag is stopped. scroller() is the element that scrolls sideways,
+ * onEnd(), onDrop(event)}; a drag that is stopped ends without a drop. scroller() is the element that scrolls sideways,
  * and view() the top and bottom of the part of the window that shows the roof. Returns a function that stops a drag
  * and says whether there was one.
  */
 export function initDragging(root, pick, scroller, view) {
   let drag = null;
 
+  /** Runs on every frame of a drag. It scrolls down or up only once the pointer has been away from the edges. */
   function step() {
     if (!drag || !drag.isMoving) return;
     const box = scroller().getBoundingClientRect();
     const { top, bottom } = view();
     if (drag.last.clientY < bottom) {
-      drag.hasLeftEdge ||= push(drag.last.clientY, top, bottom) === 0;
-      if (drag.hasLeftEdge) window.scrollBy(0, push(drag.last.clientY, top, bottom));
+      const down = push(drag.last.clientY, top, bottom);
+      drag.hasLeftEdge ||= down === 0;
+      if (drag.hasLeftEdge) window.scrollBy(0, down);
       scroller().scrollBy(push(drag.last.clientX, box.left, box.right), 0);
       drag.item.onMove(drag.last);
     }
@@ -56,7 +58,7 @@ export function initDragging(root, pick, scroller, view) {
     drag = null;
     document.removeEventListener("pointermove", onMove);
     document.removeEventListener("pointerup", onUp);
-    document.removeEventListener("pointercancel", stop);
+    document.removeEventListener("pointercancel", onCancel);
     if (isMoving) item.onEnd();
     return isMoving;
   }
@@ -66,6 +68,11 @@ export function initDragging(root, pick, scroller, view) {
     const ignore = (event) => event.stopPropagation();
     window.addEventListener("click", ignore, { capture: true });
     setTimeout(() => window.removeEventListener("click", ignore, { capture: true }));
+  }
+
+  /** The browser took the pointer over. A palm's touch beside a pen is another pointer, which changes nothing. */
+  function onCancel(event) {
+    if (event.pointerId === drag.id) stop();
   }
 
   function onUp(event) {
@@ -83,7 +90,7 @@ export function initDragging(root, pick, scroller, view) {
     drag = { item, id: event.pointerId, x: event.clientX, y: event.clientY, last: event, isMoving: false, hasLeftEdge: false };
     document.addEventListener("pointermove", onMove);
     document.addEventListener("pointerup", onUp);
-    document.addEventListener("pointercancel", stop);
+    document.addEventListener("pointercancel", onCancel);
   });
   return stop;
 }

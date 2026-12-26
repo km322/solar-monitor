@@ -29,9 +29,10 @@ const fitScale = (sections, width, margin) => {
 export const isTight = (sections, width, textPx) => fitScale(sections, width, 0) < Math.min(MAX_SCALE, legibleScale(sections, textPx));
 
 /**
- * Draw sections into a canvas element. The drawing fits the width unless text on the panels would get smaller than
- * textPx; then it is wider. margin: metres to leave around the roof. cell(cell, section, isTall) and
- * name(section) make the nodes for a place and a section's name. Returns how to get from the screen to the drawing.
+ * Draw sections into a canvas element: a node for each section, then one for each name. The drawing fits the width
+ * unless text on the panels would get smaller than textPx; then it is wider. margin: metres to leave around the roof.
+ * cell(cell, section, isTall) and name(section) make the nodes for a place and a section's name. Returns the pixels per
+ * metre and the way from the screen to the drawing.
  */
 export function drawRoof(canvas, sections, { width, textPx, margin = 0, cell, name }) {
   const scale = Math.min(MAX_SCALE, Math.max(fitScale(sections, width, margin), legibleScale(sections, textPx)));

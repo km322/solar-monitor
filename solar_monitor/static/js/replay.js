@@ -12,7 +12,7 @@ const STEP_MS = 140;
 
 /** The day that shows, as the server sent it; null while the replay is closed. */
 let day = null;
-/** The date to load next: the chosen one, also after it could not be loaded. Null is today. */
+/** The date to load next, also when loading it failed. Null is today. */
 let wanted = null;
 let steps = [];
 /** The step that shows; undefined on a day without readings. */
@@ -59,6 +59,7 @@ export async function load() {
 }
 
 async function open() {
+  wanted = null;
   await load();
   $("panels-shown").scrollIntoView();
   $(steps.length ? "replay-play" : "replay-close").focus({ preventScroll: true });
@@ -67,7 +68,7 @@ async function open() {
 function close() {
   pause();
   lastRequest++;
-  day = wanted = null;
+  day = null;
   $("view-panels").removeAttribute("aria-busy");
   $("panels-shown").classList.remove("is-replay");
   onClosed();
@@ -128,8 +129,6 @@ function show(step) {
   repaint(step.panels);
 }
 
-const isAtEnd = () => shown === steps.at(-1);
-
 /** On a phone the player can cover the panels: scroll until it doesn't, or until they reach the top of the screen. */
 function uncoverPanels() {
   const { top, bottom } = $("all-panels").getBoundingClientRect();
@@ -139,7 +138,7 @@ function uncoverPanels() {
 
 function play() {
   uncoverPanels();
-  if (isAtEnd()) show(steps[0]);
+  if (shown === steps.at(-1)) show(steps[0]);
   const first = steps.indexOf(shown);
   const started = performance.now();
   $("replay-slider").step = "any";

@@ -1,9 +1,8 @@
 /**
  * Where things are on the roof drawing. Pure numbers, no DOM.
  *
- * A section's grid is written as seen by somebody standing on the ground in front of the slope: columns to the
- * right, rows down the slope. From above with north up, that grid is upright for a slope that goes down to the
- * south, and turned clockwise by (faces - 180) degrees for any other.
+ * A section's grid is as seen from the ground in front of the slope: columns to the right, rows down the slope. From
+ * above with north up, it is upright for a slope that goes down to the south, and turned clockwise for any other.
  */
 
 /** A home solar panel, and the space between two, in metres. */
@@ -13,7 +12,7 @@ const GAP = 0.03;
 /** How far a section's roof reaches past its panels, and the room next to it for its name, in metres. */
 const ROOF_EDGE = 0.35;
 const NAME_ROOM = 1.2;
-/** How far a section moves out at a time while it looks for a place that is free. */
+/** Metres that a section moves out at a time to find a free place. */
 const SETTLE_STEP = 0.25;
 const EPSILON = 1e-6;
 
@@ -33,7 +32,7 @@ function pitch(section) {
   return { width: width + GAP, height: height + GAP };
 }
 
-/** The rows and columns that cells take up; one place when there are none. */
+/** The first and last row and column of the cells; one place when there are none. */
 export function gridBox(cells) {
   if (!cells.length) return { top: 0, bottom: 0, left: 0, right: 0 };
   const rows = cells.map((cell) => cell.row);
@@ -141,7 +140,7 @@ export function settle(section, others) {
 /** Settle all sections, the first one nearest to the middle of the house. */
 export const settleAll = (sections) => sections.reduce((placed, section) => [...placed, settle(section, placed)], []);
 
-/** The largest font size, in metres, at which upright text fits on a section's panels. The text's size is in ems. */
+/** The largest font size, in metres, at which upright text of this size in ems fits on a section's panels. */
 export function fontRoom(section, { width, height }) {
   const panel = panelSize(section);
   const turn = radians(turnOf(section));

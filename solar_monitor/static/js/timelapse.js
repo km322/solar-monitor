@@ -1,4 +1,4 @@
-/** One day of panel readings (/api/timelapse) as the steps of a clock. Pure, so the tests in tests/js can import it. */
+/** One day of panel readings (/api/timelapse) as the steps of a clock. Pure, no DOM. */
 
 import { isNum } from "./format.js";
 
@@ -14,9 +14,9 @@ function total(values) {
 }
 
 /**
- * Every 5 minutes from the first reading to the last, also those without any reading: {t, panels, power_w, energy_kwh}.
- * Readings can be 10 minutes apart, so a single step without one repeats the step before; a longer outage stays empty.
- * panels: as in /api/panels, with today_kwh for the energy so far; power_w and energy_kwh: of all panels together.
+ * Every 5 minutes from the first reading to the last as {t, panels, power_w, energy_kwh}: the panels as in /api/panels,
+ * with today_kwh for the energy so far, and the totals of all of them. Readings can be 10 minutes apart, so a single step
+ * without one repeats the step before; a longer outage stays empty.
  */
 export function daySteps({ panels, frames }) {
   if (!frames.length) return [];
@@ -41,10 +41,7 @@ export const stepAt = (steps, t) => steps.find((step) => step.t === t) || steps.
 /** How far into the day a step is, in percent. */
 const share = (steps, index) => (100 * index) / Math.max(1, steps.length - 1);
 
-/**
- * The power of all panels through the day as SVG paths in a box of 100 by 100, interrupted where there is no reading.
- * top: the power at the full height.
- */
+/** The power through the day as SVG paths in a box of 100 by 100, interrupted by outages. top: the power at full height. */
 export function powerCurve(steps, top) {
   const runs = [];
   steps.forEach((step, i) => {
@@ -58,7 +55,7 @@ export function powerCurve(steps, top) {
   };
 }
 
-/** The hours to name below the curve, as {t, at}; at: how far into the day, in percent. */
+/** The hours to name below the curve, as {t, at}: a time, and how far into the day it is in percent. */
 export function hourMarks(steps) {
   const every = [1, 3, 6].find((hours) => (steps.length * STEP) / 3600 / hours <= MAX_MARKS);
   const isMark = (time) => time.getMinutes() === 0 && time.getHours() % every === 0;

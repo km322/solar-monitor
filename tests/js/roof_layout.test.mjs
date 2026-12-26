@@ -141,6 +141,11 @@ test("rows and columns are added, shifted and removed", () => {
   assert.equal(removePlace(grid, { section: 0, row: 1, col: 1 })[0].cells.length, 3);
 });
 
+test("a shifted row stays where it was in the order of the panels, which the Tab key follows", () => {
+  const [shifted] = shiftRow([section({ cells: emptyGrid(2, 2) })], { section: 0, row: 0 }, 0.5);
+  assert.deepEqual(shifted.cells, [cell(null, 0, 0.5), cell(null, 0, 1.5), cell(null, 1, 0), cell(null, 1, 1)]);
+});
+
 test("a grid grows to the last row and column that a layout can have", () => {
   const widest = extend([section({ cells: emptyGrid(1, 63) })], 0, "column");
   assert.equal(widest[0].cells.at(-1).col, 63);
