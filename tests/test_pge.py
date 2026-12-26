@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import types
 import unittest
 from datetime import date, datetime, timedelta, timezone
@@ -1361,6 +1362,23 @@ class RealOpowerSignInTests(unittest.TestCase):
         expected = "Could not reach PG&E (myaccount.pge.com answered with error 503). Try again later."
         self.assertEqual(status["last_error"], expected)
         self.assertNotIn(SECRET_SID, log + json.dumps(status))
+
+    def test_the_session_token_is_cut_from_every_form_of_address(self):
+        redirect = self.aiohttp.NonHttpUrlRedirectClientError(f"pge://open?sid={SECRET_SID}")
+        cases = {
+            "a redirect to another app": dict(connect_error=redirect),
+            "an address without its host": dict(
+                login_answer=self.answer(f"/secur/frontdoor.jsp?sid={SECRET_SID}")
+            ),
+        }
+        for name, change in cases.items():
+            with self.subTest(name), mock.patch.multiple(self, **change):
+                status, log = self.pull()
+                self.assertNotIn(SECRET_SID, log + json.dumps(status))
+
+    def test_a_traceback_of_a_failed_sign_in_has_no_session_token(self):
+        self.page_status = 503
+        self.assertNotIn(SECRET_SID, "".join(traceback.format_exception(self.outcome())))
 
     def test_a_python_without_certificates_is_told_how_to_install_them(self):
         self.connect_error = certificate_error()

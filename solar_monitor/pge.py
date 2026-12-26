@@ -33,7 +33,7 @@ REQUEST_TIMEOUT_SECONDS = 60
 HOUR_SECONDS = 3600
 REASON_LENGTH = 120
 REJECTION_PREFIXES = ("Login failed:", "Invalid MFA code:")
-URL_PATTERN = re.compile(r"""https?://([^/\s'"?#)]+)[^\s'")]*""")
+ADDRESS_PATTERN = re.compile(r"""\b\w+://([^/\s'"?#)]+)[^\s'")]*|[?#]\w+=[^\s'")]*""")
 INSTALL_HINT = (
     f"The PG&E check needs the opower package, which is not installed. {system.install_hint('opower')}"
 )
@@ -211,8 +211,9 @@ def _certificate_failure(error: BaseException) -> bool:
 def _reason(error: BaseException, http_error: type) -> str:
     """A short reason for ``error`` that is safe to log and show.
 
-    Only the first line, with addresses cut to their host: opower puts the address and PG&E's reply on the
-    lines after it. An ``http_error`` is told by its host and status, as its own text has the address.
+    Only the first line, with addresses cut to their host, or without their query when they have none: opower
+    puts the address and PG&E's reply on the lines after it. An ``http_error`` is told by its host and status,
+    as its own text has the address.
     """
     answer = _http_answer(error, http_error)
     if answer is not None:
@@ -223,7 +224,7 @@ def _reason(error: BaseException, http_error: type) -> str:
             text = f"an unexpected reply from {host}"
     else:
         first_line = (str(error).strip().splitlines() or [""])[0]
-        text = URL_PATTERN.sub(r"\1", first_line)
+        text = ADDRESS_PATTERN.sub(r"\1", first_line)
     if not text:
         text = "no answer in time" if isinstance(error, TimeoutError) else type(error).__name__
     return text if len(text) <= REASON_LENGTH else text[: REASON_LENGTH - 3] + "..."
@@ -261,21 +262,24 @@ def _modules():
 
 
 async def _guarded(answer: Awaitable):
-    """Await one of opower's answers, turning its and aiohttp's errors into this module's exceptions."""
+    """Await one of opower's answers, turning its and aiohttp's errors into this module's exceptions.
+
+    They are raised ``from None``: a traceback would print the original error, with the session token in it.
+    """
     aiohttp, opower, api_exception = _modules()
     http_error = aiohttp.ClientResponseError
     try:
         return await answer
     except Exception as exc:
         if _certificate_failure(exc):
-            raise PgeUnavailable(CERTIFICATE_HINT, retryable=False) from exc
+            raise PgeUnavailable(CERTIFICATE_HINT, retryable=False) from None
         if isinstance(exc, opower.InvalidAuth) and _turned_down(exc, http_error):
-            raise LoginRejected(_reason(exc, http_error)) from exc
+            raise LoginRejected(_reason(exc, http_error)) from None
         errors = (opower.InvalidAuth, opower.CannotConnect, api_exception, aiohttp.ClientError, TimeoutError)
         if isinstance(exc, errors):
-            raise PgeUnavailable(_reason(exc, http_error)) from exc
+            raise PgeUnavailable(_reason(exc, http_error)) from None
         if isinstance(exc, (KeyError, TypeError, ValueError)):
-            raise PgeUnavailable(f"an unexpected reply from PG&E ({type(exc).__name__})") from exc
+            raise PgeUnavailable(f"an unexpected reply from PG&E ({type(exc).__name__})") from None
         raise
 
 
