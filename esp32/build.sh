@@ -56,7 +56,9 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --port) port="${2:?--port needs a number}"; shift 2 ;;
         --panels) panels="${2:?--panels needs a number}"; shift 2 ;;
-        --card) card=(-v "$(cd "$(dirname "${2:?--card needs a file}")" && pwd)/$(basename "$2"):/card.img"); shift 2 ;;
+        --card)
+            folder="$(cd "$(dirname "${2:?--card needs a file}")" && pwd)"
+            card=(--mount "type=bind,source=$folder/$(basename "$2"),target=/card.img"); shift 2 ;;
         --fresh) fresh="fresh"; shift ;;
         --detach) terminal=(-d); shift ;;
         *) fail "unknown option '$1' (see ./build.sh --help)" ;;
