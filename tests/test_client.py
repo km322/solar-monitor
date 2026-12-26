@@ -7,7 +7,7 @@ import threading
 import time
 import unittest
 from collections.abc import Iterable
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from unittest import mock
 
@@ -348,14 +348,19 @@ class ClientTests(unittest.TestCase):
             client.public_info()
 
     def test_non_tls_service_is_unreachable_not_a_crash(self):
-        """It is asked twice: the second time with the TLS settings for an old server."""
+        """It is asked twice: the second time with the TLS settings for an old server.
+
+        The server reads all it is sent, because closing before that can cut off its answer.
+        """
 
         def serve():
             for _ in range(2):
                 connection, _ = server.accept()
-                with connection:
-                    connection.recv(1024)
+                with connection, suppress(ConnectionError):
                     connection.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+                    connection.shutdown(socket.SHUT_WR)
+                    while connection.recv(4096):
+                        pass
 
         with socket.create_server(("127.0.0.1", 0)) as server:
             thread = threading.Thread(target=serve, daemon=True)
