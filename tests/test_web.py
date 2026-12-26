@@ -58,6 +58,14 @@ def get(base: str, path: str, method: str = "GET", headers: dict[str, str] | Non
             return error.code, error.headers, error.read()
 
 
+def send_raw(base: str, data: bytes) -> bytes:
+    """Send ``data`` as it is and return everything the server answers."""
+    parts = urlsplit(base)
+    with socket.create_connection((parts.hostname, parts.port), timeout=10) as client:
+        client.sendall(data)
+        return client.makefile("rb").read()
+
+
 def setUpModule():
     """Start a demo server (with a household) and an empty one, shared by every test here."""
     global DEMO, EMPTY
@@ -309,9 +317,12 @@ class WebTests(unittest.TestCase):
         self.assertEqual(head_headers["Content-Length"], str(len(body)))
 
     def test_a_request_without_a_host_header_is_served(self):
-        with socket.create_connection((urlsplit(DEMO).hostname, urlsplit(DEMO).port), timeout=10) as client:
-            client.sendall(b"GET /api/now HTTP/1.0\r\n\r\n")
-            self.assertTrue(client.makefile("rb").readline().startswith(b"HTTP/1.0 200 "))
+        self.assertTrue(send_raw(DEMO, b"GET /api/now HTTP/1.0\r\n\r\n").startswith(b"HTTP/1.0 200 "))
+
+    def test_an_address_that_makes_no_sense_is_a_400(self):
+        for method in (b"GET", b"HEAD", b"POST"):
+            reply = send_raw(DEMO, method + b" http://[ HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            self.assertTrue(reply.startswith(b"HTTP/1.0 400 "), (method, reply))
 
     def test_responses_carry_security_headers_and_hide_the_python_version(self):
         paths = ("/", "/static/app.js", "/api/now", "/api/nothing")
@@ -1022,12 +1033,9 @@ class SignInTests(unittest.TestCase):
         self.assertEqual(calls, [])
 
     def test_an_http_0_9_request_is_refused_without_an_error(self):
-        parts = urlsplit(self.base)
         for path in (b"/api/now", b"/"):
             with self.subTest(path=path), self.assertNoLogs("solar_monitor.web", "ERROR"):
-                with socket.create_connection((parts.hostname, parts.port), timeout=10) as client:
-                    client.sendall(b"GET " + path + b"\r\n\r\n")
-                    reply = client.makefile("rb").read()
+                reply = send_raw(self.base, b"GET " + path + b"\r\n\r\n")
                 self.assertNotIn(b"Test Home", reply)
                 self.assertNotIn(b"internal error", reply)
 

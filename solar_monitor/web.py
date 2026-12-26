@@ -297,9 +297,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_header("X-Dashboard-Version", self.server.static_version)
         super().end_headers()
 
+    def parse_request(self) -> bool:
+        """Also split the address. As in the base class, False means a bad request was answered."""
+        if not super().parse_request():
+            return False
+        try:
+            self.url = urlsplit(self.path)
+        except ValueError:
+            self.send_error(400, "Bad request address")
+            return False
+        return True
+
     def do_GET(self):
-        url = urlsplit(self.path)
-        path = unquote(url.path)
+        path = unquote(self.url.path)
         try:
             if not allowed_host(self.headers.get("Host")):
                 self._misdirected(path)
@@ -316,7 +326,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             elif path == "/api/roof":
                 self._roof()
             elif path.startswith("/api/"):
-                self._api(path, parse_qs(url.query))
+                self._api(path, parse_qs(self.url.query))
             else:
                 self._json(404, {"error": "not found"})
         except (ConnectionError, TimeoutError):
@@ -328,7 +338,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
     do_HEAD = do_GET
 
     def do_POST(self):
-        path = unquote(urlsplit(self.path).path)
+        path = unquote(self.url.path)
         try:
             if path not in POST_PATHS:
                 self.send_error(501, "Unsupported method ('POST')")
