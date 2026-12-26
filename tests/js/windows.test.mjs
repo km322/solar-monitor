@@ -62,4 +62,12 @@ for (const { name, id, body, close, open, url, answer, text } of WINDOWS) {
     await settle();
     assert.equal($(body).textContent, shown);
   });
+
+  test(`${name}: a click beside it closes it, but not the second one of the double-click that opened it`, () => {
+    open();
+    $(`${id}-dialog`).click(2);
+    assert.ok($(`${id}-dialog`).open);
+    $(`${id}-dialog`).click();
+    assert.ok(!$(`${id}-dialog`).open);
+  });
 }

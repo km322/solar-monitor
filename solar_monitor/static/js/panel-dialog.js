@@ -5,7 +5,7 @@ import { $, el, icon, setChildren } from "./dom.js";
 import { fmtKwh, fmtLongDay, fmtWatts, fmtWhen, isNum, median, parseLocalDate } from "./format.js";
 import { badge, FLAGS, panelFace, panelFlag, panelFullScale, panelIcon, panelsAsOf, peerTypical, PROBLEM_STATUSES, STATUS } from "./panel-status.js";
 import { getJSON, offlineCutoffTs, serverNow, state } from "./state.js";
-import { closePopover, dataTable, defList, hideTooltip, returnOverlaysToPage, scalePill, tile } from "./ui.js";
+import { closeOnOutsideClick, closePopover, dataTable, defList, hideTooltip, returnOverlaysToPage, scalePill, tile } from "./ui.js";
 
 const dialog = $("panel-dialog");
 let panelRequest = 0;
@@ -174,9 +174,7 @@ export function redraw() {
 /** Wire the dialog's close controls; onClose runs after it closes. */
 export function init(onClose) {
   $("pd-close").addEventListener("click", () => dialog.close());
-  dialog.addEventListener("click", (event) => {
-    if (event.target === dialog) dialog.close();
-  });
+  closeOnOutsideClick(dialog);
   dialog.addEventListener("close", () => {
     hideTooltip();
     closePopover();
