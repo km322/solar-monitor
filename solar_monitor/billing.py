@@ -339,15 +339,20 @@ def apply_baseline(tariff: Tariff, tz: ZoneInfo, items: list[Hour]) -> None:
             hour.baseline = share * hour.net
 
 
+def cents(dollars: float) -> float:
+    """An amount rounded to whole cents, and never -0.0, which the page would print as "-$0.00"."""
+    return round(dollars, 2) + 0.0
+
+
 def _dollars(items: list[Hour], keys: tuple[str, ...]) -> dict[str, float]:
     """The hours' totals for these ``Hour`` properties, in dollars and cents."""
-    return {key: round(sum(getattr(hour, key) for hour in items), 2) for key in keys}
+    return {key: cents(sum(getattr(hour, key) for hour in items)) for key in keys}
 
 
 def fixed_charge(tariff: Tariff, tz: ZoneInfo, items: list[Hour]) -> float:
     """Base Services Charge for every local day that has priced hours."""
     days = {local_date(h.start, tz) for h in items}
-    return round(sum(tariff.fixed_per_day(day) for day in days), 2)
+    return cents(sum(tariff.fixed_per_day(day) for day in days))
 
 
 def price_now(tariff: Tariff, tz: ZoneInfo, now_ts: int) -> dict:
@@ -408,10 +413,10 @@ def true_up(conn: sqlite3.Connection, tariff: Tariff, tz: ZoneInfo, now_ts: int)
         "month": f"{end_month:%B %Y}",
         "logger_from": midnight(logger_from, tz),
         "since": priced[0].start if priced else None,
-        "balance": round(ytd_nem, 2),
-        "estimated_due": round(max(0.0, due_taxed - nsc), 2),
-        "credit_may_expire": round(max(0.0, floor - ytd_nem), 2),
-        "nsc_paid_out": round(max(0.0, nsc - due_taxed), 2),
+        "balance": cents(ytd_nem),
+        "estimated_due": cents(max(0.0, due_taxed - nsc)),
+        "credit_may_expire": cents(max(0.0, floor - ytd_nem)),
+        "nsc_paid_out": cents(max(0.0, nsc - due_taxed)),
         "surplus_rate_estimated": nsc_estimated,
         "partial": not priced or priced[0].start > midnight(logger_from, tz) + 86400,
     }
@@ -437,7 +442,7 @@ def money(conn: sqlite3.Connection, household: Household, tz: ZoneInfo, now_ts: 
         "earned_today": totals.get("solar_credit"),
         "bought_today": totals.get("bought"),
         "net_cost_today": totals.get("net_cost"),
-        "fixed_today": round(tariff.fixed_per_day(today), 2),
+        "fixed_today": cents(tariff.fixed_per_day(today)),
         "price_now": price_now(tariff, tz, now_ts),
         "periods_today": periods_today(tariff),
         "true_up": true_up(conn, tariff, tz, now_ts),
@@ -486,11 +491,11 @@ def bucket_money(
     if first.day == 1 and (last + timedelta(days=1)).day == 1:
         without_solar = sum(h.without_solar for h in priced) - counterfactual_baseline(tariff, tz, priced)
         with_solar = sum(h.net_cost - h.baseline for h in priced)
-        totals["without_solar"] = round(without_solar, 2)
-        totals["savings"] = round(without_solar - with_solar, 2)
-        totals["baseline_credit"] = round(sum(h.baseline for h in priced), 2)
+        totals["without_solar"] = cents(without_solar)
+        totals["savings"] = cents(without_solar - with_solar)
+        totals["baseline_credit"] = cents(sum(h.baseline for h in priced))
     totals["fixed"] = fixed_charge(tariff, tz, priced)
-    totals["total_cost"] = round(totals["net_cost"] - (totals["baseline_credit"] or 0.0) + totals["fixed"], 2)
+    totals["total_cost"] = cents(totals["net_cost"] - (totals["baseline_credit"] or 0.0) + totals["fixed"])
     return per_bucket, {key: totals[key] for key in HISTORY_TOTAL_KEYS}
 
 
@@ -501,4 +506,4 @@ def money_scale(per_bucket: list[dict | None]) -> dict | None:
         return None
     top = max(max(b["without_solar"], b["net_cost"], 0.0) for b in priced)
     bottom = min(min(b["net_cost"], 0.0) for b in priced)
-    return {"max_usd": round(top * MONEY_HEADROOM, 2), "min_usd": round(bottom * MONEY_HEADROOM, 2)}
+    return {"max_usd": cents(top * MONEY_HEADROOM), "min_usd": cents(bottom * MONEY_HEADROOM)}

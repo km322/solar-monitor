@@ -353,6 +353,14 @@ class ReportTests(DatabaseTestCase):
         self.assertEqual(report["days"][0]["app_cost"], expected)
         self.assertGreater(expected, 0)
 
+    def test_a_cost_under_half_a_cent_is_never_a_negative_zero(self):
+        start = local_ts(2026, 11, 10, 8)
+        write_grid(self.conn, start, [(0.0, 0.005)])
+        write_pge(self.conn, start, [-0.005], cost=-0.002)
+        report = self.report(billing.Household())
+        for group in (report["summary"], report["days"][0]):
+            self.assertEqual((str(group["pge_cost"]), str(group["app_cost"])), ("0.0", "0.0"))
+
     def test_without_a_grid_meter_there_is_nothing_to_compare(self):
         start = local_ts(2026, 11, 10, 8)
         write_pge(self.conn, start, [1.0, 2.0], cost=0.3)

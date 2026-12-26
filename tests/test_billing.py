@@ -464,6 +464,23 @@ class OutageTests(DatabaseTestCase):
         self.assertFalse(per_bucket[9]["money_estimated"])
 
 
+class NegativeZeroTests(DatabaseTestCase):
+    def test_an_amount_under_half_a_cent_is_never_a_negative_zero(self):
+        """The page would print -0.0 as "-$0.00"."""
+        write_meter_days(self.conn, LEDGER_DAY, [(0.005, 0.005)])
+        self.conn.execute("DELETE FROM meter_readings WHERE msmt > ?", (local_ts(2026, 11, 10, 13),))
+        household = billing.Household(
+            true_up_month="2027-01", seed={"period_end": date(2026, 11, 9), "ytd_nem_before_taxes": 0.0}
+        )
+        for kind in ("day", "month"):
+            buckets = make_buckets(kind, LEDGER_DAY, LA)
+            per_bucket, totals = billing.bucket_money(self.conn, household, LA, buckets)
+            for dollars in (totals, *filter(None, per_bucket)):
+                self.assertNotIn("-0.0", [str(value) for value in dollars.values()], (kind, dollars))
+        money = billing.money(self.conn, household, LA, local_ts(2026, 11, 10, 13))
+        self.assertEqual((str(money["net_cost_today"]), str(money["true_up"]["balance"])), ("0.0", "0.0"))
+
+
 class MoneyScaleTests(unittest.TestCase):
     def bucket(self, without_solar, net_cost):
         return {"without_solar": without_solar, "net_cost": net_cost}

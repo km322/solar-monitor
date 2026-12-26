@@ -130,7 +130,7 @@ class _Group:
     @staticmethod
     def _total(costs: list[float | None]) -> float | None:
         """The sum in dollars and cents, or None unless every hour has a cost: part of it would mislead."""
-        return None if not costs or None in costs else round(sum(costs), 2)
+        return None if not costs or None in costs else billing.cents(sum(costs))
 
     def numbers(self) -> dict:
         """The counts and totals. Without a compared hour the kWh are None: 0 would read as a match."""
