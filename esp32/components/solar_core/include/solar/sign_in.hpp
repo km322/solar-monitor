@@ -31,7 +31,7 @@ inline constexpr char kClearCookie[] = "solar_session=; Path=/; HttpOnly; SameSi
 
 using CookieText = Text<160>;
 
-/// Checks the username (any case, surrounding spaces ignored) and password, and signs cookies.
+/// Checks the username (in any case, with or without spaces around it) and the password, and signs cookies.
 class Sessions {
    public:
     /// Off while the username is empty. `secret` is 32 random bytes kept with the settings.
@@ -40,10 +40,10 @@ class Sessions {
 
     /// Takes the same time whichever of the two is wrong.
     bool credentials_match(std::string_view username, std::string_view password) const;
-    /// For Set-Cookie.
+    /// A Set-Cookie value.
     CookieText cookie(bool remember, Time now) const;
-    /// True while sign-in is off. A cookie that ends later than any made now is refused: while the clock is not
-    /// set, that is every one made before.
+    /// True while sign-in is off. Refuses a cookie that ends later than any made now, or old ones would count again
+    /// while the clock is not set.
     bool signed_in(std::string_view cookie_header, Time now) const;
 
    private:
@@ -55,8 +55,7 @@ class Sessions {
     Digest key_ = {};
 };
 
-/// Refuses an address for 15 minutes after 5 wrong tries in a row. Remembers 32 addresses; when more come,
-/// the one whose last wrong try is oldest is forgotten.
+/// Refuses an address for 15 minutes after 5 wrong tries in a row. It remembers the 32 with the newest wrong tries.
 class Throttle {
    public:
     static constexpr int kMaxFailures = 5;
@@ -77,7 +76,7 @@ class Throttle {
     Entry entries_[32];
 };
 
-/// "Too many wrong tries. Try again in 15 minutes."
+/// "Too many wrong tries. Try again in 15 minutes."; `seconds` is not 0.
 Text<80> wait_message(int seconds);
 
 void write_signin_page(Out& out, std::string_view error, std::string_view username, bool remember);

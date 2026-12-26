@@ -19,7 +19,13 @@ struct World {
     }
 
     Device& device() { return pvs.devices[kHost]; }
-    std::string& var(const char* name) { return device().vars[name]; }
+    /// Takes away every variable that starts like this.
+    void forget(const std::string& start) {
+        Vars& vars = device().vars;
+        for (auto item = vars.begin(); item != vars.end();) {
+            item = item->first.rfind(start, 0) == 0 ? vars.erase(item) : std::next(item);
+        }
+    }
 
     std::string check() {
         const CheckTools tools{client,
@@ -32,7 +38,8 @@ struct World {
                                *TimeZone::find("America/Denver"),
                                readings,
                                configured,
-                               Serial("T0001")};
+                               Serial("T0001"),
+                               card};
         return json_text([&](Json& json) { run_check(tools, json); });
     }
 
@@ -45,6 +52,7 @@ struct World {
     Logger logger{client, pvs, pvs, store, clock, readings, lock};
     FakeHistory history;
     Host configured{kHost};
+    const CardStatus* card = nullptr;
 };
 
 void expect_has(const std::string& answer, std::string_view part) {
@@ -103,6 +111,9 @@ void test_warnings() {
         {{{"/sys/devices/inverter/0/msmtEps", "2026-11-11T21:45:00Z"},
           {"/sys/devices/inverter/1/msmtEps", "2026-11-11T21:45:00Z"}},
          {"latest reading 2026-11-11 14:45", "The panel data is from 12.0 hours ago, so it is not current."}},
+        {{{"/sys/devices/inverter/0/msmtEps", "2026-11-08T09:45:00Z"},
+          {"/sys/devices/inverter/1/msmtEps", "2026-11-08T09:45:00Z"}},
+         {"The panel data is from 4 days ago, so it is not current."}},
         {{{"/sys/info/sw_rev", "TBD"}}, {"Could not confirm the firmware build from 'TBD'; continuing."}},
     };
     for (const auto& [vars, texts] : kCases) {
@@ -120,12 +131,19 @@ void test_warnings() {
 
 void test_no_panels() {
     World world;
-    for (auto item = world.device().vars.begin(); item != world.device().vars.end();) {
-        item = item->first.rfind("/sys/devices/inverter/", 0) == 0 ? world.device().vars.erase(item) : std::next(item);
-    }
+    world.forget("/sys/devices/inverter/");
     expect_has(world.check(), "The system is producing but no panels reported. Try again in 5 minutes.");
     world.device().vars["/sys/livedata/pv_p"] = "0";
     expect_has(world.check(), "No panels reporting. This is normal at night; run again in daylight.");
+}
+
+void test_no_live_data() {
+    World world;
+    world.forget("/sys/livedata/");
+    const std::string answer = world.check();
+    expect_has(answer, R"~("title": "Right now (whole system)", "items": [{"kind": "fail", "text": "No live data )~"
+                       R"~(returned."}]}, {"title": "Meters")~");
+    expect_has(answer, R"~("failures": 1, "warnings": 0, "finished": true)~");
 }
 
 /// The step the test ends in, with one failure, and what it says.
@@ -142,6 +160,8 @@ void test_where_it_stops() {
     World world;
     world.device().next_statuses = {0, 404};
     expect_stop(world, "Logging in", "Reading data failed: PVS returned HTTP 404");
+    world.device().next_statuses = {500, 500};
+    expect_stop(world, "Logging in", "Login problem: PVS returned HTTP 500");
     world.device().next_statuses = {400, 400};
     expect_stop(world, "Logging in", "logged in, but the PVS did not accept the session. The password is the last 5");
     world.device().login_works = false;
@@ -185,6 +205,26 @@ void test_search() {
     expect_stop(world, "Finding the PVS", "No PVS found on this network.");
 }
 
+void test_card() {
+    World world;
+    EXPECT(world.check().find("SD card") == std::string::npos);
+    CardStatus status;
+    world.card = &status;
+    status.free_bytes = 29'860'000'000;
+    for (const auto& [state, item] :
+         {std::pair(CardState::kStarting, R"("note", "text": "The board is still looking at the card."}])"),
+          std::pair(CardState::kSaving, R"("ok", "text": "Every reading is saved on the card. 29.9 GB free"}])"),
+          std::pair(CardState::kNoCard, R"("warn", "text": "No card found.)"),
+          std::pair(CardState::kWrongFormat, R"("warn", "text": "The card can't be read. Format it as FAT32)"),
+          std::pair(CardState::kFull, R"("warn", "text": "The card is full.)"),
+          std::pair(CardState::kFailing, R"("warn", "text": "The card doesn't take the readings.)")}) {
+        status.state = state;
+        expect_has(world.check(), std::string(R"({"title": "SD card", "items": [{"kind": )") + item);
+    }
+    world.pvs.devices.clear();
+    expect_stop(world, "SD card", "No answer from 192.168.1.50.");
+}
+
 void test_leaves_the_logger_its_address() {
     World world;
     world.store.host = Host("192.168.1.77");
@@ -225,9 +265,11 @@ int main() {
     test_everything_works();
     test_warnings();
     test_no_panels();
+    test_no_live_data();
     test_where_it_stops();
     test_a_second_try_keeps_the_other_parts();
     test_search();
+    test_card();
     test_leaves_the_logger_its_address();
     test_logger_status();
     test_many_panels();

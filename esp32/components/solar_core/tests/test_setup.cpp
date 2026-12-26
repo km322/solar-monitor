@@ -118,6 +118,7 @@ struct Site {
              std::optional<std::string_view> origin = std::nullopt) {
         response = {};
         Request request;
+        request.body_too_large = body.size() > kMaxBodyBytes;
         request.method = method;
         request.target = target;
         request.host = host;
@@ -170,11 +171,17 @@ void test_a_mistake_keeps_what_was_typed_but_saves_nothing() {
     EXPECT(!has(site.response.body, "made-up-pass"));
 }
 
-void test_a_board_that_cannot_save_says_so() {
+void test_other_mistakes() {
     Site site;
+    EXPECT(!site.ask(Method::kPost, "/", "192.168.4.1", std::string(kGood) + "&card_pins=6,7,8,9"));
+    EXPECT(has(site.response.body, "use those pins for an SD card."));
+    EXPECT(!site.ask(Method::kPost, "/", "192.168.4.1", std::string(kMaxBodyBytes + 1, 'x')));
+    EXPECT(has(site.response.body, "That is too much text."));
     g_can_save = false;
     EXPECT(!site.ask(Method::kPost, "/", "192.168.4.1", kGood));
     EXPECT(has(site.response.body, "could not save the settings"));
+    EXPECT(!g_saved.complete());
+    g_can_save = true;
 }
 
 }
@@ -187,6 +194,6 @@ int main() {
     test_the_page();
     test_other_addresses_lead_to_the_page();
     test_a_mistake_keeps_what_was_typed_but_saves_nothing();
+    test_other_mistakes();
     test_only_its_own_form_saves();
-    test_a_board_that_cannot_save_says_so();
 }

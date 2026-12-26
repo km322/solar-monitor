@@ -8,8 +8,6 @@
 
 namespace solar {
 
-/// `lock` is taken only while reading the history, `readings` are overwritten, and `configured` is the
-/// address from the setup page, or empty.
 struct CheckTools {
     PvsClient& client;
     Transport& transport;
@@ -19,17 +17,18 @@ struct CheckTools {
     const HistoryReader& history;
     Lock& lock;
     const TimeZone& zone;
+    /// Overwritten.
     Readings& readings;
+    /// The address from the setup page, or empty.
     Host configured;
     Serial serial;
     /// Null without an SD card reader.
     const CardStatus* card = nullptr;
 };
 
-/// Runs the connection test on the PVS task and writes the answer of POST /api/check while it runs.
-/// The object has the same members as the Python app's, with "steps" first because the counts are only
-/// known at the end. The texts are check.py's word for word, except: no MAC address line, a step
-/// for the SD card, and advice that fits the board instead of a computer.
+/// Runs the connection test, on the PVS task, and writes the answer of POST /api/check meanwhile: the Python app's
+/// members and texts, but "steps" first, as the counts are only known at the end, no MAC address, a step for the SD
+/// card, and advice that fits a board.
 void run_check(const CheckTools& tools, Json& json);
 
 }

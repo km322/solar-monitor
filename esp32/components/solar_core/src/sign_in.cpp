@@ -163,8 +163,7 @@ CookieText Sessions::cookie(bool remember, Time now) const {
 bool Sessions::signed_in(std::string_view cookie_header, Time now) const {
     if (!on_) return true;
     while (!cookie_header.empty()) {
-        const std::string_view part = cookie_header.substr(0, cookie_header.find(';'));
-        cookie_header.remove_prefix(part.size() < cookie_header.size() ? part.size() + 1 : part.size());
+        const std::string_view part = take_part(cookie_header, ';');
         const size_t equals = part.find('=');
         if (equals != std::string_view::npos && trimmed(part.substr(0, equals)) == kCookieName &&
             valid(trimmed(part.substr(equals + 1)), now)) {
@@ -221,7 +220,7 @@ void Throttle::succeeded(std::string_view address) {
 }
 
 Text<80> wait_message(int seconds) {
-    const int minutes = seconds <= 60 ? 1 : (seconds + 59) / 60;
+    const int minutes = (seconds + 59) / 60;
     char text[80];
     std::snprintf(text, sizeof text, "Too many wrong tries. Try again in %d minute%s.", minutes,
                   minutes == 1 ? "" : "s");

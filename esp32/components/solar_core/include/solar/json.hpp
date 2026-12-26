@@ -7,17 +7,17 @@
 
 namespace solar {
 
-/// Where finished pieces go: one HTTP chunk each on the board, a string in tests.
+/// Takes a text piece by piece.
 class Sink {
    public:
-    /// False when the reader is gone; the rest of the answer is then skipped.
+    /// False when the reader is gone: no more pieces are needed.
     virtual bool write(std::string_view piece) = 0;
 
    protected:
     ~Sink() = default;
 };
 
-/// Gathers text into pieces of up to 1 KB. Lives on the stack of the task that answers.
+/// Gathers text into pieces of 1 KB. It is as big itself, so a task's stack has room for one only.
 class Out {
    public:
     static constexpr size_t kPieceBytes = 1024;
@@ -41,30 +41,32 @@ class Out {
     char buffer_[kPieceBytes];
 };
 
-/// JSON text exactly as Python's json.dumps() writes it: ", " and ": " between parts, text outside ASCII as
-/// \uXXXX, numbers as json_number() prints them. Commas are added by itself.
+/// Writes JSON byte for byte as Python's json.dumps() does, and adds the commas by itself.
 class Json {
    public:
     explicit Json(Out& out) : out_(out) {}
 
-    Json& begin_object();
-    Json& end_object();
-    Json& begin_array();
-    Json& end_array();
+    Json& begin_object() { return open('{'); }
+    Json& end_object() { return close('}'); }
+    Json& begin_array() { return open('['); }
+    Json& end_array() { return close(']'); }
     Json& key(std::string_view name);
 
-    Json& null();
-    Json& boolean(bool value);
-    Json& integer(int64_t value);
+    Json& null() { return put("null"); }
+    Json& boolean(bool value) { return put(value ? "true" : "false"); }
     Json& integer(std::optional<int64_t> value);
     Json& string(std::string_view utf8);
-    /// kW or kWh; nothing is null.
-    Json& micro(std::optional<Micro> value);
+    /// value / 10^decimals.
+    Json& number(std::optional<int64_t> value, int decimals);
+    /// kW or kWh.
+    Json& micro(std::optional<Micro> value) { return number(value, 6); }
     /// A power in millionths of a kW, printed in watts.
-    Json& watts(std::optional<Micro> value);
-    Json& number(int64_t value, int decimals);
+    Json& watts(std::optional<Micro> value) { return number(value, 3); }
 
    private:
+    Json& open(char bracket);
+    Json& close(char bracket);
+    Json& put(std::string_view value);
     void before_value();
 
     Out& out_;

@@ -555,10 +555,8 @@ void write_panel(Json& json, const ApiContext& context, const PanelInfo& panel) 
     json.key("peak_w_today").watts(peak);
     json.key("details").begin_object();
     json.key("lifetime_kwh").micro(panel.last.lifetime_kwh);
-    json.key("temp_c");
-    panel.last.temp_c10 ? json.number(*panel.last.temp_c10, 1) : json.null();
-    json.key("dc_volts");
-    panel.last.dc_volts10 ? json.number(*panel.last.dc_volts10, 1) : json.null();
+    json.key("temp_c").number(panel.last.temp_c10, 1);
+    json.key("dc_volts").number(panel.last.dc_volts10, 1);
     json.end_object();
     json.end_object();
 }

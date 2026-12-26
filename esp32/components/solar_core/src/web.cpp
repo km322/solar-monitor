@@ -14,7 +14,6 @@ constexpr std::string_view kPanel = "/api/panels/";
 constexpr std::string_view kExport = "/export/";
 constexpr std::string_view kPublicFiles[] = {"/static/style.css", "/static/icon.svg", "/static/apple-touch-icon.png"};
 constexpr std::string_view kRoof = "/api/roof";
-constexpr std::string_view kTimelapse = "/api/timelapse";
 constexpr std::string_view kPostPaths[] = {"/login", "/logout", "/api/check", kRoof};
 constexpr std::string_view kNoRoof = R"({"layout": null})";
 constexpr size_t kPathBytes = 128;
@@ -85,7 +84,7 @@ void Dashboard::answer_get(const Request& request, std::string_view path, Respon
     } else if (path == kRoof) {
         const std::string_view saved = roof_.load();
         send_roof(response, check_roof(saved) == Roof::kLayout ? saved : kNoRoof);
-    } else if (path == kTimelapse) {
+    } else if (path == "/api/timelapse") {
         send_timelapse(request, response);
     } else if (starts_with(path, kApi)) {
         answer_api(request, path, response);

@@ -54,11 +54,15 @@ struct Device {
     solar::Time clock_error = 0;
     bool login_works = true;
     bool cookie_in_body = false;
+    /// Its sessions are called this and a number.
+    std::string session_name = "s";
     int session = 0;
     /// Statuses for the next requests with a session; 0 answers normally and 1 with a cut reply.
     std::deque<int> next_statuses;
     /// Not 0: every request ends with this status.
     int always_status = 0;
+    /// Not kOk: every request ends like this, without a reply.
+    solar::Reply::Outcome outcome = solar::Reply::Outcome::kOk;
 };
 
 struct Request {
@@ -86,6 +90,8 @@ class FakePvs final : public solar::Transport, public solar::Scanner {
         const auto found = devices.find(request.host);
         if (found == devices.end()) return reply;
         Device& device = found->second;
+        reply.outcome = device.outcome;
+        if (reply.outcome != solar::Reply::Outcome::kOk) return reply;
         const std::string text = answer(device, request, reply);
         reply.outcome = send(text, body);
         return reply;
@@ -142,11 +148,13 @@ class FakePvs final : public solar::Transport, public solar::Scanner {
                 reply.status = 401;
                 return "{}";
             }
-            const std::string session = "s" + std::to_string(++device.session);
-            if (!device.cookie_in_body) session.copy(reply.session, sizeof reply.session - 1);
+            const std::string session = device.session_name + std::to_string(++device.session);
+            const bool fits = session.size() < sizeof reply.session;
+            if (!device.cookie_in_body && fits) session.copy(reply.session, session.size());
             return R"({"session": ")" + session + "\"}";
         }
-        int status = request.header == "Cookie: session=s" + std::to_string(device.session) + "\r\n" ? 200 : 401;
+        const std::string session = device.session_name + std::to_string(device.session);
+        int status = request.header == "Cookie: session=" + session + "\r\n" ? 200 : 401;
         if (!device.next_statuses.empty()) {
             status = device.next_statuses.front() ? device.next_statuses.front() : status;
             device.next_statuses.pop_front();

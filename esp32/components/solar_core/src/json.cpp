@@ -82,29 +82,22 @@ void Json::before_value() {
     comma_ = true;
 }
 
-Json& Json::begin_object() {
+Json& Json::open(char bracket) {
     before_value();
-    out_.put('{');
+    out_.put(bracket);
     comma_ = false;
     return *this;
 }
 
-Json& Json::end_object() {
-    out_.put('}');
+Json& Json::close(char bracket) {
+    out_.put(bracket);
     comma_ = true;
     return *this;
 }
 
-Json& Json::begin_array() {
+Json& Json::put(std::string_view value) {
     before_value();
-    out_.put('[');
-    comma_ = false;
-    return *this;
-}
-
-Json& Json::end_array() {
-    out_.put(']');
-    comma_ = true;
+    out_.put(value);
     return *this;
 }
 
@@ -116,33 +109,19 @@ Json& Json::key(std::string_view name) {
     return *this;
 }
 
-Json& Json::null() {
-    before_value();
-    out_.put("null");
-    return *this;
-}
-
-Json& Json::boolean(bool value) {
-    before_value();
-    out_.put(value ? "true" : "false");
-    return *this;
-}
-
-Json& Json::integer(int64_t value) {
-    before_value();
+/// Without std::to_chars(), which takes 200 bytes more of the ESP32's stack.
+Json& Json::integer(std::optional<int64_t> value) {
+    if (!value) return null();
     char digits[20];
     size_t start = sizeof digits;
-    uint64_t rest = value < 0 ? 0 - static_cast<uint64_t>(value) : static_cast<uint64_t>(value);
+    uint64_t rest = *value < 0 ? 0 - static_cast<uint64_t>(*value) : static_cast<uint64_t>(*value);
     do {
         digits[--start] = static_cast<char>('0' + rest % 10);
         rest /= 10;
     } while (rest > 0);
-    if (value < 0) digits[--start] = '-';
-    out_.put({digits + start, sizeof digits - start});
-    return *this;
+    if (*value < 0) digits[--start] = '-';
+    return put({digits + start, sizeof digits - start});
 }
-
-Json& Json::integer(std::optional<int64_t> value) { return value ? integer(*value) : null(); }
 
 Json& Json::string(std::string_view utf8) {
     before_value();
@@ -150,14 +129,8 @@ Json& Json::string(std::string_view utf8) {
     return *this;
 }
 
-Json& Json::micro(std::optional<Micro> value) { return value ? number(*value, 6) : null(); }
-
-Json& Json::watts(std::optional<Micro> value) { return value ? number(*value, 3) : null(); }
-
-Json& Json::number(int64_t value, int decimals) {
-    before_value();
-    out_.put(json_number(value, decimals).view());
-    return *this;
+Json& Json::number(std::optional<int64_t> value, int decimals) {
+    return value ? put(json_number(*value, decimals).view()) : null();
 }
 
 }

@@ -13,24 +13,23 @@ struct Settings {
     Text<65> wifi_password;
     /// Full, or at least the last 5 characters.
     Serial serial;
-    /// Or empty: search for it.
+    /// Empty: search for it.
     Host pvs_address;
     Text<64> site_name;
     /// A TimeZone name.
     Text<40> zone;
-    /// Of the dashboard; empty: no sign-in.
+    /// For the dashboard; empty: no sign-in.
     Text<64> username;
     Text<64> password;
-    /// Those of an SD card reader, see parse_card_pins(); empty: none.
+    /// For parse_card_pins(); empty: no SD card reader.
     Text<24> card_pins;
 
     /// Enough to start: a Wi-Fi name, a serial and a known zone.
     bool complete() const;
 };
 
-/// Reads the submitted form over `settings`. Passwords left blank stay as they were, unless the Wi-Fi name or
-/// the username they belong to changed. Returns null, or a message for the page about the first thing wrong;
-/// `settings` then has what was typed, to be shown again but not to be kept.
+/// Reads the submitted form over `settings`. A blank password stays as it was, unless the name it belongs to changed.
+/// Null, or a message about the first thing wrong; `settings` is then only good for showing what was typed.
 const char* read_setup_form(std::string_view form, Settings& settings);
 
 /// The Wi-Fi names in range.
@@ -39,12 +38,12 @@ struct Networks {
     int count = 0;
 };
 
-/// The web server while the board has its own network, the only place where settings can be changed. It answers
-/// nothing of the dashboard: the firmware starts one or the other, never both.
+/// The web server while the board has its own network, the only place where settings can be changed. It runs instead
+/// of the dashboard, never beside it.
 class SetupSite {
    public:
     /// `address` is the board's own, "http://192.168.4.1". `usual_pins` are an example for an SD card reader, and
-    /// `usable` says whether this chip can use others. `save` keeps good settings; false if it could not.
+    /// `usable` says whether this chip can use others. `save` is false if it could not.
     SetupSite(const Settings& settings, Networks networks, std::string_view address, std::string_view home_url,
               std::string_view usual_pins, bool (*usable)(const CardPins& pins), bool (*save)(const Settings& settings))
         : settings_(settings),
@@ -55,12 +54,11 @@ class SetupSite {
           usable_(usable),
           save_(save) {}
 
-    /// GET / is the page and POST / takes the form, from this page only. Any other address is sent on to the
-    /// page, so phones open it by themselves. True once good settings are saved: the firmware then restarts.
+    /// Sends any other address on to the page, so that phones open it by themselves. True once new settings are saved.
     bool answer(const Request& request, Response& response);
 
    private:
-    /// A message, or null when the pins are right or there are none.
+    /// A message, or null.
     const char* pins_error(const Settings& typed) const;
     void send_page(Response& response, const Settings& typed, const char* error) const;
     void send_done_page(Response& response) const;
