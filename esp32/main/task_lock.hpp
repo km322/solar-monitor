@@ -4,7 +4,7 @@
 #include "freertos/semphr.h"
 #include "solar/types.hpp"
 
-/// The lock between the PVS task and the web server's.
+/// A FreeRTOS mutex.
 class TaskLock final : public solar::Lock {
    public:
     TaskLock() : mutex_(xSemaphoreCreateMutexStatic(&storage_)) {}

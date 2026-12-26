@@ -1,8 +1,7 @@
-"""Compress the dashboard's files (``solar_monitor/static``) for the firmware.
+"""Compress the dashboard's files for the firmware. The build runs ``embed_dashboard.py <output folder>``.
 
-Run by the build: ``embed_dashboard.py <output dir>``. It writes ``dashboard_files.bin`` (every
-file's reply body, one after another) and ``dashboard_files.inc`` (the C++ table saying where each
-one is, and the app's version). The page is there twice: as it is, and marked for sign-in.
+``dashboard_files.bin`` gets every reply body, one after another, and ``dashboard_files.inc`` the C++ table
+of where each one is. The page is there twice: as it is, and marked for sign-in.
 """
 
 import gzip
@@ -12,22 +11,22 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from solar_monitor import __version__, web  # noqa: E402
+from solar_monitor import __version__, web
 
 PAGE = "index.html"
 
 
 def replies() -> list[tuple[str, str, bytes]]:
     """Name, Content-Type and body of every file."""
-    files = [
-        (name, web.STATIC_TYPES[path.suffix], path.read_bytes())
-        for name, path in sorted(web.static_files().items())
-    ]
-    page = web.static_files()[PAGE].read_bytes()
+    files = web.static_files()
+    page = files[PAGE].read_bytes()
     signed_in = page.replace(b"<body>", b'<body class="signin-on">', 1)
     if signed_in == page:
         raise SystemExit(f"{PAGE} has no plain <body> tag to mark")
-    return [*files, (f"{PAGE} (signed in)", web.STATIC_TYPES[".html"], signed_in)]
+    return [
+        *((name, web.STATIC_TYPES[path.suffix], path.read_bytes()) for name, path in sorted(files.items())),
+        (f"{PAGE} (signed in)", web.STATIC_TYPES[".html"], signed_in),
+    ]
 
 
 def main() -> None:

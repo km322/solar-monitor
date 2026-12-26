@@ -26,7 +26,7 @@ namespace {
 constexpr char kTag[] = "main";
 constexpr uint32_t kOfflineSeconds = 30 * 60;
 
-/// Null when no card reader is set up. It takes memory only when there is one.
+/// Null when no card reader is set up. On the heap, so that only boards with one give up the memory.
 solar::CardCopy* make_card_copy(const solar::Settings& settings, const solar::HistoryStore& history,
                                 const solar::PollStatus& polls, const solar::Clock& clock,
                                 const solar::TimeZone& zone, solar::Lock& lock) {

@@ -1,7 +1,6 @@
-"""The app's practice PVS (solar_monitor.dev.mockpvs) with as many panels as a big home has.
+"""The app's practice PVS with as many panels as a big home has.
 
-``python3 esp32/tools/practice_pvs.py --port 18443 --panels 48``. With 48 panels the panel reply is
-about 29 KB, so it arrives in full 16 KB TLS records, the largest a PVS can send.
+With 48 panels the panel reply is about 29 KB, so it comes in full 16 KB TLS records, the largest there are.
 """
 
 import argparse
@@ -11,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from solar_monitor.dev import mockpvs  # noqa: E402
+from solar_monitor.dev import mockpvs
 
 PREFIX = "/sys/devices/inverter/"
 

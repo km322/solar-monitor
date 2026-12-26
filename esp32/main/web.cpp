@@ -58,6 +58,12 @@ void (*g_setup_done)() = nullptr;
 
 uint32_t uptime_s() { return static_cast<uint32_t>(esp_timer_get_time() / 1'000'000); }
 
+/// Reads `moment` first: another task may move it on meanwhile, and the difference must not fall below 0.
+uint32_t seconds_since(const std::atomic<uint32_t>& moment) {
+    const uint32_t then = moment;
+    return uptime_s() - then;
+}
+
 Connection& connection(int socket) { return g_connections[socket - LWIP_SOCKET_OFFSET]; }
 
 /// The time limit is for the whole answer, or for each piece of one that is written while the PVS task works.
@@ -188,10 +194,9 @@ const char* browser_address(int socket, char (&text)[INET_ADDRSTRLEN]) {
 }
 
 esp_err_t hand_over(httpd_req_t* request) {
-    const int socket = httpd_req_to_sockfd(request);
     httpd_req_t* copy = nullptr;
     if (httpd_req_async_handler_begin(request, &copy) == ESP_OK) {
-        connection(socket).opened_us = INT64_MAX;
+        connection(httpd_req_to_sockfd(request)).opened_us = INT64_MAX;
         if (g_check(copy)) return ESP_OK;
         httpd_req_async_handler_complete(copy);
     }
@@ -203,7 +208,6 @@ esp_err_t hand_over(httpd_req_t* request) {
 
 esp_err_t answer(httpd_req_t* request) {
     g_asked_s = uptime_s();
-    const int socket = httpd_req_to_sockfd(request);
     char host[128], origin[128], fetch_site[16], content_type[64], client[INET_ADDRSTRLEN];
     solar::Request asked;
     asked.method = method_of(request);
@@ -213,7 +217,7 @@ esp_err_t answer(httpd_req_t* request) {
     asked.fetch_site = header(request, "Sec-Fetch-Site", fetch_site);
     asked.cookies = header(request, "Cookie", g_cookies).value_or("");
     asked.content_type = header(request, "Content-Type", content_type).value_or("");
-    asked.client = browser_address(socket, client);
+    asked.client = browser_address(httpd_req_to_sockfd(request), client);
     asked.body_too_large = request->content_len > sizeof body_buffer;
     if (!asked.body_too_large && !read_body(request, asked.body)) return ESP_FAIL;
 
@@ -253,7 +257,7 @@ esp_err_t on_connect(httpd_handle_t server, int socket) {
     return httpd_sess_set_recv_override(server, socket, receive);
 }
 
-/// The server closes no connection whose counter is 0, as it is until the first request after a restart.
+/// ESP-IDF doesn't close a connection whose counter is 0, as all are until the first request after a restart.
 void close_unused_connections(void*) {
     g_sweep_queued = false;
     g_alive_s = uptime_s();
@@ -289,7 +293,7 @@ void start() {
         if (httpd_queue_work(g_server, close_unused_connections, nullptr) != ESP_OK) g_sweep_queued = false;
     };
     ESP_ERROR_CHECK(esp_timer_start_periodic(make_timer("web", sweep), kSweepEveryUs));
-    watch::require("the web server hangs", [] { return uptime_s() - g_alive_s < kHangSeconds; }, 2 * kHangSeconds);
+    watch::require("the web server hangs", [] { return seconds_since(g_alive_s) < kHangSeconds; }, 2 * kHangSeconds);
     ESP_LOGI(kTag, "version %s ready on port %u", kAppVersion, config.server_port);
 }
 
@@ -319,6 +323,6 @@ void start_setup(solar::SetupSite& site, void (*done)()) {
     start();
 }
 
-uint32_t idle_seconds() { return uptime_s() - g_asked_s; }
+uint32_t idle_seconds() { return seconds_since(g_asked_s); }
 
 }

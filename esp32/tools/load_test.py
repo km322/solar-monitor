@@ -1,9 +1,8 @@
 """Open the dashboard like several browsers at once, check every file, then report the board's memory.
 
-``python3 esp32/tools/load_test.py 127.0.0.1:18080 --browsers 4 --loads 5`` against a board or the
-emulator. Each browser asks over 6 connections at a time, as real ones do, for the page's files, which
-must equal ``solar_monitor/static``, and for the answers its tabs show. The emulator's ``/probe`` tells
-the lowest memory during the run.
+``python3 esp32/tools/load_test.py 127.0.0.1:18080 --browsers 4 --loads 5`` against a board or the emulator.
+Each browser asks over 6 connections at a time, as real ones do, for every file and answer of the page. The
+files must equal ``solar_monitor/static``. Only the emulator reports its memory.
 """
 
 import argparse

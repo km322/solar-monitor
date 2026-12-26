@@ -28,7 +28,7 @@ namespace {
 constexpr char kTag[] = "card";
 constexpr char kRoot[] = "/sd";
 constexpr size_t kPieceBytes = 512;
-/// Well below the 20 MHz that cards can do: loose wires are fine with it.
+/// Well below the 20 MHz that cards can do, because jumper wires carry it safely.
 constexpr int kSpeedKhz = 4'000;
 
 /// Where a file is in the board's file system.

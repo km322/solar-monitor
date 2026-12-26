@@ -54,8 +54,7 @@ Memory memory() {
 }
 
 void start() {
-    heap_caps_register_failed_alloc_callback(
-        [](size_t, uint32_t, const char*) { g_failed_allocations = g_failed_allocations + 1; });
+    heap_caps_register_failed_alloc_callback([](size_t, uint32_t, const char*) { ++g_failed_allocations; });
     require(
         "too little memory", [] { return heap_caps_get_largest_free_block(kCaps) >= kLowBlockBytes; },
         kLowMemorySeconds);
