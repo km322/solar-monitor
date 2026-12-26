@@ -229,6 +229,19 @@ void test_days_are_handed_over_after_three_hours() {
     EXPECT(meter.closed[0].totals.full_hours == 23);
 }
 
+/// The PVS goes away while the day before is still open, and comes back days later.
+void test_outage_while_two_days_are_open() {
+    Meter meter;
+    meter.read(at(kMonday, 23, 50), 5000, 9000);
+    meter.read(at(kTuesday, 0, 5), 5000, 9000.3);
+    meter.read_panel(at(add_days(kMonday, -1), 12, 0), 500);
+    EXPECT(meter.closed.empty());
+    meter.read(at(add_days(kMonday, 5), 12, 0), 5010, 9020);
+    EXPECT(meter.closed.size() == 2);
+    EXPECT(meter.closed[0].totals.start + 45 == at(kMonday, 0, 0) && meter.closed[0].totals.home == kwh(0.185));
+    EXPECT(meter.closed[1].totals.start + 45 == at(kTuesday, 0, 0) && meter.closed[1].totals.home == kwh(0.115));
+}
+
 void test_panel_day() {
     Meter meter;
     meter.read_panel(at(kMonday, 16, 0), 500);
@@ -300,6 +313,7 @@ int main() {
     test_change_of_source();
     test_impossible_jump();
     test_days_are_handed_over_after_three_hours();
+    test_outage_while_two_days_are_open();
     test_panel_day();
     test_panel_bad_reads_and_reset();
     test_restarted_counters_pass_their_old_value();

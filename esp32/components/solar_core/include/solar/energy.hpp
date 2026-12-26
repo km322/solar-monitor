@@ -36,8 +36,7 @@ class SiteSums {
 
     /// Forgets everything.
     void begin(uint32_t closed_until);
-    /// Counts readings[index]. The later ones are only looked at, to see whether a counter that dropped comes
-    /// back.
+    /// Counts readings[index]. The later ones only show whether a counter that dropped comes back.
     void count(const SiteSample* readings, int size, int index);
     /// 23 to 25 of them; null if that day has none.
     const HourRecord* hours(uint32_t day_start) const;
@@ -83,15 +82,14 @@ class SiteSums {
     Day days_[2];
 };
 
-/// One panel's lifetime counter. Turns each reading into energy when it comes, by the rules of DESIGN.md
-/// section 1.
+/// One panel's lifetime counter. Turns each reading into energy when it comes, by the rules of DESIGN.md section 1.
 class PanelCounter {
    public:
-    /// Counts a reading of the local day that starts at `day_start` into `today`, which may be null. The energy
-    /// since the reading before it; nothing if there is none to measure from.
+    /// Counts a reading of the day that starts at `day_start` into `today`, which may be null. Returns the energy since
+    /// the reading before; nothing if there is none to measure from.
     std::optional<Micro> count(const PanelSample& sample, uint32_t day_start, PanelDayRecord* today);
 
-    /// There has been energy to count, if only 0.
+    /// It could measure energy at least once, even if that was 0.
     bool has_interval() const { return has_interval_; }
     /// The first of the low readings that may still turn out to be bad ones; 0 = none.
     uint32_t low_since() const { return drop_time_ ? drop_from_ : 0; }
@@ -129,11 +127,10 @@ class EnergyEngine {
    public:
     explicit EnergyEngine(const TimeZone& zone) : zone_(&zone), final_(zone), now_(zone) {}
 
-    /// Forgets everything. Nothing before `closed_until`, the end of the newest stored day, is added again.
+    /// Forgets everything. Nothing before `closed_until`, the end of the newest stored day, is counted again.
     void begin(uint32_t closed_until);
 
-    /// Counts one reading and hands over every day that ended kCloseSeconds or more before it. `scratch` is
-    /// the record that on_day_over() gets.
+    /// Counts one reading and hands over, in `scratch`, every day that ended kCloseSeconds or more before it.
     void add(const ReadingRecord& reading, DaySink& days, DayRecord& scratch);
 
     /// Works out the hours that are not final yet. Call it after add(), once after a whole replay.
@@ -173,9 +170,11 @@ class EnergyEngine {
     void settle(uint32_t polled);
     void count_site(uint32_t polled, const SiteReading& site, DaySink& days, DayRecord& scratch);
     void count_panel(const PanelSample& sample, uint32_t day_start, OpenDay* day);
-    /// The open day that holds `time`. Opens it if need be and closes the oldest to make room; null for a day
-    /// that is stored already, or while both open days may still change.
+    /// The open day that holds `time`. Opens it if need be and closes the oldest to make room; null for a day that is
+    /// stored already, or while both open days may still change.
     OpenDay* day_at(uint32_t time, uint32_t polled, DaySink& days, DayRecord& scratch);
+    /// Where in open_ the older day is; one not in use counts as older.
+    int older_day() const { return open_[0].start < open_[1].start ? 0 : 1; }
     void close(OpenDay& day, DaySink& days, DayRecord& scratch);
     static void fill(const OpenDay& open, const SiteSums& sums, DayRecord& day);
 

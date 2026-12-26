@@ -52,6 +52,8 @@ void test_json_numbers() {
     EXPECT(json_number(381'520, 3).view() == "381.52");
     EXPECT(json_number(565, 1).view() == "56.5");
     EXPECT(json_number(42, 0).view() == "42.0");
+    EXPECT(json_number(1'844'674'407'370'956, 6).view() == "1844674407.370956");
+    EXPECT(json_number(INT64_MIN, 6).view() == "-9223372036854.775808");
 }
 
 void test_shown_numbers() {

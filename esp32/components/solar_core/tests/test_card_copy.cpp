@@ -154,7 +154,9 @@ void test_a_replay_outlives_the_readings() {
     for (const Poll& poll : polls) {
         board.add(poll);
         if (poll.time % 3600 < 300) board.step();
-        if (expected.empty() && poll.time > minutes_into(add_days(date, 1), 4 * 60)) expected = replay_text(board, date);
+        if (expected.empty() && poll.time > minutes_into(add_days(date, 1), 4 * 60)) {
+            expected = replay_text(board, date);
+        }
     }
     EXPECT(first_whole_day(board.store) > minutes_into(add_days(date, 1), 0));
     EXPECT(board.copy->has_replay(date) && !board.copy->has_replay(add_days(kMonday, -1)));
@@ -164,6 +166,23 @@ void test_a_replay_outlives_the_readings() {
     board.start();
     board.step();
     EXPECT(board.copy->status().first_replay == kMonday);
+}
+
+/// The ring goes on while the card opens the file for the oldest whole day: that day gets no replay without frames.
+void test_a_day_whose_readings_go_meanwhile() {
+    Board board(64);
+    const std::vector<Poll> polls = some_days(40, 6, 300);
+    size_t next = 0;
+    while (first_whole_day(board.store) == 0) board.add(polls[next++]);
+    const Date oldest = add_days(los_angeles().date(first_whole_day(board.store)), 1);
+    board.card.on_open = [&](const std::string& name) {
+        if (name != "replay/new.json") return;
+        while (first_whole_day(board.store) <= los_angeles().midnight(oldest)) board.add(polls[next++]);
+    };
+    for (int i = 0; i < 2; ++i) EXPECT(board.step() == CardState::kSaving);
+    EXPECT(!board.copy->has_replay(oldest));
+    EXPECT(board.copy->has_replay(add_days(oldest, 1)));
+    EXPECT(board.copy->status().first_replay == add_days(oldest, 1));
 }
 
 void test_a_card_that_does_not_work() {
@@ -190,10 +209,14 @@ void test_a_file_that_was_changed() {
     board.add(polls[0]);
     board.step();
     const std::string good = board.rows();
-    board.card.files["2026/2026-11-09.csv"] = "my notes";
-    board.start();
-    EXPECT(board.step() == CardState::kSaving && board.rows() == good);
-    EXPECT(board.card.files.at("2026/2026-11-09.csv.old") == "my notes");
+    const std::string row = good.substr(0, good.size() - 2);
+    for (const std::string& changed : {std::string("my notes"), row + ",my note\r\n", row + ",-1e99\r\n",
+                                       row + ",-99999999999999999999\r\n"}) {
+        board.card.files["2026/2026-11-09.csv"] = changed;
+        board.start();
+        EXPECT(board.step() == CardState::kSaving && board.rows() == good);
+        EXPECT(board.card.files.at("2026/2026-11-09.csv.old") == changed);
+    }
 }
 
 void test_readings_from_the_future_that_were_dropped() {
@@ -235,7 +258,8 @@ void test_events() {
 void test_pins() {
     const std::optional<CardPins> pins = parse_card_pins("5, 18,23 ,19");
     EXPECT(pins && pins->cs == 5 && pins->sck == 18 && pins->mosi == 23 && pins->miso == 19);
-    for (const char* wrong : {"", "5", "5,18,23", "5,18,23,", "5,18,23,18", "5,18,23,64", "5,18,23,-1", "5,18,23,19,2"}) {
+    for (const char* wrong :
+         {"", "5", "5,18,23", "5,18,23,", "5,18,23,18", "5,18,23,64", "5,18,23,-1", "5,18,23,19,2"}) {
         EXPECT(!parse_card_pins(wrong));
     }
 }
@@ -247,6 +271,7 @@ int main() {
     test_whatever_the_card_missed_is_copied();
     test_power_cuts();
     test_a_replay_outlives_the_readings();
+    test_a_day_whose_readings_go_meanwhile();
     test_a_card_that_does_not_work();
     test_a_file_that_was_changed();
     test_readings_from_the_future_that_were_dropped();

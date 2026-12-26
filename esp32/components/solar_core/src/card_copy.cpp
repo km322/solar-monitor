@@ -9,9 +9,13 @@
 namespace solar {
 namespace {
 
+using Name = Text<40>;
+
 constexpr uint64_t kReservedBytes = 1024 * 1024;
 /// More than two readings of 64 panels.
 constexpr size_t kTailBytes = 12 * 1024;
+/// A last row further than this from its file's day was changed by a person. No change of time zone moves it so far.
+constexpr int kSameDaySeconds = 2 * kDaySeconds;
 constexpr char kNewReplay[] = "replay/new.json";
 constexpr size_t kIsoDateLength = 10;
 constexpr char kEvents[] = "events.csv";
@@ -49,6 +53,21 @@ class LastReading final : public Sink {
     Text<128> line_;
 };
 
+/// `folder` + "2026/2026-12-25" + `ending`.
+Name file_of(Date date, std::string_view folder, std::string_view ending) {
+    const DateText day = to_iso(date);
+    Name name(folder);
+    name.append(day.view().substr(0, 4));
+    name.append("/");
+    name.append(day.view());
+    name.append(ending);
+    return name;
+}
+
+Name day_file(Date date) { return file_of(date, "", ".csv"); }
+
+Name replay_file(Date date) { return file_of(date, "replay/", ".json"); }
+
 void put_time(Out& out, const TimeZone& zone, Time time) {
     const LocalTime local = zone.local(time);
     char clock[24];
@@ -76,11 +95,9 @@ void CardCopy::step() {
     }
     if (!card_.answers()) return give_up(CardState::kNoCard);
     if (card_.free_bytes() < kReservedBytes) return finish(CardState::kFull);
-    if (!copy()) return give_up(CardState::kFailing);
+    if (!copy_events() || !copy_readings() || !copy_replays()) return give_up(CardState::kFailing);
     finish(CardState::kSaving);
 }
-
-bool CardCopy::copy() { return copy_events() && copy_readings() && copy_replays(); }
 
 void CardCopy::finish(CardState state) {
     const uint64_t free_bytes = mounted_ ? card_.free_bytes() : 0;
@@ -113,7 +130,8 @@ bool CardCopy::find_copied() {
         const size_t from = size > kTailBytes ? size - kTailBytes : 0;
         LastReading last(from);
         if (!card_.read(name.c_str(), from, last)) return false;
-        if (last.end == 0) {
+        const Time midnight = zone_.midnight(date);
+        if (last.polled < midnight - kSameDaySeconds || last.polled > midnight + kSameDaySeconds) {
             Name old = name;
             old.append(".old");
             if (!card_.rename(name.c_str(), old.c_str())) return false;
@@ -239,8 +257,10 @@ bool CardCopy::copy_replay(Date date) {
     const ApiContext context{history_, zone_, polls_, "", copied_};
     Timelapse timelapse(context, date, replayed_);
     json.begin_object();
+    bool whole = false;
     {
         const Guard guard(lock_);
+        whole = timelapse.is_whole();
         timelapse.write_day(json);
     }
     bool more = true;
@@ -250,7 +270,9 @@ bool CardCopy::copy_replay(Date date) {
     }
     json.end_object();
     const bool written = out.finish();
-    if (!card_.close() || !written || !card_.rename(kNewReplay, replay_file(date).c_str())) return false;
+    if (!card_.close() || !written) return false;
+    if (!whole) return true;
+    if (!card_.rename(kNewReplay, replay_file(date).c_str())) return false;
     if (!first_replay_ || date < *first_replay_) first_replay_ = date;
     return true;
 }
@@ -291,24 +313,5 @@ bool CardCopy::add_event(const char* event, std::string_view detail) {
 bool CardCopy::has_replay(Date date) const { return card_.size(replay_file(date).c_str()).has_value(); }
 
 bool CardCopy::send_replay(Date date, Sink& to) const { return card_.read(replay_file(date).c_str(), 1, to); }
-
-CardCopy::Name CardCopy::day_file(Date date) {
-    const DateText day = to_iso(date);
-    Name name(day.view().substr(0, 4));
-    name.append("/");
-    name.append(day.view());
-    name.append(".csv");
-    return name;
-}
-
-CardCopy::Name CardCopy::replay_file(Date date) {
-    const DateText day = to_iso(date);
-    Name name("replay/");
-    name.append(day.view().substr(0, 4));
-    name.append("/");
-    name.append(day.view());
-    name.append(".json");
-    return name;
-}
 
 }

@@ -7,8 +7,8 @@ namespace solar {
 
 inline constexpr size_t kSectorBytes = 4096;
 
-/// A run of whole flash sectors, readable in place. Writing only turns 1 bits into 0; erasing sets a sector
-/// back to all 1s. DESIGN.md section 2 says what a power cut may leave.
+/// Whole flash sectors, readable in place. Writing only turns 1 bits into 0; erasing sets a sector back to all 1s.
+/// DESIGN.md section 2 says what a power cut may leave.
 class Flash {
    public:
     virtual const uint8_t* data() const = 0;  ///< always shows what was written last

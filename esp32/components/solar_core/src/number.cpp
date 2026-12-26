@@ -121,7 +121,7 @@ NumberText json_number(int64_t value, int decimals) {
         --decimals;
     }
     const uint64_t scale = kPowers[decimals];
-    if (digits > 0 && digits * 10'000 < scale) {
+    if (digits > 0 && digits < scale / 10'000) {
         int exponent = decimals;
         uint64_t unit = 1;
         for (; digits / unit >= 10; unit *= 10) --exponent;

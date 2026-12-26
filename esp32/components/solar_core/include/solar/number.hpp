@@ -7,8 +7,7 @@
 
 namespace solar {
 
-/// "17898.560547" as millionths, further digits rounded. Takes what Python's float() does (sign, exponent,
-/// spaces around); "nan", "inf" and anything else give nothing.
+/// "17898.560547" as millionths, rounded. Takes what Python's float() does, but gives nothing for "nan" and "inf".
 std::optional<Micro> parse_micro(std::string_view text);
 
 /// a / b to the nearest whole number, halves up; b > 0.
@@ -21,8 +20,7 @@ struct NumberText {
     std::string_view view() const { return {text, length}; }
 };
 
-/// value / 10^decimals as json.dumps() prints that float: "3.0", "-6.86", "5e-05". `decimals` is 0 to 6:
-/// 6 for Micro values, 3 for the same number in watts.
+/// value / 10^decimals as json.dumps() prints that float: "3.0", "-6.86", "5e-05". `decimals` is 0 to 6.
 NumberText json_number(int64_t value, int decimals);
 
 /// f"{value:,.{shown}f}" with Python's rounding: "12,345.68", never "-0.00".

@@ -108,8 +108,7 @@ class HistoryReader {
     /// The oldest stored reading, when there were older ones that are gone.
     virtual std::optional<Time> readings_gone_before() const = 0;
 
-    /// The first day that starts after `after`, which moves on to it; null at the end. Valid while the lock is
-    /// held.
+    /// The first day that starts after `after`, which moves on to it; null at the end. Valid while the lock is held.
     virtual const DayRecord* next_day(Time& after) const = 0;
 
    protected:
