@@ -31,11 +31,11 @@ from zoneinfo import ZoneInfo
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 
-from made_up_home import POLL_OFFSET, POLL_SECONDS, UNIT, Home, Reading  # noqa: E402
+from made_up_home import POLL_OFFSET, POLL_SECONDS, UNIT, Home, Reading
 
-from solar_monitor import api, store, web  # noqa: E402
-from solar_monitor.api import scales  # noqa: E402
-from solar_monitor.live import LiveFeed  # noqa: E402
+from solar_monitor import api, store, web
+from solar_monitor.api import scales
+from solar_monitor.live import LiveFeed
 
 HOST_PROGRAM = REPO / "esp32/components/solar_core/build/host"
 FLASH_SECTORS = 616

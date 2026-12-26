@@ -1,12 +1,12 @@
 #include "scanner.hpp"
 
+#include <arpa/inet.h>
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <cerrno>
-#include <cstdio>
 
 #include "esp_log.h"
 #include "esp_netif.h"
@@ -44,12 +44,9 @@ bool HomeScanner::next(bool restart, solar::Host& host) {
         try_some();
     }
     if (open_count_ == 0) return false;
-    const uint32_t address = open_[--open_count_];
-    char text[16];
-    std::snprintf(text, sizeof text, "%u.%u.%u.%u", static_cast<unsigned>(address >> 24),
-                  static_cast<unsigned>(address >> 16 & 255), static_cast<unsigned>(address >> 8 & 255),
-                  static_cast<unsigned>(address & 255));
-    host.assign(text);
+    const in_addr address = {htonl(open_[--open_count_])};
+    char text[INET_ADDRSTRLEN];
+    host.assign(inet_ntoa_r(address, text, sizeof text));
     return true;
 }
 
@@ -91,13 +88,14 @@ void HomeScanner::try_some() {
             highest = std::max(highest, attempts[i].socket);
         }
         if (select(highest + 1, nullptr, &ready, nullptr, &timeout) <= 0) break;
-        Attempt* const waiting =
-            std::partition(attempts, attempts + count, [&](const Attempt& a) { return !FD_ISSET(a.socket, &ready); });
-        for (Attempt* done = waiting; done != attempts + count; ++done) {
-            if (net::is_connected(done->socket)) open_[open_count_++] = done->address;
-            close(done->socket);
+        Attempt* const end = attempts + count;
+        Attempt* const done =
+            std::partition(attempts, end, [&](const Attempt& a) { return !FD_ISSET(a.socket, &ready); });
+        for (const Attempt* attempt = done; attempt != end; ++attempt) {
+            if (net::is_connected(attempt->socket)) open_[open_count_++] = attempt->address;
+            close(attempt->socket);
         }
-        count = static_cast<int>(waiting - attempts);
+        count = static_cast<int>(done - attempts);
     }
     for (int i = 0; i < count; ++i) close(attempts[i].socket);
 }

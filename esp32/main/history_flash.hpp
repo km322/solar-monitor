@@ -16,6 +16,7 @@ class HistoryFlash final : public solar::Flash {
 
    private:
     void map();
+    /// Maps the partition again in the emulator, whose esp32s3 and esp32c3 show old contents after a write.
     bool finish(esp_err_t result);
 
     const esp_partition_t* partition_ = nullptr;

@@ -1,14 +1,12 @@
 """Compare the board's energy math with the Python app's over made-up and random histories.
 
-``make -C esp32/components/solar_core host`` builds the board's side, then
-``python3 esp32/tools/compare_energy.py`` gives every history to both and asks at several moments for every
-hour, every day and every panel's days. The hours are compared with one pass of the Python app over all
-readings, because its day chart is less exact next to midnight. ``DESIGN.md`` section 1 lists the faults where
-the energy may differ; the random histories stay clear of them.
+``make -C esp32/components/solar_core host`` builds the board's side. Both get every history and are asked at
+several moments for every hour, every day and every panel's days. The hours are compared with one pass of the
+Python app over all readings, because its day chart is less exact next to midnight. ``DESIGN.md`` section 1
+lists the faults where the energy may differ; the random histories stay clear of them.
 """
 
 import json
-import sys
 from collections.abc import Callable, Iterator
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
@@ -307,7 +305,7 @@ def compare_random(seed: int) -> tuple[str, int, list[str]]:
     return compare(random_history(seed))
 
 
-def main() -> int:
+def main() -> None:
     different = 0
     with ProcessPoolExecutor() as pool:
         jobs = [pool.submit(compare, history) for history in scenarios()]
@@ -319,8 +317,9 @@ def main() -> int:
             for difference in differences[:5]:
                 print(f"    {difference}")
     print(f"{len(jobs)} histories, {different} with differences")
-    return 1 if different else 0
+    if different:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

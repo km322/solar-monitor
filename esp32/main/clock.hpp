@@ -4,7 +4,7 @@
 
 class BoardClock final : public solar::Clock {
    public:
-    /// Asks for internet time every hour. The network must have been started.
+    /// Asks for internet time every hour. Needs the network to be started.
     void start_internet_time();
 
     solar::Time now() const override;

@@ -53,7 +53,7 @@ The window lists the hours that don't match and by how much. Home's warnings car
 
 - PG&E publishes its data 1-2 days late, so the newest hours are always missing.
 - An hour doesn't match when the two differ by more than 0.5 kWh or 10%, whichever is more.
-- **Reversed** means that PG&E saw power coming in while the PVS counted it as going out, or the other way round. A backwards sensor does this.
+- An hour can also go the wrong way: PG&E saw power coming in, but the PVS counted it as going out, or the other way round. A current sensor that reads backwards does this.
 - Hours without a PVS reading of their own, such as during an outage, are counted but not compared.
 - PG&E's hourly cost, when there is one, is shown next to the app's estimate for information only.
 

@@ -462,7 +462,8 @@ internet time, 4 for the PVS.
 - Browsers ask over 6 connections each, and 8 can wait beside the one being answered. With 4 browsers at once some are
   turned away and ask again: computers and phones after a second, the emulator's network after 6, 18 and 42 s. So in the
   emulator about 2 in 100 requests take over 5 s, and once in a while one goes over the 30 s that `load_test.py` waits.
-  24 waiting places end that, but then the lowest free heap is 106 KB instead of 129.
+  24 waiting places end that, but then the lowest free heap is 106 KB instead of 129. The emulator also loses packets:
+  1 or 2 in 1,000 requests come in so late that their connection is closed as unused, which `load_test.py` reports too.
 - The status line and all headers go out as one piece, so a short answer takes two packets, not fifteen.
 - `Response` stops after 15 s per answer, for CSV per day, and a request must have arrived 15 s after its first byte. A
   network step that is under way then may take 5 s more. For the connection test, which runs on the PVS task, the 15 s

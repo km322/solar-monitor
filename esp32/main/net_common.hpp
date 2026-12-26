@@ -2,7 +2,7 @@
 
 namespace net {
 
-/// What both kinds of network need first. From then on wait_until_online() follows the board's address.
+/// What both kinds of network need first. wait_until_online() works from then on.
 void start_common();
 
 /// For a link that is lost before its address is.

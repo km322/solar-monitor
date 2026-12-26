@@ -1,10 +1,9 @@
 """Compare a running board's web server with the Python app's, over the network.
 
-``python3 esp32/tools/web_test.py 127.0.0.1:18080`` against a board or the emulator, with
-``--login <username> <password>`` if it has sign-in on. Every method goes to every address, so it also
-starts connection tests. Run it on a board that has just started, and with the emulator on a Mac inside its
-container, as Docker's port forwarding there hides unused connections. ``contract_test.py`` compares the
-contents of the answers; this compares the statuses, headers and files as the firmware sends them.
+``python3 esp32/tools/web_test.py 127.0.0.1:18080`` compares the statuses, headers and files as the firmware
+sends them; ``contract_test.py`` compares what is in the answers. Every method goes to every address, so this
+also starts connection tests. Run it on a board that has just started. For the emulator on a Mac run it inside
+the container, as Docker's port forwarding there hides unused connections.
 """
 
 import argparse
@@ -112,10 +111,14 @@ def roof_problems(servers: Servers) -> tuple[int, list[str]]:
     return len(bodies), found
 
 
+def connect(board: str) -> socket.socket:
+    host, _, port = board.partition(":")
+    return socket.create_connection((host, int(port or 80)))
+
+
 def slow_request_problems(board: str) -> list[str]:
     """A request whose headers never end must not hold up the others for long."""
-    host, _, port = board.partition(":")
-    with socket.create_connection((host, int(port or 80))) as slow, ThreadPoolExecutor(1) as pool:
+    with connect(board) as slow, ThreadPoolExecutor(1) as pool:
         slow.sendall(b"GET / HTTP/1.1\r\nX: ")
         other = pool.submit(request, board, "GET", "/login")
         with contextlib.suppress(ConnectionError):
@@ -131,10 +134,9 @@ def slow_request_problems(board: str) -> list[str]:
 
 def unused_connection_problems(board: str) -> list[str]:
     """Browsers that connect and never ask must not use up every connection, even before the first request."""
-    host, _, port = board.partition(":")
     with contextlib.ExitStack() as unused:
         for _ in range(BOARD_CONNECTIONS):
-            unused.enter_context(socket.create_connection((host, int(port or 80))))
+            unused.enter_context(connect(board))
         time.sleep(UNUSED_SECONDS)
         try:
             request(board, "GET", "/login")
@@ -154,7 +156,7 @@ def store_one_panel(database: Path, zone: ZoneInfo) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("board", help="its address, and port if it isn't 80")
-    parser.add_argument("--login", nargs=2, metavar=("USERNAME", "PASSWORD"))
+    parser.add_argument("--login", nargs=2, metavar=("USERNAME", "PASSWORD"), help="if it has sign-in on")
     args = parser.parse_args()
     problems = unused_connection_problems(args.board)
     with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(AT_ONCE) as pool:

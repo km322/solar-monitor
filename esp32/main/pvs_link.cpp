@@ -31,9 +31,10 @@ constexpr size_t kPieceBytes = 1024;
 
 int64_t now_ms() { return esp_timer_get_time() / 1000; }
 
+/// Gives up once a step takes `step_ms`, or all of them twice that.
 class Socket {
    public:
-    Socket(uint32_t step_ms, int64_t deadline_ms) : step_ms_(step_ms), deadline_ms_(deadline_ms) {}
+    explicit Socket(uint32_t step_ms) : step_ms_(step_ms), deadline_ms_(now_ms() + 2 * step_ms) {}
     Socket(const Socket&) = delete;
     Socket& operator=(const Socket&) = delete;
     ~Socket() {
@@ -242,7 +243,7 @@ Outcome fetch(const solar::Host& host, const char* path, const char* header, uin
         return Outcome::kStopped;
     }
     if (psa_crypto_init() != PSA_SUCCESS) return Outcome::kTlsFailed;
-    Socket socket(step_ms, now_ms() + 2 * step_ms);
+    Socket socket(step_ms);
     if (!socket.connect_to(host)) return Outcome::kUnreachable;
     Tls tls(socket);
     if (const int error = tls.handshake()) {
