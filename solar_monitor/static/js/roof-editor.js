@@ -53,6 +53,8 @@ let parts = null;
 /** The sections being edited, and the ones before each change. */
 let sections = [];
 let history = [];
+/** The sections that the server has, or that the editor opened with. */
+let saved = [];
 /** The layout the server has, as far as the editor knows, to notice one that somebody else saved since. */
 let known = null;
 /** What was tapped: a panel as {sn}, or an empty place as {section, row, col}. */
@@ -62,8 +64,8 @@ let current = 0;
 let isAdding = false;
 /** The slope direction for the next section that is added. */
 let addFaces = 180;
-/** Takes over what was typed in a field, once the click or key that ended the typing is over; null when that is done. */
-let useTyped = null;
+/** What takes over the values typed in fields, once the click or key that ended the typing is over. */
+let typed = [];
 /** What drawRoof returned for the drawing; null without sections. */
 let view = null;
 let drawnWidth = 0;
@@ -72,7 +74,7 @@ let onClosed;
 
 export const isOpen = () => parts !== null;
 const isShown = () => isOpen() && !$("view-panels").hidden;
-const isChanged = () => isOpen() && history.length > 0;
+const isChanged = () => isOpen() && sections !== saved;
 
 const allPanels = () => [...state.panels.panels].sort((a, b) => a.number - b.number);
 const loosePanels = () => allPanels().filter((panel) => !findPanel(sections, panel.sn));
@@ -92,7 +94,7 @@ function button(label, onclick, { className = "btn btn-quiet", iconName, ...attr
 
 export function open() {
   known = state.roof;
-  sections = known ? toSections(known) : startingRoof(allPanels().map((panel) => panel.sn));
+  sections = saved = known ? toSections(known) : startingRoof(allPanels().map((panel) => panel.sn));
   history = [];
   chosen = null;
   current = 0;
@@ -142,6 +144,7 @@ async function save() {
     if ([known, layout].every((expected) => JSON.stringify(expected) !== JSON.stringify(newest))) askToReplace(newest);
     else {
       state.roof = known = (await saveJSON("/api/roof", { layout })).layout;
+      saved = saving;
       if (isOpen() && sections === saving) close();
     }
   } catch (error) {
@@ -422,15 +425,15 @@ function directionSelect(faces, onChoose, key) {
  */
 function onTyped(node, use) {
   node.addEventListener("change", () => {
-    useTyped = use;
+    typed.push(use);
     if (!document.querySelector(":active")) setTimeout(finishTyping);
   });
 }
 
 function finishTyping() {
-  const use = useTyped;
-  useTyped = null;
-  use?.();
+  const uses = typed;
+  typed = [];
+  if (isOpen()) uses.forEach((use) => use());
 }
 
 function numberInput(value, max, key, onSet) {
@@ -592,7 +595,10 @@ function spotAt(event, sn) {
 }
 
 /** The index of the section that a node on the drawing belongs to, by its roof or its name; -1 for any other node. */
-const sectionOf = (node) => [...parts.canvas.children].indexOf(node.closest(".rm-section, .rm-name")) % sections.length;
+function sectionOf(node) {
+  const drawn = node.closest(".rm-section, .rm-name");
+  return drawn ? [...parts.canvas.children].indexOf(drawn) % sections.length : -1;
+}
 
 function moveSection(index, east, north) {
   const { x, y, name } = sections[index];

@@ -1,14 +1,14 @@
-# This file is committed to git, so private values go in .env.
+# Committed to git: private values (PVS serial and address, site name, bill details) go in .env.
 
 [pvs]
-# Seconds between readings, from 300 to 600.
+# Seconds between polls, 300 to 600 (other values are clamped).
 poll_seconds = 300
 
 [site]
-# For example "America/Los_Angeles". Empty = this computer's time zone.
+# IANA time zone, e.g. "America/Los_Angeles". Empty = this computer's.
 timezone = ""
 
 [dashboard]
-# 0.0.0.0 lets other devices on the home network open it, 127.0.0.1 only this computer.
+# 0.0.0.0 = reachable from other devices on the home Wi-Fi.
 host = "0.0.0.0"
 port = 8080

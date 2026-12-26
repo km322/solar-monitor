@@ -138,6 +138,10 @@ class FakeNode {
     this.removeAttribute("open");
   }
 
+  checkValidity() {
+    return true;
+  }
+
   scrollIntoView() {}
 }
 

@@ -69,8 +69,8 @@ export async function fetchWithNow(url) {
 let lastLoad = 0;
 
 /**
- * Show what fetchData gets, unless a load of any screen has started since: a slow old answer never replaces a newer one, and
- * its error is dropped. done runs after the newest load, also when it failed.
+ * Show what fetchData gets, unless a newer load has started: a slow old answer never replaces a newer one, and its error is
+ * dropped. All screens share this, but the replay counts its own loads. done runs after the newest load, also when it failed.
  */
 export async function loadLatest(fetchData, show, done = () => {}) {
   const load = ++lastLoad;

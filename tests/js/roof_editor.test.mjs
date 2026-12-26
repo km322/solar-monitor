@@ -23,8 +23,10 @@ const answer = (label) => press(label, $("rd-body"));
 const onRoof = (layout) => layout.sections.flatMap(({ cells }) => cells.map(({ sn }) => sn));
 
 /** Press on a node, move away, and let go below the roof, or do something else than letting go. */
-function drag(key, finish = () => fire(root, "pointerup", { pointerId: 1, clientX: 50, clientY: 0 })) {
-  fire(byKey(key), "pointerdown", { pointerId: 1, button: 0, clientX: 0, clientY: 0 });
+const drag = (key, finish) => dragNode(byKey(key), finish);
+
+function dragNode(node, finish = () => fire(root, "pointerup", { pointerId: 1, clientX: 50, clientY: 0 })) {
+  fire(node, "pointerdown", { pointerId: 1, button: 0, clientX: 0, clientY: 0 });
   fire(root, "pointermove", { pointerId: 1, buttons: 1, clientX: 50, clientY: 0 });
   finish();
 }
@@ -123,6 +125,23 @@ test("a typed name is not lost when the press that ended the typing drags a pane
   assert.equal(byKey("name").value, "Front");
 });
 
+test("values typed in two fields are both used when no click came between them", async () => {
+  page.isPressed = true;
+  type("name", "Front");
+  page.isPressed = false;
+  type("tilt", "33");
+  await settled();
+  assert.deepEqual([byKey("name").value, byKey("tilt").value], ["Front", "33"]);
+});
+
+test("a drag that starts beside the roof does not move its only section", () => {
+  const before = message();
+  for (const node of [root.querySelectorAll("button").find((button) => button.textContent === "Save"), byKey("name"), $("re-title")]) dragNode(node);
+  assert.equal(message(), before);
+  press("Cancel");
+  assert.deepEqual([dialog.open, roofEditor.isOpen()], [false, false]);
+});
+
 test("undo ends a drag, so that the drop does not bring the undone move back", () => {
   drag("name-0");
   assert.equal(message(), "House moved.");
@@ -177,6 +196,29 @@ test("what changes while the server saves stays in the editor for the next save"
   press("Save");
   await settled();
   assert.deepEqual([onRoof(onServer), roofEditor.isOpen()], [["C3", "A1", "B2"], false]);
+});
+
+test("an undo while the server saves is kept by the next save", async () => {
+  tap("panel-A1");
+  tap("panel-C3");
+  press("Save");
+  tap("undo");
+  await settled();
+  assert.equal(roofEditor.isOpen(), true);
+  press("Save");
+  await settled();
+  assert.deepEqual([onRoof(onServer), roofEditor.isOpen()], [["A1", "B2", "C3"], false]);
+});
+
+test("a value still being typed when a save closes the editor is dropped", async () => {
+  tap("panel-A1");
+  tap("panel-C3");
+  press("Save");
+  page.isPressed = true;
+  type("name", "Front");
+  await settled();
+  fire(root, "click");
+  assert.deepEqual([roofEditor.isOpen(), onServer.sections[0].name], [false, "House"]);
 });
 
 test("a roof that could not be saved stays open and says why", async (t) => {
