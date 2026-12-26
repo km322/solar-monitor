@@ -1,4 +1,4 @@
-"""Shared reads and helpers for the dashboard queries: site counters, energy totals, number precision."""
+"""What the dashboard's answers share: energy from the site counters, panel numbers, number precision."""
 
 from __future__ import annotations
 
@@ -26,37 +26,27 @@ STALE_SITE_SECONDS = 20 * 60
 PANEL_REPLACED_SILENT_SECONDS = 24 * 3600
 SITE_SERIES = ("production", "consumption", "net")
 SITE_PIECE_VALUES = {"production": "solar", "consumption": "home", "net": "net"}
+PRECISION = 6
+"""Decimal places of every kW and kWh in an answer: the PVS's own resolution, so only float noise is lost."""
+WATT_DECIMALS = PRECISION - 3
+SHOWN_DECIMALS = 2
+"""Decimal places of a kW or kWh in a text (``6.86 kW``)."""
+SHOWN_WATT_DECIMALS = 0
 log = logging.getLogger("solar_monitor.api")
 
 
-PRECISION = 6
-"""Decimal places of every kW and kWh number the dashboard sends and shows: the PVS's own resolution.
-
-The PVS reports power and energy to the millionth (``6.856726``), so nothing is rounded away: a value
-the PVS sent comes back unchanged, and one made by adding or subtracting readings loses only the
-floating-point noise past that (``34.241000000000014`` becomes ``34.241``). Watts, a thousand times
-the kW, carry ``WATT_DECIMALS`` places for the same resolution.
-"""
-WATT_DECIMALS = PRECISION - 3
-
-SHOWN_DECIMALS = 2
-"""Decimal places a kW or kWh number is shown with as text (``6.86 kW``). The data keeps ``PRECISION``."""
-SHOWN_WATT_DECIMALS = 0
-"""Decimal places a power in watts is shown with as text (``312 W``)."""
-
-
 def precise(value: float | None) -> float | None:
-    """A kW or kWh value at the full ``PRECISION``, only float noise removed; None (unknown) stays None."""
+    """A kW or kWh value without its float noise."""
     return None if value is None else _no_negative_zero(round(value, PRECISION))
 
 
 def precise_watts(watts: float | None) -> float | None:
-    """A power in watts at the same resolution (``WATT_DECIMALS`` places), only float noise removed."""
+    """A power in watts without its float noise."""
     return None if watts is None else _no_negative_zero(round(watts, WATT_DECIMALS))
 
 
 def fmt_precise(value: float, decimals: int = SHOWN_DECIMALS) -> str:
-    """Text for a kW or kWh value at ``SHOWN_DECIMALS`` places: ``1,234.57``, never ``-0.00``."""
+    """Text for a kW or kWh value: ``1,234.57``, never ``-0.00``."""
     return f"{_no_negative_zero(round(value, decimals)):,.{decimals}f}"
 
 
@@ -65,34 +55,24 @@ def _no_negative_zero(value: float) -> float:
 
 
 def first_site_ts(conn: sqlite3.Connection) -> int | None:
-    """Time of the oldest whole-system reading, or None before the first one."""
+    """When the first whole-system reading was stored."""
     return conn.execute("SELECT MIN(ts) FROM site").fetchone()[0]
 
 
 def has_consumption(conn: sqlite3.Connection) -> bool:
-    """True if the system reports grid flow (needs consumption CTs)."""
+    """Whether the system has ever reported grid energy, which needs sensors on the home's mains."""
     row = conn.execute("SELECT net_en FROM site WHERE net_en IS NOT NULL ORDER BY ts DESC LIMIT 1").fetchone()
     return row is not None
 
 
 def fill_site_buckets(conn: sqlite3.Connection, buckets: list[Bucket]) -> list[int]:
-    """Fill production/consumption/net energy for each bucket from the site counters.
+    """Fill each bucket's production, consumption and net energy from the site counters.
 
-    Counters are differenced only within a run of one data source (livedata or
-    meters), so a constant offset between the two never becomes fake energy. The
-    interval across a switch is lost, so every bucket it overlaps is flagged
-    estimated. Net grid energy is consumption minus production
-    wherever both counters are valid (the PVS defines it that way), so a reset or
-    bad read of the net counter never becomes a fake import or export.
+    The interval where the data source changes is lost, so every bucket it overlaps is estimated. An outage
+    that PG&E's hourly data covers is shared over its hours by that data (``outage_fill``).
 
-    A logger outage that PG&E's hourly data covers is shared over its hours instead
-    (``outage_fill``): the whole clock hours it covers are not estimated, their share is in
-    ``Bucket.filled``, and their seconds count as covered; the hours it covers only partly get
-    their share as before, estimated. Totals are the same either way.
-
-    Returns, per bucket, the seconds covered by regular production readings (no
-    outage gap, switch or rejected reading) or by a filled outage, so callers can
-    tell a whole bucket from a partly logged one.
+    Returns how many seconds of each bucket have regular readings or a filled outage, which tells a whole
+    bucket from a partly logged one.
     """
     covered = [0] * len(buckets)
     if not buckets:
@@ -128,11 +108,11 @@ def _net_deltas(
     production: list[tuple[int, int, float]],
     consumption: list[tuple[int, int, float]],
 ) -> list[tuple[int, int, float]]:
-    """Net grid energy per interval of one source run: consumption minus production.
+    """Net grid energy per interval of one source run: consumption minus production, as the PVS defines it.
 
-    The net counter's own change is used only where that is not available: an
-    interval inside valid production and consumption intervals (one of them
-    skipped a bad read), or one where those counters have no value at all.
+    So a reset or bad read of the net counter never becomes a fake import or export. Its own change is used
+    only inside valid production and consumption intervals that don't match (one skipped a bad read), and
+    where one of those counters has no value.
     """
     load = {(t0, t1): kwh for t0, t1, kwh in consumption}
     derived = [(t0, t1, load[t0, t1] - kwh) for t0, t1, kwh in production if (t0, t1) in load]
@@ -148,19 +128,19 @@ def _net_deltas(
 
 
 def _inside(intervals: list[tuple[int, int, float]], t0: int, t1: int) -> bool:
-    """True if ``[t0, t1]`` lies within one of the sorted, non-overlapping ``intervals``."""
+    """Whether ``[t0, t1]`` lies within one of the sorted, non-overlapping ``intervals``."""
     index = bisect.bisect_right(intervals, (t0, float("inf"))) - 1
     return index >= 0 and intervals[index][1] >= t1
 
 
 def _overlaps(intervals: list[tuple[int, int, float]], t0: int, t1: int) -> bool:
-    """True if ``(t0, t1)`` overlaps one of the sorted, non-overlapping ``intervals``."""
+    """Whether ``(t0, t1)`` overlaps one of the sorted, non-overlapping ``intervals``."""
     index = bisect.bisect_left(intervals, (t1,)) - 1
     return index >= 0 and intervals[index][1] > t0
 
 
 def _add_coverage(deltas: list[tuple[int, int, float]], buckets: list[Bucket], covered: list[int]) -> None:
-    """Add the seconds of each bucket that regular intervals (no outage gap) span."""
+    """Add the seconds of each bucket that intervals without an outage span."""
     starts = [b.start for b in buckets]
     for t0, t1, _ in deltas:
         if t1 - t0 > GAP_SECONDS:
@@ -173,7 +153,7 @@ def _add_coverage(deltas: list[tuple[int, int, float]], buckets: list[Bucket], c
 
 
 def energy_totals(buckets: list[Bucket]) -> dict:
-    """Total kWh per site series (None if no bucket has it) and the energy mix."""
+    """The kWh of each site series, and the energy mix: production as a percentage of consumption."""
     totals = {}
     for series in SITE_SERIES:
         values = [b.values[series] for b in buckets if series in b.values]
@@ -189,19 +169,13 @@ def _energy_mix(production: float | None, consumption: float | None) -> int | No
 
 
 def producing_since(conn: sqlite3.Connection, now_ts: int, tz: ZoneInfo) -> int | None:
-    """Start of the current run of producing samples today, if producing now.
-
-    A sample with no solar power reading is skipped, so one bad read does not
-    restart the run.
-    """
+    """When the panels started producing today, if they still are. A missing reading does not end the run."""
     rows = conn.execute(
-        "SELECT ts, pv_p FROM site WHERE ts >= ? AND ts <= ? ORDER BY ts DESC",
+        "SELECT ts, pv_p FROM site WHERE ts >= ? AND ts <= ? AND pv_p IS NOT NULL ORDER BY ts DESC",
         (midnight(local_date(now_ts, tz), tz), now_ts),
-    ).fetchall()
+    )
     since = None
     for ts, pv in rows:
-        if pv is None:
-            continue
         if pv <= PRODUCING_KW:
             break
         since = ts
@@ -209,15 +183,12 @@ def producing_since(conn: sqlite3.Connection, now_ts: int, tz: ZoneInfo) -> int 
 
 
 def panel_numbers(conn: sqlite3.Connection) -> dict[str, int]:
-    """Stable panel numbers from 1 for the serials on the roof now, by when each was first seen, then serial.
+    """A stable number from 1 for each serial on the roof now, in the order they were first seen.
 
-    A replaced microinverter reports under a new serial. A serial first seen after
-    a numbered serial's last report, once that one has been silent for
-    ``PANEL_REPLACED_SILENT_SECONDS``, takes over its number, and the replaced
-    serial is left out. Of several such serials the one heard from last is the
-    one replaced, so a panel dead for longer keeps its number and its alert. So
-    the panels counted stay as many as the roof holds, while a panel that is
-    really added (every numbered serial still reports) gets the next number.
+    A replaced microinverter reports under a new serial. A serial first seen after another's last report,
+    once that one has been silent for ``PANEL_REPLACED_SILENT_SECONDS``, takes over its number, and the old
+    serial is left out. Of several silent ones it replaces the one heard from last, so a panel that has been
+    dead for longer keeps its number and its alert.
     """
     rows = conn.execute("SELECT sn, first_seen, last_seen FROM panels ORDER BY first_seen, sn").fetchall()
     newest = max((row["last_seen"] for row in rows), default=0)
@@ -235,7 +206,7 @@ def panel_numbers(conn: sqlite3.Connection) -> dict[str, int]:
 
 
 def safe_money(compute):
-    """Run a money calculation; on any error log it and return None so energy views still work."""
+    """The result of ``compute``, or None after logging an error, so that the energy still shows."""
     try:
         return compute()
     except Exception:

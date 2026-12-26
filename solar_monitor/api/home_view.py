@@ -31,19 +31,15 @@ READINGS_LOOK_WRONG = "The home and grid readings look wrong right now (see the 
 
 
 def reads_below_zero(load: float | None) -> bool:
-    """Whether home usage reads below zero: impossible, so a current sensor is reading backwards.
-
-    Readings just under zero are rounding; ``store.NEGATIVE_HOME_KW`` is where they stop being that.
-    """
+    """Whether home usage reads below zero by more than meter noise, which only a sensor fault does."""
     return load is not None and load < store.NEGATIVE_HOME_KW
 
 
 def status_sentence(pv: float | None, net: float | None, load: float | None) -> str:
-    """One-line summary of where power is flowing, in the app's style.
+    """Where power is flowing, in one sentence.
 
-    While home usage reads below zero the grid reading is off too (home usage is solar plus
-    grid, and solar has its own meter), so the sentence says the readings look wrong instead
-    of naming a direction the numbers on screen contradict. The solar half still holds.
+    Home usage is solar plus grid, and solar has its own meter. So while home usage reads below zero the
+    grid reading is wrong too, and only the solar half still holds.
     """
     producing = pv is not None and pv > PRODUCING_KW
     if reads_below_zero(load):
@@ -63,7 +59,7 @@ def status_sentence(pv: float | None, net: float | None, load: float | None) -> 
 
 
 def grid_direction(net: float | None) -> str | None:
-    """``importing``, ``exporting`` or ``idle`` for a net grid power (kW, positive = import)."""
+    """``importing``, ``exporting`` or ``idle`` for a net grid power (kW, positive is import)."""
     if net is None:
         return None
     if net > FLOW_KW:
@@ -74,11 +70,9 @@ def grid_direction(net: float | None) -> str | None:
 
 
 def power_now(pv: float | None, net: float | None, load: float | None) -> dict:
-    """The Home screen's right-now numbers from PVS power readings (kW; net positive = import).
+    """Home's right-now numbers (kW, ``net`` positive is import), for a stored reading or a live one.
 
-    Shared by ``/api/now`` (the stored 5-minute reading) and the live feed (``live.LiveFeed``),
-    so both send them at full precision and word them the same way. Home usage is passed through as read, even
-    below zero, so a sensor fault stays visible (see ``home_alert``).
+    Home usage below zero is passed on as read, so that a sensor fault stays visible.
     """
     return {
         "state": "producing" if pv is not None and pv > PRODUCING_KW else "resting",
@@ -91,12 +85,7 @@ def power_now(pv: float | None, net: float | None, load: float | None) -> dict:
 
 
 def home_alert(conn: sqlite3.Connection, now_ts: int, latest_below: bool) -> dict | None:
-    """Home usage stored below zero in the past ``HOME_ALERT_DAYS`` days, or None.
-
-    ``now`` says the newest (still current) reading is one of them. A home cannot use less than
-    nothing, so these readings mean a current sensor is reading backwards; the Home screen
-    explains that in a banner.
-    """
+    """The home usage below zero of the past ``HOME_ALERT_DAYS`` days, for Home's warning about the sensor."""
     found = store.home_below_zero(conn, now_ts - HOME_ALERT_DAYS * 86400)
     if found is None:
         return None
@@ -112,12 +101,7 @@ def home_alert(conn: sqlite3.Connection, now_ts: int, latest_below: bool) -> dic
 def home_pge_check(
     conn: sqlite3.Connection, tz: ZoneInfo, now_ts: int, read_pge_status: Callable[[], dict] | None
 ) -> dict | None:
-    """The check against PG&E's warnings for the past ``HOME_ALERT_DAYS`` days (``pge_view.pge_check``).
-
-    ``read_pge_status`` reads the PG&E pulls' status (``PgeSync.status``); without one the check
-    is off. None when the check is off or can't run. An error, reading the status or checking
-    the hours, is logged and also gives None, so the rest of Home still works.
-    """
+    """The warnings of the check against PG&E, or None while it is off or fails, so that Home still loads."""
     if read_pge_status is None:
         return None
     try:
@@ -142,15 +126,10 @@ def now(
     household: billing.Household | None = None,
     read_pge_status: Callable[[], dict] | None = None,
 ) -> dict:
-    """Everything the Home screen needs: right-now power, status, today's totals, money and warnings.
+    """Everything the Home screen shows.
 
-    ``message`` is the status sentence while live, a power-cycle hint after a day
-    offline, and otherwise None. ``reading_ts`` is the reading's time by the PVS's own clock,
-    which the page compares with a live reading's (``/api/live``) to show the newer one.
-    ``home_alert`` is set when home usage read below zero this past week (``home_alert``).
-    ``read_pge_status`` reads the PG&E pulls' status (``PgeSync.status``) when the check against
-    PG&E is on; ``pge_check`` then sums up that check's warnings for the past week
-    (``home_pge_check``), and is None when the check is off, can't run or fails.
+    ``reading_ts`` is the reading's time by the PVS's own clock, so that the page can tell whether a live
+    reading is newer. ``read_pge_status`` is ``PgeSync.status``, or None while the check against PG&E is off.
     """
     latest = conn.execute("SELECT * FROM site ORDER BY ts DESC LIMIT 1").fetchone()
     result = {
@@ -178,13 +157,14 @@ def now(
 
     result["lifetime_production"] = precise(latest["pv_en"])
     result["reading_ts"] = latest["pvs_time"] if latest["pvs_time"] is not None else latest["ts"]
-    current = now_ts - latest["ts"] <= STALE_SITE_SECONDS
-    if not current:
-        result["state"] = "offline"
-        if now_ts - latest["ts"] > POWER_CYCLE_HINT_SECONDS:
-            result["message"] = POWER_CYCLE_HINT
-    else:
+    age = now_ts - latest["ts"]
+    current = age <= STALE_SITE_SECONDS
+    if current:
         result.update(power_now(latest["pv_p"], latest["net_p"], latest["site_load_p"]))
+    else:
+        result["state"] = "offline"
+        if age > POWER_CYCLE_HINT_SECONDS:
+            result["message"] = POWER_CYCLE_HINT
     result["home_alert"] = home_alert(conn, now_ts, current and reads_below_zero(latest["site_load_p"]))
     result["today"] = today_totals(conn, tz, now_ts)
     if household is not None:

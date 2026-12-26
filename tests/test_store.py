@@ -1,5 +1,6 @@
 """Storage rules: livedata vs meter fallback, raw retention, and the windowed counter read."""
 
+import contextlib
 import json
 import sqlite3
 import tempfile
@@ -9,7 +10,7 @@ from pathlib import Path
 
 from solar_monitor import store
 from solar_monitor.energy import PRIOR_SAMPLES
-from tests.helpers import DatabaseTestCase, readings
+from tests.helpers import DatabaseTestCase, iso, readings
 
 TS = 1_780_000_000
 
@@ -23,13 +24,20 @@ class SiteValueTests(unittest.TestCase):
         self.assertEqual(row["net_p"], -1.0)
         self.assertAlmostEqual(row["site_load_p"], 1.0)
         self.assertEqual(row["site_load_en"], 50.0)
+        self.assertEqual((row["ess_p"], row["soc"], row["ess_en"]), (None, None, None))
 
     def test_millisecond_livedata_time(self):
         data = readings(TS, pv_kw=2.0, load_kw=1.0, pv_en=100, load_en=50, net_en=-50)
         data["livedata"]["/sys/livedata/time"] = str(TS * 1000)
         self.assertEqual(store.site_values(data["livedata"], data["meters"], TS)["source"], "livedata")
 
-    def test_no_production_meter_and_no_livedata(self):
+    def test_without_a_consumption_meter_the_home_and_grid_are_unknown(self):
+        data = readings(TS, pv_kw=2.0, load_kw=1.0, pv_en=100, load_en=50, net_en=-50)
+        row = store.site_values({}, data["meters"][:1], TS)
+        self.assertEqual((row["pv_p"], row["pv_en"], row["pvs_time"]), (2.0, 100.0, TS))
+        for name in ("net_p", "site_load_p", "net_en", "site_load_en"):
+            self.assertIsNone(row[name], name)
+        self.assertIsNone(store.site_values({}, data["meters"][1:], TS), "no production meter")
         self.assertIsNone(store.site_values({}, [], TS))
 
     def test_livedata_freshness_boundary_is_twenty_minutes(self):
@@ -49,6 +57,17 @@ class ConnectTests(unittest.TestCase):
             with self.assertRaises(sqlite3.DatabaseError):
                 store.connect(path)
             self.assertEqual(path.read_bytes(), b"not a database " * 100)
+
+    def test_an_older_database_gets_the_table_it_lacks_and_keeps_its_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "solar.db"
+            with contextlib.closing(store.connect(path)) as conn:
+                store.set_meta(conn, "host", "192.168.1.50")
+                conn.execute("DROP TABLE utility_hours")
+                conn.commit()
+            with contextlib.closing(store.connect(path)) as conn:
+                self.assertEqual(store.get_meta(conn, "host"), "192.168.1.50")
+                self.assertEqual(conn.execute("SELECT * FROM utility_hours").fetchall(), [])
 
 
 class PollStatusTests(DatabaseTestCase):
@@ -75,6 +94,38 @@ class PollStatusTests(DatabaseTestCase):
         self.assertEqual(
             store.poll_status(self.conn), {"ts": 100, "ok": False, "error": "e", "last_good": None}
         )
+
+
+class RecordPollTests(DatabaseTestCase):
+    def test_every_live_value_goes_to_its_own_column(self):
+        names = ("pv_p", "net_p", "site_load_p", "ess_p", "soc", "pv_en", "net_en", "site_load_en", "ess_en")
+        values = {name: float(number) for number, name in enumerate(names, 1)}
+        livedata = {f"/sys/livedata/{name}": str(value) for name, value in values.items()}
+        livedata["/sys/livedata/time"] = str(TS - 30)
+        store.record_poll(self.conn, TS, "h", {"livedata": livedata})
+        row = dict(self.conn.execute("SELECT * FROM site").fetchone())
+        self.assertEqual(row, {"ts": TS, "source": "livedata", "pvs_time": TS - 30, **values})
+
+    def test_a_reading_already_stored_is_not_new(self):
+        data = readings(TS, 1, 1, 100, 50, 0, {"A": (0.3, 10.0), "B": (0.3, 20.0)})
+        self.assertEqual(store.record_poll(self.conn, TS, "h", data), {"panels": 2, "meters": 2})
+        data["inverters"][0]["msmtEps"] = iso(TS + 300)
+        self.assertEqual(store.record_poll(self.conn, TS + 60, "h", data), {"panels": 1, "meters": 0})
+
+    def test_a_device_without_a_serial_or_a_time_is_left_out(self):
+        data = readings(TS, 1, 1, 100, 50, 0, {"A": (0.3, 10.0), "B": (0.3, 20.0)})
+        del data["meters"][0]["sn"], data["inverters"][0]["sn"]
+        data["meters"][1]["msmtEps"] = data["inverters"][1]["msmtEps"] = "yesterday"
+        self.assertEqual(store.record_poll(self.conn, TS, "h", data), {"panels": 0, "meters": 0})
+
+    def test_a_failed_poll_stores_no_readings(self):
+        data = readings(TS, 1, 1, 100, 50, 0, {"A": (0.3, 10.0)})
+        self.assertEqual(
+            store.record_poll(self.conn, TS, "h", data, "PVSError: x"), {"panels": 0, "meters": 0}
+        )
+        self.assertIsNone(self.conn.execute("SELECT 1 FROM site").fetchone())
+        poll = self.conn.execute("SELECT ok, error, sw_rev FROM polls").fetchone()
+        self.assertEqual(tuple(poll), (0, "PVSError: x", "2025.09.04.61845"))
 
 
 class RawRetentionTests(DatabaseTestCase):

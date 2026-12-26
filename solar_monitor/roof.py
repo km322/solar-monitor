@@ -1,8 +1,7 @@
-"""The roof drawing of the Panels screen: where each panel is, the only thing the dashboard can change.
+"""The roof drawing of the Panels screen, the only thing the dashboard can change.
 
-The page sends one JSON object, ``{"layout": <object or null>}``. It is checked here and then kept
-word for word next to the database, in a file only this user can read. The ESP32's
-``components/solar_core/src/roof.cpp`` has the same rules, and ``contract_test.py`` compares the two.
+The page sends ``{"layout": <object or null>}``. It is checked here and kept word for word next to the
+database. The ESP32's ``roof.cpp`` has the same rules, and ``contract_test.py`` compares the two.
 """
 
 from __future__ import annotations
@@ -31,8 +30,7 @@ NO_LAYOUT = b'{"layout": null}'
 
 def file_for(db_path: Path) -> Path:
     """``roof.json``, or ``demo.roof.json`` for ``demo.db``, so that a demo never replaces the real one."""
-    path = Path(db_path)
-    return path.with_name("roof.json" if path.stem == "solar" else f"{path.stem}.roof.json")
+    return db_path.with_name("roof.json" if db_path.stem == "solar" else f"{db_path.stem}.roof.json")
 
 
 def load(path: Path) -> bytes:
@@ -49,10 +47,7 @@ def load(path: Path) -> bytes:
 
 
 def save(path: Path, body: bytes) -> bytes:
-    """Keep the layout in ``body``, or remove the file for null. Returns what ``load`` does from now on.
-
-    Raises ``ValueError`` when the layout is not valid; nothing is changed then.
-    """
+    """Keep the layout in ``body``, or remove the file for null. Returns what ``load`` does from now on."""
     if not check(body):
         path.unlink(missing_ok=True)
         return NO_LAYOUT
@@ -63,8 +58,7 @@ def save(path: Path, body: bytes) -> bytes:
 def check(body: bytes) -> bool:
     """Whether ``body`` has a layout rather than null; ``ValueError`` when it is not valid.
 
-    Fractions are compared exactly as they are written, not as the nearest float. An exponent can
-    have 9 digits.
+    Numbers are compared exactly as they are written, not as the nearest float.
     """
     try:
         content = json.loads(body.decode(), parse_float=_decimal, object_pairs_hook=_members)
@@ -77,12 +71,14 @@ def check(body: bytes) -> bool:
 
 
 def _decimal(text: str) -> Decimal:
+    """The number exactly. An exponent can have 9 digits, as on the ESP32."""
     if LONG_EXPONENT.search(text):
         raise ValueError("an exponent is too long")
     return Decimal(text)
 
 
 def _members(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """A JSON object, refusing the repeated members ``json`` would drop."""
     members = dict(pairs)
     if len(members) != len(pairs):
         raise ValueError("a member is there twice")

@@ -1,15 +1,15 @@
 """Dashboard sign-in: the username and password from ``.env``, session cookies, and a brake on guessing.
 
-A session cookie is ``<expiry>.<signature>``, where the signature is an HMAC of the expiry keyed by
-a random secret kept in the data folder together with the username and password. So a cookie
-cannot be forged or extended, a restart keeps everyone signed in, and changing the username or
-password signs everyone out. Nothing about sessions is stored on the server, so signing out
-removes the cookie from that browser only.
+A session cookie is ``<expiry>.<signature>``. The signature is an HMAC of the expiry, keyed by a random
+secret in the data folder together with the username and password. So a cookie can't be forged or
+extended, a restart keeps everyone signed in, and a new username or password signs everyone out. The
+server stores no sessions, so signing out only removes the cookie from that browser.
 """
 
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import html
@@ -48,29 +48,19 @@ class SecretError(Exception):
 
 
 def load_secret(path: Path) -> bytes:
-    """The random key that signs session cookies, made on first use in a file only this user can read.
-
-    An unusable key file (for example an empty one) is replaced, which signs everyone out. A file
-    that cannot be read or written raises ``SecretError`` naming it.
-    """
+    """The random key that signs session cookies, made on first use or when the file is damaged."""
+    secret = b""
     try:
-        return _load_secret(path)
+        with contextlib.suppress(FileNotFoundError):
+            secret = path.read_bytes()
+        if len(secret) < SECRET_BYTES:
+            secret = secrets.token_bytes(SECRET_BYTES)
+            write_private(path, secret)
     except OSError as exc:
         raise SecretError(
             f"cannot use the dashboard sign-in key {path} ({exc.strerror or exc}); "
             "fix its permissions or delete it"
         ) from exc
-
-
-def _load_secret(path: Path) -> bytes:
-    try:
-        secret = path.read_bytes()
-    except FileNotFoundError:
-        secret = b""
-    if len(secret) >= SECRET_BYTES:
-        return secret
-    secret = secrets.token_bytes(SECRET_BYTES)
-    write_private(path, secret)
     return secret
 
 
@@ -85,29 +75,12 @@ def write_private(path: Path, data: bytes) -> None:
         temp.unlink(missing_ok=True)
 
 
-def cookie_values(header: str | None, name: str) -> list[str]:
-    """Every value of the cookie ``name`` in a ``Cookie`` header.
-
-    Parsed by hand because ``http.cookies`` gives up on the whole header when another app on
-    this computer set a cookie it cannot read.
-    """
-    values = []
-    for part in (header or "").split(";"):
-        key, sep, value = part.partition("=")
-        if sep and key.strip() == name:
-            values.append(value.strip())
-    return values
-
-
 def _digest(text: str) -> bytes:
     return hashlib.sha256(text.encode()).digest()
 
 
 class Sessions:
-    """Checks the username and password, and issues and checks signed session cookies.
-
-    The username is compared without regard to case or surrounding spaces; the password exactly.
-    """
+    """Checks the username (ignoring case and spaces around it) and password, and signs session cookies."""
 
     def __init__(self, login: tuple[str, str], secret: bytes, clock: Callable[[], float] = time.time):
         username, password = login
@@ -126,8 +99,7 @@ class Sessions:
     def cookie(self, remember: bool) -> str:
         """The ``Set-Cookie`` value for a new session.
 
-        With ``remember`` it lasts 7 days, even after the browser closes. Without, the browser drops
-        it when it closes, and it stops working after 12 hours in any case.
+        With ``remember`` it lasts 7 days; without, until the browser closes and at most 12 hours.
         """
         lifetime = REMEMBER_SECONDS if remember else SESSION_SECONDS
         expires = int(self.clock()) + lifetime
@@ -135,8 +107,12 @@ class Sessions:
         return f"{cookie}; Max-Age={lifetime}" if remember else cookie
 
     def signed_in(self, cookie_header: str | None) -> bool:
-        """Whether the ``Cookie`` header holds a session cookie this server issued that has not expired."""
-        return any(self._valid(value) for value in cookie_values(cookie_header, COOKIE_NAME))
+        """Whether a ``Cookie`` header has a session cookie from this server that has not expired.
+
+        ``http.cookies`` would give up on the whole header over one bad cookie of another app.
+        """
+        cookies = (part.partition("=") for part in (cookie_header or "").split(";"))
+        return any(name.strip() == COOKIE_NAME and self._valid(value.strip()) for name, _, value in cookies)
 
     def _valid(self, token: str) -> bool:
         expires_text, _, signature = token.partition(".")
@@ -153,10 +129,7 @@ class Sessions:
 
 
 class Throttle:
-    """Refuses sign-in from an address for 15 minutes after 5 wrong tries in a row.
-
-    A wrong try more than 15 minutes after the one before starts the count again.
-    """
+    """Refuses sign-in from an address for 15 minutes after 5 wrong tries less than 15 minutes apart."""
 
     def __init__(self, clock: Callable[[], float] = time.time):
         self.clock = clock
@@ -164,7 +137,7 @@ class Throttle:
         self._failures: dict[str, tuple[int, float]] = {}
 
     def wait_seconds(self, address: str) -> int:
-        """How long ``address`` must wait before its next try (0: it may try now)."""
+        """How long ``address`` must wait before its next try."""
         with self._lock:
             count, last = self._failures.get(address, (0, 0.0))
             remaining = last + LOCKOUT_SECONDS - self.clock()
@@ -190,16 +163,13 @@ class Throttle:
 
 
 def wait_message(seconds: int) -> str:
-    """What a locked-out visitor is told, e.g. ``Too many wrong tries. Try again in 15 minutes.``"""
-    minutes = max(1, math.ceil(seconds / 60))
+    """What a locked-out visitor is told: ``Too many wrong tries. Try again in 15 minutes.``"""
+    minutes = math.ceil(seconds / 60)
     return f"Too many wrong tries. Try again in {minutes} minute{'' if minutes == 1 else 's'}."
 
 
 def signin_page(error: str = "", username: str = "", remember: bool = False) -> bytes:
-    """The sign-in page: a plain form (no script), styled by the dashboard's stylesheet.
-
-    It names no household details, since anyone on the Wi-Fi can open it.
-    """
+    """The sign-in page. Anyone on the Wi-Fi can open it, so it says nothing about the household."""
     message = f'<p class="signin-error" role="alert">{html.escape(error)}</p>' if error else ""
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'

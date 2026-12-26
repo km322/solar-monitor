@@ -26,10 +26,8 @@ FRAME_SECONDS = 300
 def timelapse(conn: sqlite3.Connection, day: date, tz: ZoneInfo, now_ts: int) -> dict:
     """One frame for each ``FRAME_SECONDS`` of ``day`` in which any panel has a reading.
 
-    The panels are those of the Panels screen, by number, and the lists of every frame
-    follow their order. A panel without a reading in a frame has no power there and keeps
-    the energy it had, None until it is known. ``prev`` and ``next`` skip days without
-    readings.
+    The lists of every frame follow the order of ``panels``. A panel without a reading in a frame has no
+    power there and keeps the energy it had. ``prev`` and ``next`` skip days without readings.
     """
     start, end = midnight(day, tz), min(end_of_day(day, tz), now_ts)
     numbers = panel_numbers(conn)
@@ -68,10 +66,10 @@ def timelapse(conn: sqlite3.Connection, day: date, tz: ZoneInfo, now_ts: int) ->
 def _panel_frames(
     samples: list[tuple[int, float | None, float | None]], start: int, end: int
 ) -> dict[int, tuple[float, float | None]]:
-    """``{frame time: (W, kWh since start)}`` for one panel's ``panels_view.panel_samples``.
+    """``{frame time: (W, kWh since start)}`` for one panel's ``panel_samples``.
 
-    The energy after the last reading is the day total ``/api/panels`` shows. It is None
-    until there is an earlier reading to measure from.
+    The energy is worked out like the day's total on the Panels screen, so it ends at the same number. It is
+    None until there is an earlier reading to measure from.
     """
     bucket = Bucket(start, end + 1, "")
     energy_at = {}

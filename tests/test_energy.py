@@ -1,5 +1,6 @@
 """Energy-from-counters math: splitting, gaps, bad reads, resets, and local-time buckets."""
 
+import itertools
 import time
 import unittest
 from datetime import date, timedelta
@@ -36,6 +37,11 @@ class CounterDeltaTests(unittest.TestCase):
     def test_missing_values_are_skipped(self):
         self.assertEqual(
             counter_deltas([(0, 10.0), (300, None), (600, 11.0)], True, SITE_MAX_KW), [(0, 600, 1.0)]
+        )
+
+    def test_two_samples_of_the_same_time_make_no_interval(self):
+        self.assertEqual(
+            counter_deltas([(0, 10.0), (0, 10.5), (300, 11.0)], True, SITE_MAX_KW), [(0, 300, 0.5)]
         )
 
     def test_isolated_collapse_is_a_bad_read(self):
@@ -220,7 +226,7 @@ class BucketTests(unittest.TestCase):
     def test_buckets_are_contiguous(self):
         for kind in ("day", "week", "month", "year"):
             parts = make_buckets(kind, date(2026, 11, 1), LA)
-            for a, b in zip(parts, parts[1:], strict=False):
+            for a, b in itertools.pairwise(parts):
                 self.assertEqual(a.end, b.start, kind)
 
     def test_shift_anchor(self):
@@ -292,7 +298,7 @@ class SpanBucketTests(unittest.TestCase):
                 parts = span_buckets(range_kind, first, last, LA)
                 self.assertLessEqual(parts[0].start, midnight(first, LA))
                 self.assertGreater(parts[-1].end, end_of_day(last, LA))
-                for a, b in zip(parts, parts[1:], strict=False):
+                for a, b in itertools.pairwise(parts):
                     self.assertEqual(a.end, b.start)
 
     def test_day_span_has_every_hour_including_dst_changes(self):

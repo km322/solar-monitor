@@ -1,51 +1,30 @@
-"""The parents' dashboard: a small web server for the home network.
+"""The dashboard: a small web server for the home network.
 
-It only reads, with one exception: ``POST /api/roof`` keeps the drawing of where the panels are on the
-roof, in a file of its own. Nothing here can change the PVS, the readings or a setting.
+It only reads the database. The one thing it writes itself is the roof drawing (``POST /api/roof``).
 
-Routes:
+* ``/`` and ``/static/*``: the page and its files.
+* ``/api/now``, ``/api/history?range=day|week|month|year|lifetime&date=YYYY-MM-DD``, ``/api/panels``,
+  ``/api/panels/<serial>`` and ``/api/timelapse?date=YYYY-MM-DD``: the answers of ``api``.
+* ``/api/live``: the PVS's power right now, or ``404`` without a live feed.
+* ``/api/roof``: the roof drawing, ``{"layout": <object or null>}``; a ``POST`` of the same JSON replaces it.
+* ``/api/session``: which optional features are on, and the app's version.
+* ``/login`` and ``POST /logout``: signing in and out.
+* ``POST /api/check``: run the connection test.
+* ``/api/pge``, ``POST /api/pge/sync`` and ``POST /api/pge/mfa``: the check against PG&E, a pull now, and
+  one PG&E sign-in step (the form field ``option`` or ``code``). ``404`` while the check is off.
 
-* ``/`` and ``/static/*``: the single-page dashboard (``solar_monitor/static``).
-* ``/api/now``: Home screen data. With the "Check against PG&E" window on, it also sums up that
-  check's warnings for Home (``pge_check``, see ``api.pge_view.pge_check``).
-* ``/api/live``: the PVS's live solar, home and grid power, read every few seconds for an open
-  Home screen (``live.LiveFeed``, which ``run.py`` hands the server while the logger runs; ``404``
-  without one). It reaches the network, so it is not held behind the other API answers.
-* ``/api/history?range=day|week|month|year|lifetime&date=YYYY-MM-DD``: History charts.
-* ``/api/panels``: Panels screen.
-* ``/api/panels/<serial>``: one panel's 7-day history and today's power curve.
-* ``/api/timelapse?date=YYYY-MM-DD``: every panel's power and energy through one day, to replay it.
-* ``/api/roof``: the roof drawing of the Panels screen, ``{"layout": <object or null>}``; a ``POST``
-  of the same JSON replaces it, and null removes it (``roof``).
-* ``/api/session``: whether the Troubleshoot window can run a check,
-  whether the "Check against PG&E" window is on, whether ``/api/live`` is available, and the
-  app's version (shown at the bottom of the page).
-* ``/login`` (``GET`` the form, ``POST`` to sign in) and ``POST /logout``: see ``auth``.
-* ``POST /api/check``: run the connection test. The server is given the one function this
-  runs (``run.py`` passes the connection test); the request cannot add to or change it.
-* ``/api/pge``: PG&E's hourly meter data checked against the PVS's (``api.pge_view``).
-* ``POST /api/pge/sync``: pull from PG&E now (or wait for the pull already running).
-* ``POST /api/pge/mfa``: one PG&E sign-in step, the form field ``option`` (where PG&E sends the
-  code) or ``code`` (the code). The three PG&E routes answer ``404`` unless ``PGE_USERNAME`` and
-  ``PGE_PASSWORD`` are set (or in the demo); see ``pge_sync``.
+With sign-in on, everything but ``/login`` and ``PUBLIC_FILES`` needs a session cookie: pages redirect to
+``/login`` and ``/api/`` answers ``401``. A ``POST`` from another website is refused (``same_origin``), and
+one to any other path gets ``501``.
 
-When ``DASHBOARD_USERNAME`` and ``DASHBOARD_PASSWORD`` are set, everything except the sign-in page,
-its stylesheet and the app icons needs a session cookie: pages redirect to ``/login`` and ``/api/``
-answers ``401``. ``POST`` is accepted only on the ``POST`` paths above (``POST_PATHS``); one a
-browser sends from another website is refused (``same_origin``). Every other write method or path
-gets ``501``.
-
-Each request opens its own SQLite connection, so the server can run beside the logger.
-API answers are computed one at a time; static files, live readings, the connection test and
-PG&E pulls run alongside them.
-Only requests addressed to an IP address, ``localhost`` or a ``.local`` name are answered,
-so a web page that rebinds its own name to this computer cannot read the dashboard.
-Every response carries ``X-Dashboard-Version``, a hash of the app's version and the static files,
-so an open page reloads itself after an upgrade, even one that only changes the version number.
+Each request opens its own SQLite connection, so the server can run beside the logger. ``/api/`` answers
+are worked out one at a time; files, live readings, the connection test and PG&E pulls don't wait for them.
+Every response has ``X-Dashboard-Version``, so that an open page reloads itself after an upgrade.
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import html
 import ipaddress
@@ -86,9 +65,11 @@ SECURITY_HEADERS = {
     ),
 }
 API_LOCK = threading.Lock()
-PUBLIC_STATIC = frozenset({"style.css", "icon.svg", "apple-touch-icon.png"})
+PUBLIC_FILES = frozenset({"/static/style.css", "/static/icon.svg", "/static/apple-touch-icon.png"})
+"""What the sign-in page loads. None of it says anything about the household."""
 POST_PATHS = frozenset({"/login", "/logout", "/api/check", "/api/pge/sync", "/api/pge/mfa", "/api/roof"})
 MAX_FORM_BYTES = 4096
+NOT_FOUND = (404, {"error": "not found"})
 
 
 def static_files(directory: Path = STATIC_DIR) -> dict[str, Path]:
@@ -101,10 +82,7 @@ def static_files(directory: Path = STATIC_DIR) -> dict[str, Path]:
 
 
 def static_version(directory: Path = STATIC_DIR, version: str = __version__) -> str:
-    """A short hash of the app's ``version`` and every file under ``directory``.
-
-    It changes whenever the dashboard is upgraded, including when only the version number changes.
-    """
+    """A short hash of the app's ``version`` and every served file: any upgrade changes it."""
     digest = hashlib.sha256(version.encode() + b"\0")
     for name, path in sorted(static_files(directory).items()):
         digest.update(name.encode() + b"\0")
@@ -113,10 +91,10 @@ def static_version(directory: Path = STATIC_DIR, version: str = __version__) -> 
 
 
 def allowed_host(host: str | None) -> bool:
-    """Whether a request's ``Host`` header names this computer on the home network.
+    """Whether a ``Host`` header is an IP address, ``localhost`` or a ``.local`` name.
 
-    Allowed: an IP address, ``localhost`` or a ``.local`` name, with or without a port. A missing
-    header is allowed too, because browsers always send one.
+    A website can point its own name at this computer, and could then read the dashboard as if it were
+    its own. A missing header is allowed, because browsers always send one.
     """
     if host is None:
         return True
@@ -134,10 +112,7 @@ def allowed_host(host: str | None) -> bool:
 
 
 def misdirected_page(home_url: str) -> bytes:
-    """The page shown when the dashboard is opened by a name it does not answer to.
-
-    It links to ``home_url`` (the address by this computer's ``.local`` name) when that is known.
-    """
+    """The page shown for a name the dashboard does not answer to, with a link to ``home_url`` if known."""
     link = html.escape(home_url)
     where = f'Open <a href="{link}/">{link}</a> instead, or use' if link else "Use"
     return (
@@ -156,10 +131,9 @@ def misdirected_page(home_url: str) -> bytes:
 def same_origin(origin: str | None, host: str | None, fetch_site: str | None) -> bool:
     """Whether a ``POST`` came from the dashboard's own pages rather than from another website.
 
-    Browsers send ``Sec-Fetch-Site`` (which a page cannot fake) and ``Origin``. ``Sec-Fetch-Site``
-    must be ``same-origin``, and ``Origin`` must name the address the request went to; it may be
-    ``null`` when ``Sec-Fetch-Site`` vouches for the page, since some referrer policies blank it.
-    A request with neither header (not from a browser) is accepted.
+    A page can fake neither header. Some referrer policies make ``Origin`` ``null``, which is accepted
+    when ``Sec-Fetch-Site`` vouches for the page. A request with neither header is accepted: it is not from
+    a browser.
     """
     if fetch_site is not None and fetch_site not in ("same-origin", "none"):
         return False
@@ -173,10 +147,7 @@ def same_origin(origin: str | None, host: str | None, fetch_site: str | None) ->
 
 
 class SharedRun:
-    """Runs ``task`` for whoever asks, one run at a time: a request made during a run gets that run's result.
-
-    So however many pages press Troubleshoot at once, the PVS sees one connection test at a time.
-    """
+    """Runs ``task`` once at a time: whoever asks during a run gets that run's result."""
 
     def __init__(self, task: Callable[[], dict]):
         self.task = task
@@ -185,10 +156,10 @@ class SharedRun:
 
     def run(self) -> dict:
         with self._lock:
-            future, owner = self._current, False
-            if future is None:
-                future, owner = Future(), True
-                self._current = future
+            future = self._current
+            owner = future is None
+            if owner:
+                future = self._current = Future()
         if owner:
             try:
                 future.set_result(self.task())
@@ -201,10 +172,7 @@ class SharedRun:
 
 
 def parse_date(query: dict[str, list[str]], today: date) -> date:
-    """The ``date`` (default and maximum: today) of a request.
-
-    Raises ``ValueError`` with a message for the client when it is invalid.
-    """
+    """The ``date`` asked for, by default and at most today. ``ValueError`` has a message for the client."""
     try:
         day = date.fromisoformat((query.get("date") or [today.isoformat()])[0])
     except ValueError:
@@ -215,10 +183,7 @@ def parse_date(query: dict[str, list[str]], today: date) -> date:
 
 
 def parse_history_query(query: dict[str, list[str]], today: date) -> tuple[str, date]:
-    """The ``range`` (default ``day``) and anchor ``date`` (see ``parse_date``) of a History request.
-
-    Raises ``ValueError`` with a message for the client when either is invalid.
-    """
+    """The ``range`` (by default ``day``) and ``date`` of a History request, checked like ``parse_date``."""
     anchor = parse_date(query, today)
     range_kind = (query.get("range") or ["day"])[0]
     if range_kind not in api.RANGES:
@@ -227,12 +192,7 @@ def parse_history_query(query: dict[str, list[str]], today: date) -> tuple[str, 
 
 
 class DashboardServer(ThreadingHTTPServer):
-    """HTTP server holding what handlers need: database, time zone, clock, static version, sign-in and check.
-
-    ``sessions`` is None when sign-in is off; ``check`` is None when no connection test is available;
-    ``pge`` is None when the PG&E check is off; ``live`` (anything with a ``read()`` that returns a
-    JSON-able dict, in practice ``live.LiveFeed``) is None when there are no live readings.
-    """
+    """What every request needs, made by ``make_server``. An optional feature that is off is None."""
 
     daemon_threads = True
     request_queue_size = 128
@@ -242,14 +202,14 @@ class DashboardServer(ThreadingHTTPServer):
         address: tuple[str, int],
         db_path: Path,
         tz: ZoneInfo,
-        site_name: str = "",
-        clock: Callable[[], float] = time.time,
-        household: billing.Household | None = None,
-        home_url: str = "",
-        sessions: auth.Sessions | None = None,
-        check: Callable[[], dict] | None = None,
-        pge: PgeSync | None = None,
-        live=None,
+        site_name: str,
+        clock: Callable[[], float],
+        household: billing.Household | None,
+        home_url: str,
+        sessions: auth.Sessions | None,
+        check: Callable[[], dict] | None,
+        pge: PgeSync | None,
+        live,
     ):
         super().__init__(address, DashboardHandler)
         self.db_path = db_path
@@ -272,20 +232,19 @@ class DashboardServer(ThreadingHTTPServer):
         super().server_bind()
 
     def handle_error(self, request, client_address):
-        """Log what a handler let through (in practice only dropped connections) at debug level.
-
-        The default prints a traceback to stderr, which goes to a log file nothing rotates.
-        """
+        """Log a dropped connection at debug level; the default prints to stderr, which nothing rotates."""
         log.debug("connection from %s failed", client_address[0], exc_info=True)
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
+    """Answers one request, once its address, its origin and its sign-in are checked."""
+
     server: DashboardServer
     server_version = "SolarMonitor"
     timeout = 30
 
     def version_string(self):
-        """The Server header: the app name only, without the Python version."""
+        """The ``Server`` header, without the Python version the default adds."""
         return self.server_version
 
     def log_message(self, format, *args):
@@ -309,79 +268,73 @@ class DashboardHandler(BaseHTTPRequestHandler):
         return True
 
     def do_GET(self):
-        path = unquote(self.url.path)
-        try:
-            if not allowed_host(self.headers.get("Host")):
-                self._misdirected(path)
-            elif path == "/login":
-                self._signin_form()
-            elif not (self._signed_in() or self._public(path)):
-                self._signin_required(path)
-            elif path == "/" or path == "/index.html":
-                self._static("index.html")
-            elif path.startswith("/static/"):
-                self._static(path[len("/static/") :])
-            elif path == "/api/live":
-                self._live()
-            elif path == "/api/roof":
-                self._roof()
-            elif path.startswith("/api/"):
-                self._api(path, parse_qs(self.url.query))
-            else:
-                self._json(404, {"error": "not found"})
-        except (ConnectionError, TimeoutError):
-            log.debug("client left during %s", self.path)
-        except Exception:
-            log.exception("error handling %s", self.path)
-            self._json(500, {"error": "internal error"})
+        self._answer(self._get)
 
     do_HEAD = do_GET
 
     def do_POST(self):
-        path = unquote(self.url.path)
+        self._answer(self._post)
+
+    def _answer(self, route: Callable[[str], None]):
+        """Run ``route`` with the request's path. An error in it is logged and answered with a 500."""
         try:
-            if path not in POST_PATHS:
-                self.send_error(501, "Unsupported method ('POST')")
-            elif not allowed_host(self.headers.get("Host")):
-                self._misdirected(path)
-            elif not same_origin(
-                self.headers.get("Origin"), self.headers.get("Host"), self.headers.get("Sec-Fetch-Site")
-            ):
-                origin = self.headers.get("Origin")
-                log.debug("refused a POST to %s from another website (Origin %.80r)", path, origin)
-                self._json(403, {"error": "refused: the request came from another website"})
-            elif path == "/login":
-                self._signin()
-            elif path == "/logout":
-                self._redirect("/login" if self.server.sessions else "/", auth.CLEAR_COOKIE)
-            elif not self._signed_in():
-                self._signin_required(path)
-            elif path == "/api/roof":
-                self._save_roof()
-            else:
-                self._api_post(path)
+            route(unquote(self.url.path))
         except (ConnectionError, TimeoutError):
             log.debug("client left during %s", self.path)
         except Exception:
             log.exception("error handling %s", self.path)
             self._json(500, {"error": "internal error"})
 
-    def _signed_in(self) -> bool:
-        """Whether sign-in is off or the request carries a valid session cookie.
+    def _get(self, path: str):
+        if not allowed_host(self.headers.get("Host")):
+            self._misdirected(path)
+        elif path == "/login":
+            self._signin_form()
+        elif not (self._signed_in() or path in PUBLIC_FILES):
+            self._signin_required(path)
+        elif path in ("/", "/index.html"):
+            self._static("index.html")
+        elif path.startswith("/static/"):
+            self._static(path.removeprefix("/static/"))
+        elif path == "/api/live":
+            self._live()
+        elif path == "/api/roof":
+            self._roof()
+        elif path.startswith("/api/"):
+            self._api(path, parse_qs(self.url.query))
+        else:
+            self._json(*NOT_FOUND)
 
-        An HTTP/0.9 request has no header object, only an empty dict without ``get_all``, so it
-        carries no cookie.
+    def _post(self, path: str):
+        host, origin = self.headers.get("Host"), self.headers.get("Origin")
+        if path not in POST_PATHS:
+            self.send_error(501, "Unsupported method ('POST')")
+        elif not allowed_host(host):
+            self._misdirected(path)
+        elif not same_origin(origin, host, self.headers.get("Sec-Fetch-Site")):
+            log.debug("refused a POST to %s from another website (Origin %.80r)", path, origin)
+            self._json(403, {"error": "refused: the request came from another website"})
+        elif path == "/login":
+            self._signin()
+        elif path == "/logout":
+            self._redirect("/login" if self.server.sessions else "/", auth.CLEAR_COOKIE)
+        elif not self._signed_in():
+            self._signin_required(path)
+        elif path == "/api/roof":
+            self._save_roof()
+        else:
+            self._api_post(path)
+
+    def _signed_in(self) -> bool:
+        """Whether sign-in is off or the request has a valid session cookie.
+
+        The headers of an HTTP/0.9 request are a plain empty dict, without ``get_all``.
         """
         sessions = self.server.sessions
         if sessions is None:
             return True
         get_all = getattr(self.headers, "get_all", None)
         return sessions.signed_in("; ".join(get_all("Cookie") or []) if get_all else None)
-
-    @staticmethod
-    def _public(path: str) -> bool:
-        """The files the sign-in page needs (and the app icons), which carry no household data."""
-        return path.startswith("/static/") and path[len("/static/") :] in PUBLIC_STATIC
 
     def _signin_required(self, path: str):
         if path.startswith("/api/"):
@@ -390,7 +343,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._redirect("/login")
 
     def _signin_form(self, status: int = 200, error: str = "", username: str = "", remember: bool = False):
-        """The sign-in page, or the dashboard when sign-in is off or this browser is already signed in."""
+        """The sign-in page, or the dashboard for a browser that doesn't need it."""
         if self.server.sessions is None or (not error and self._signed_in()):
             self._redirect("/")
             return
@@ -398,7 +351,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._send(status, "text/html; charset=utf-8", "no-store", page)
 
     def _signin(self):
-        """Check a sign-in attempt; if it is right, set the session cookie and open the dashboard."""
+        """Check a username and password; the right ones get the session cookie and the dashboard."""
         sessions = self.server.sessions
         form = self._read_form()
         if form is None:
@@ -406,9 +359,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if sessions is None:
             self._redirect("/")
             return
-        username = (form.get("username") or [""])[0]
-        password = (form.get("password") or [""])[0]
-        remember = (form.get("remember") or [""])[0] == "1"
+        username = form.get("username", [""])[0]
+        password = form.get("password", [""])[0]
+        remember = form.get("remember", [""])[0] == "1"
         address = self.client_address[0]
         throttle = self.server.throttle
         wait = throttle.wait_seconds(address)
@@ -428,7 +381,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._signin_form(429 if wait else 200, error, username, remember)
 
     def _read_body(self, max_bytes: int) -> bytes | None:
-        """The request's body; None after answering one that has no valid length or is too long."""
+        """The request's body; None after refusing one without a valid length or that is too long."""
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
@@ -439,7 +392,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         return self.rfile.read(length)
 
     def _read_form(self) -> dict[str, list[str]] | None:
-        """The request's form fields; None after answering a body that can't be read as such."""
+        """The request's form fields; None after refusing a body that has too many or is too long."""
         body = self._read_body(MAX_FORM_BYTES)
         if body is None:
             return None
@@ -450,35 +403,35 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return None
 
     def _api_post(self, path: str):
-        """The dashboard's own actions, once the request passed the address, origin and sign-in checks."""
+        """Run the connection test or a step of the check against PG&E."""
         form = self._read_form()
         if form is None:
             return
         if path == "/api/check":
             self._check()
         elif self.server.pge is None:
-            self._json(404, {"error": "not found"})
+            self._json(*NOT_FOUND)
         elif path == "/api/pge/sync":
             self._pge_sync()
         else:
             self._pge_mfa(form)
 
     def _check(self):
-        """Run the one connection test the server was given (no input from the request reaches it)."""
+        """Run the connection test the server was given. Nothing in the request reaches it."""
         if self.server.check is None:
-            self._json(404, {"error": "not found"})
+            self._json(*NOT_FOUND)
             return
         log.info("connection test requested from the dashboard by %s", self.client_address[0])
         self._json(200, self.server.check.run())
 
     def _pge_sync(self):
-        """Pull from PG&E now (sharing a pull already running), then answer with the fresh report."""
+        """Pull from PG&E, or wait for the pull already running, and answer with the new report."""
         log.info("PG&E pull requested from the dashboard by %s", self.client_address[0])
         self.server.pge.sync()
         self._api("/api/pge", {})
 
     def _pge_mfa(self, form: dict[str, list[str]]):
-        """One sign-in step: ``option`` (where PG&E sends the code) or ``code``, never both."""
+        """One PG&E sign-in step: ``option`` (where to send the code) or ``code``, never both."""
         options, codes = form.get("option", []), form.get("code", [])
         if len(options) + len(codes) != 1:
             self._json(400, {"error": "send either option or code"})
@@ -499,9 +452,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._api("/api/pge", {})
 
     def _live(self):
-        """The live reading, outside ``API_LOCK``: it may wait a few seconds for the PVS."""
+        """The live reading. It may wait seconds for the PVS, so it does not hold ``API_LOCK``."""
         if self.server.live is None:
-            self._json(404, {"error": "not found"})
+            self._json(*NOT_FOUND)
         else:
             self._json(200, self.server.live.read())
 
@@ -511,7 +464,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._send(200, "application/json", "no-store", body)
 
     def _save_roof(self):
-        """Keep the roof layout that was sent. A web form can't send this content type, only the page can."""
+        """Keep the roof layout that was sent. No form on another website can send this content type."""
         body = self._read_body(roof.MAX_BYTES)
         if body is None:
             return
@@ -543,40 +496,33 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def _api_answer(self, path: str, query: dict[str, list[str]]) -> tuple[int, object]:
         """The status and JSON payload for an ``/api/`` request."""
+        server = self.server
         if path == "/api/session":
             return 200, {
-                "check": self.server.check is not None,
-                "pge": self.server.pge is not None,
-                "live": self.server.live is not None,
+                "check": server.check is not None,
+                "pge": server.pge is not None,
+                "live": server.live is not None,
                 "version": __version__,
             }
-        if path == "/api/pge" and self.server.pge is None:
-            return 404, {"error": "not found"}
-        now_ts = int(self.server.clock())
-        tz = self.server.tz
+        if path == "/api/pge" and server.pge is None:
+            return NOT_FOUND
+        now_ts = int(server.clock())
+        tz = server.tz
         today = local_date(now_ts, tz)
-        conn = self._open_readonly()
-        try:
+        with contextlib.closing(self._open_readonly()) as conn:
             if path == "/api/now":
-                pge = self.server.pge
-                return 200, api.now(
-                    conn,
-                    tz,
-                    now_ts,
-                    self.server.site_name,
-                    self.server.household,
-                    pge.status if pge is not None else None,
-                )
+                read_pge_status = server.pge.status if server.pge is not None else None
+                return 200, api.now(conn, tz, now_ts, server.site_name, server.household, read_pge_status)
             if path == "/api/history":
                 try:
                     range_kind, anchor = parse_history_query(query, today)
                 except ValueError as error:
                     return 400, {"error": str(error)}
-                return 200, api.history(conn, range_kind, anchor, tz, today, self.server.household)
+                return 200, api.history(conn, range_kind, anchor, tz, today, server.household)
             if path == "/api/panels":
                 return 200, api.panels(conn, tz, now_ts)
             if path.startswith("/api/panels/"):
-                detail = api.panel_detail(conn, path[len("/api/panels/") :], tz, now_ts)
+                detail = api.panel_detail(conn, path.removeprefix("/api/panels/"), tz, now_ts)
                 return (200, detail) if detail else (404, {"error": "unknown panel"})
             if path == "/api/timelapse":
                 try:
@@ -585,29 +531,24 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     return 400, {"error": str(error)}
                 return 200, api.timelapse(conn, day, tz, now_ts)
             if path == "/api/pge":
-                status = self.server.pge.status()
-                return 200, api.pge_report(conn, tz, now_ts, status, self.server.household)
-            return 404, {"error": "not found"}
-        finally:
-            conn.close()
+                return 200, api.pge_report(conn, tz, now_ts, server.pge.status(), server.household)
+            return NOT_FOUND
 
     def _open_readonly(self) -> sqlite3.Connection:
-        """A new read-only connection for this request, so the dashboard can never change the data."""
-        conn = sqlite3.connect(
-            f"{Path(self.server.db_path).resolve().as_uri()}?mode=ro", uri=True, timeout=10
-        )
+        """A new read-only connection, so that no request can change the data."""
+        conn = sqlite3.connect(f"{self.server.db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=10)
         conn.row_factory = sqlite3.Row
         return conn
 
     def _static(self, name: str):
-        """A dashboard file. With sign-in on, the page is marked ``signin-on`` so Sign out shows at once.
+        """A file of the page. ``signin-on`` makes the page show Sign out from the start.
 
         The name asked for is only looked up, never made into a path: on Windows just looking for a
         file such as ``//example.com/x`` would send this user's sign-in to that computer.
         """
         target = static_files().get(name)
         if target is None:
-            self._json(404, {"error": "not found"})
+            self._json(*NOT_FOUND)
             return
         body = target.read_bytes()
         if name == "index.html" and self.server.sessions is not None:
@@ -615,7 +556,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._send(200, STATIC_TYPES.get(target.suffix, "application/octet-stream"), "no-cache", body)
 
     def _misdirected(self, path: str):
-        """Refuse a request sent to another name: JSON for the API, else a page saying where to go."""
+        """Refuse a request sent to a name that is not allowed, and say which address to open."""
         if path.startswith("/api/"):
             self._json(421, {"error": "misdirected request"})
         else:
@@ -625,7 +566,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._send(status, "application/json", "no-store", json.dumps(payload).encode())
 
     def _send(self, status: int, content_type: str, cache_control: str, body: bytes):
-        """Send a complete response; a ``HEAD`` request gets the same headers without the body."""
+        """Send a whole response, without the body for ``HEAD``."""
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -649,18 +590,16 @@ def make_server(
     pge: PgeSync | None = None,
     live=None,
 ) -> DashboardServer:
-    """Create the dashboard server (call ``serve_forever()`` to run it).
+    """The dashboard server, which ``serve_forever()`` runs.
 
-    ``home_url`` is the address a request sent to another name is pointed to. ``login`` is the
-    ``(username, password)`` that turns sign-in on; its cookie key is kept next to the database.
-    ``check`` is the connection test ``POST /api/check`` runs, taking no arguments. ``pge`` turns
-    on the "Check against PG&E" routes. ``live`` is the live feed ``GET /api/live`` reads (an
-    object with ``read()``, so this module never loads the PVS client itself).
+    ``home_url`` is the address shown to a request for a name that is not allowed. ``login`` is the
+    ``(username, password)`` that turns sign-in on. ``check`` is the connection test and ``live`` an object
+    whose ``read()`` gives the live reading; both are handed in so that this module can't reach the PVS.
     """
     store.connect(db_path).close()
     sessions = None
     if login:
-        secret = auth.load_secret(Path(db_path).resolve().parent / auth.SECRET_FILE)
+        secret = auth.load_secret(db_path.resolve().parent / auth.SECRET_FILE)
         sessions = auth.Sessions(login, secret, clock)
     return DashboardServer(
         (host, port), db_path, tz, site_name, clock, household, home_url, sessions, check, pge, live
