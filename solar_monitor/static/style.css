@@ -260,13 +260,13 @@ main { max-width: var(--page-width); margin: 0 auto; padding: 22px max(24px, env
 .pop-link:hover { background: var(--wash); }
 
 .tooltip {
-  position: fixed; z-index: 60; pointer-events: none; min-width: 200px; max-width: 340px;
+  position: fixed; z-index: 60; pointer-events: none; min-width: 200px; max-width: min(22rem, calc(100vw - 16px));
   background: var(--tooltip-bg); color: var(--ink); border: 1px solid var(--hair); border-radius: 12px;
   box-shadow: 0 8px 26px rgba(0, 0, 0, 0.18); padding: 10px 14px; font-size: 1rem;
 }
 .tt-title { font-weight: 700; margin-bottom: 4px; }
-.tt-row { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-direction: row-reverse; white-space: nowrap; }
-.tt-row strong { font-variant-numeric: tabular-nums; font-size: 1.05rem; }
+.tt-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-direction: row-reverse; }
+.tt-row strong { flex: none; font-variant-numeric: tabular-nums; font-size: 1.05rem; }
 .tt-label { display: inline-flex; align-items: center; gap: 8px; color: var(--ink-2); }
 .tt-key { width: 14px; height: 3px; border-radius: 2px; flex: none; }
 .tt-note { margin-top: 6px; color: var(--ink-2); }
