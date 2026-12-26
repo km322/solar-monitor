@@ -177,8 +177,8 @@ class HostParsingTests(unittest.TestCase):
         self.assertEqual(_split_host("fe80::1"), ("fe80::1", 443))
 
     def test_invalid(self):
-        for value in ("", "192.168.1.50:", "192.168.1.50:abc", "192.168.1.50:70000", "[fe80::1"):
-            with self.assertRaises(ValueError, msg=value):
+        for value in ("", "192.168.1.50:", "192.168.1.50:abc", "192.168.1.50:70000", "[fe80::1", "192.168.1..50"):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "invalid (address|port)"):
                 _split_host(value)
 
     def test_whitespace_or_control_characters_are_invalid(self):

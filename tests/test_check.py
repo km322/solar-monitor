@@ -84,9 +84,11 @@ class CheckCommandTests(unittest.TestCase):
         self.assertIn("at least its last 5 characters", output, output)
 
     def test_invalid_address_is_a_clear_failure(self):
-        code, output = run_check("--host", "192.168.1.50:abc", "--serial", OTHER_SERIAL)
-        self.assertEqual(code, 1, output)
-        self.assertIn("invalid port", output, output)
+        for host, problem in (("192.168.1.50:abc", "invalid port"), ("192.168.1..50", "invalid address")):
+            with self.subTest(host=host):
+                code, output = run_check("--host", host, "--serial", OTHER_SERIAL)
+                self.assertEqual(code, 1, output)
+                self.assertIn(problem, output, output)
 
     def test_address_with_a_trailing_comment_is_invalid_not_a_network_problem(self):
         code, output = run_check("--host", "192.168.1.50\t# the PVS", "--serial", OTHER_SERIAL)

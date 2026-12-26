@@ -603,8 +603,8 @@ def _split_host(host: str) -> tuple[str, int]:
     """Parse ``host``, ``host:port``, ``[v6]:port`` or a URL into ``(host, port)``.
 
     Raises ValueError for an empty host, a host containing whitespace or control
-    characters (such as a comment left after the address in ``.env``), or an
-    invalid port.
+    characters (such as a comment left after the address in ``.env``), one that
+    sockets can't look up (``192.168.1..50``), or an invalid port.
     """
     text = host.strip()
     if "://" in text:
@@ -626,6 +626,10 @@ def _split_host(host: str) -> tuple[str, int]:
         name = text
     if not name or any(char.isspace() or not char.isprintable() for char in name):
         raise ValueError(f"invalid address {host!r}")
+    try:
+        name.encode("idna")
+    except UnicodeError:
+        raise ValueError(f"invalid address {host!r}") from None
     if port is None:
         return name, 443
     if not port.isdigit() or not 0 < int(port) < 65536:
