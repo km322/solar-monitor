@@ -55,18 +55,11 @@ class Logger {
     Logger(PvsClient& client, Transport& transport, Scanner& scanner, ReadingStore& store, Clock& clock,
            Readings& readings, Lock& lock);
 
-    /// `configured` is the address from the setup page, or empty to search for the PVS. An address
-    /// found by an earlier search is used first, until the configured one changes.
+    /// `configured` may be empty: then it searches. Where the PVS last answered comes first until `configured` changes.
     void begin(const Host& configured, const Serial& serial);
 
-    /// One poll: identity, live data, meters if live data is not usable, panels, store. After a
-    /// failure it searches when due (never after a refused login). True if a reading was stored.
-    ///
-    /// The clock: when it isn't set, or internet time has been missing for a day and it is more than
-    /// 30 s off, the PVS's live time sets it, but never to before the firmware was built or more than 10
-    /// minutes before the newest stored reading. Without either nothing is stored. If that reading is more
-    /// than 10 minutes in the future, the clock was wrong back then: when internet time from the last day
-    /// and the PVS's time agree now, such readings are dropped; else the poll fails and says so.
+    /// Reads the PVS once; true if a reading was stored. After a failure it searches when due, but never after a
+    /// refused login.
     bool poll();
 
     /// Read these two under the lock.
@@ -75,7 +68,11 @@ class Logger {
 
    private:
     PvsResult read_pvs();
+    /// Sets the clock from the PVS when it isn't set, or is over 30 s off after a day without internet time. Never to
+    /// before the firmware was built or 10 minutes before the newest reading: then the PVS's clock may be wrong.
     void follow_pvs_clock();
+    /// Null, or what went wrong. Drops readings from the future only when internet time and the PVS agree on `now`, so
+    /// that one wrong clock cannot delete good history.
     const char* store_reading(Time now);
     bool fail(const char* error);
     bool search_due(bool at_once) const;
@@ -101,8 +98,7 @@ struct LiveReading {
     std::optional<Micro> solar_kw, grid_kw, home_kw;
 };
 
-/// Live power for open Home screens, read in the background while someone asks for it. The answer
-/// is always the newest reading already here, so the web server never waits for the PVS.
+/// Live power for open Home screens, read in the background, so that the web server never waits for the PVS.
 class LiveFeed {
    public:
     static constexpr int kMaxAgeSeconds = 60;
@@ -113,10 +109,10 @@ class LiveFeed {
 
     explicit LiveFeed(Lock& lock) : lock_(lock) {}
 
-    /// For each /api/live, with the lock held. Nothing: {"ok": false}.
+    /// The newest reading, if it isn't over kMaxAgeSeconds old. Asking keeps new ones coming. Needs the lock.
     std::optional<LiveReading> read(Time now, uint64_t uptime_ms);
 
-    /// On the PVS task; these take the lock themselves, not while the PVS is being asked.
+    /// For the PVS task; these take the lock themselves.
     bool due(uint64_t uptime_ms) const;
     void refresh(PvsClient& client, const Clock& clock);
 
@@ -136,10 +132,10 @@ class PvsWorker {
     PvsWorker(Logger& logger, LiveFeed& live, PvsClient& client, const Clock& clock)
         : logger_(logger), live_(live), client_(client), clock_(clock) {}
 
-    /// A poll if one is due, else a live reading if one is wanted. The milliseconds to sleep until the next.
+    /// A poll if one is due, else a live reading if one is wanted. Returns the milliseconds to sleep.
     uint32_t step();
 
-    /// True when no poll has started for kStuckSeconds. Asked by another task, which then restarts.
+    /// No poll has started for kStuckSeconds. For another task, which then restarts the board.
     bool stuck(uint64_t uptime_ms) const;
 
    private:

@@ -65,6 +65,15 @@ void test_layout() {
     EXPECT(store->add(day_time(0), Readings{}) == ReadingStore::Added::kFlashError);
 }
 
+/// Later firmware with a larger partition keeps the split that is in use.
+void test_a_larger_partition() {
+    SimFlash flash(24), larger(48);
+    const auto store = open(flash);
+    add(*store, MadeHouse(3).polls(day_time(0), day_time(4)));
+    std::copy(flash.bytes().begin(), flash.bytes().end(), larger.bytes().begin());
+    expect_same(*store, *open(larger));
+}
+
 void test_empty() {
     SimFlash flash(24);
     const auto store = open(flash);
@@ -209,6 +218,23 @@ void test_a_model_that_comes_later() {
     polls[1].readings.panels[1].model = {};
     add(*open(flash), polls);
     EXPECT(open(flash)->panel(1).model == "AC_Module_Type_H");
+}
+
+/// A panel that was only seen while the clock was wrong counts from its next reading.
+void test_a_panel_first_seen_in_the_future() {
+    SimFlash flash(24);
+    const auto store = open(flash);
+    MadeHouse house(2);
+    Poll before = house.poll(day_time(0, 12), 300);
+    before.readings.panel_count = 1;
+    add(*store, {before, house.poll(day_time(40, 12), 300)});
+    EXPECT(store->panel(1).first_seen > day_time(40));
+    const Poll after = house.poll(day_time(0, 13), 300);
+    store->drop_after(after.time);
+    EXPECT(store->panel_count() == 1);
+    add(*store, {after});
+    EXPECT(store->panel(1).first_seen == after.time - 45);
+    expect_same(*store, *open(flash));
 }
 
 void set_serial(Readings& readings, int panel, int number) {
@@ -486,6 +512,7 @@ void test_sizes() {
 
 int main() {
     test_layout();
+    test_a_larger_partition();
     test_empty();
     test_answers();
     test_reopening_writes_nothing();
@@ -493,6 +520,7 @@ int main() {
     test_below_zero();
     test_hosts();
     test_a_model_that_comes_later();
+    test_a_panel_first_seen_in_the_future();
     test_an_id_is_used_again();
     test_a_silent_panel_that_is_still_listed();
     test_a_panel_replaced_during_an_outage();

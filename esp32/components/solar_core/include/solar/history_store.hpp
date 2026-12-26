@@ -16,13 +16,12 @@ struct Layout {
     static Layout for_size(size_t flash_bytes);
 };
 
-/// The history on flash. The readings are what is really recorded; the day records and everything in RAM
-/// follow from them.
+/// The history on flash. Only the readings are recorded; the day records and everything in RAM follow from them.
 class HistoryStore final : public HistoryReader, public ReadingStore, private DaySink {
    public:
     HistoryStore(Flash& flash, const TimeZone& zone);
 
-    /// Loads the state and replays the stored readings. Call it once, before the other tasks start.
+    /// Loads what is stored. Call it once, before the other tasks start.
     void open();
 
     Added add(Time polled, const Readings& readings) override;
@@ -79,8 +78,8 @@ class HistoryStore final : public HistoryReader, public ReadingStore, private Da
     void gather(Time polled, const Readings& readings);
     /// -1 for a new serial.
     int known_panel(const Serial& serial) const;
-    /// The next id or, when all are taken, that of the panel silent for longest; -1 if none has been silent for a
-    /// day. `heard` has the panels with a new measurement in this poll.
+    /// The next id or, when all are taken, that of the panel silent for longest; -1 if none was silent for a day.
+    /// `heard` has the panels with a new measurement in this poll.
     int add_panel(const PanelReading& panel, const PanelReading* const (&heard)[kMaxPanels]);
     /// kMaxModels when every slot is taken by other panels' models.
     uint8_t model_index(const Model& model);

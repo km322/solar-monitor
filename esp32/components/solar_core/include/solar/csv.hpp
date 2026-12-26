@@ -8,12 +8,11 @@
 
 namespace solar {
 
-/// A download of everything that is kept for years, for a backup or a spreadsheet. It is written a day
-/// (at most 3 KB) at a time, so that a slow browser never holds the lock for long.
+/// A download of all stored days, written a day (at most 3 KB) at a time: a slow browser never holds the lock for long.
 class CsvExport {
    public:
     enum class Kind : uint8_t { kHours, kPanelDays };
-    /// From the last part of the address: "hours.csv" or "panel-days.csv".
+    /// "hours.csv" or "panel-days.csv"; false for any other name.
     static bool parse_name(std::string_view name, Kind& kind);
 
     CsvExport(const HistoryReader& history, const TimeZone& zone, Kind kind)

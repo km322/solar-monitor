@@ -18,9 +18,10 @@ constexpr char kNoFrames[] = R"("frames": [], )";
 
 /// The whole answer; `meanwhile` is called before each of its frames.
 template <class Meanwhile>
-std::string timelapse(const HistoryReader& history, Date date, Time now, Meanwhile meanwhile) {
+std::string timelapse(const HistoryReader& history, Date date, Time now, Meanwhile meanwhile,
+                      const CardStatus* card = nullptr) {
     const PollStatus polls;
-    const ApiContext context{history, los_angeles(), polls, "Test Home", now};
+    const ApiContext context{history, los_angeles(), polls, "Test Home", now, card};
     static Timelapse::Panel panels[kMaxPanels];
     return json_text([&](Json& json) {
         Timelapse answer(context, date, panels);
@@ -48,6 +49,16 @@ DayRecord day_with_a_panel(Date date) {
     return day;
 }
 
+void add_reading(FakeHistory& history, uint32_t measured, std::initializer_list<PanelSample> samples) {
+    ReadingRecord reading;
+    reading.polled = measured + 45;
+    for (PanelSample sample : samples) {
+        sample.measured = measured;
+        reading.panels[reading.panel_count++] = sample;
+    }
+    history.readings.push_back(reading);
+}
+
 /// Two panels on a Friday evening and, after an outage, at noon on Monday, when the second one is heard later.
 FakeHistory two_panels() {
     const auto noon = static_cast<uint32_t>(minutes_into(kMonday, 12 * 60));
@@ -61,19 +72,10 @@ FakeHistory two_panels() {
         history.panels.push_back(panel);
     }
     history.days = {day_with_a_panel(add_days(kMonday, -3)), day_with_a_panel(kMonday)};
-    const auto read = [&](uint32_t measured, std::initializer_list<PanelSample> samples) {
-        ReadingRecord reading;
-        reading.polled = measured + 45;
-        for (PanelSample sample : samples) {
-            sample.measured = measured;
-            reading.panels[reading.panel_count++] = sample;
-        }
-        history.readings.push_back(reading);
-    };
-    read(noon - 67 * 3600, {{0, 0, 0, 200 * kOne, {}, {}}, {1, 0, 0, 100 * kOne, {}, {}}});
-    read(noon - 600, {{1, 0, 212'400, 100'110'000, {}, {}}});
-    read(noon - 300, {{0, 0, 250'000, 200'200'000, {}, {}}, {1, 0, {}, 100'135'000, {}, {}}});
-    read(noon, {{0, 0, 310'000, 200'225'000, {}, {}}});
+    add_reading(history, noon - 67 * 3600, {{0, 0, 0, 200 * kOne, {}, {}}, {1, 0, 0, 100 * kOne, {}, {}}});
+    add_reading(history, noon - 600, {{1, 0, 212'400, 100'110'000, {}, {}}});
+    add_reading(history, noon - 300, {{0, 0, 250'000, 200'200'000, {}, {}}, {1, 0, {}, 100'135'000, {}, {}}});
+    add_reading(history, noon, {{0, 0, 310'000, 200'225'000, {}, {}}});
     return history;
 }
 
@@ -104,6 +106,30 @@ void test_other_days() {
     const std::string third = timelapse(history, {2026, 11, 3}, now);
     EXPECT(has(third, R"("first": "2026-11-01", "prev": "2026-11-01", "next": "2026-11-06", )"));
     EXPECT(has(third, kNoFrames));
+}
+
+/// Energy that a frame showed is never taken back: bad reads that climb don't count.
+void test_bad_reads() {
+    const auto noon = static_cast<uint32_t>(minutes_into(kMonday, 12 * 60));
+    FakeHistory history = two_panels();
+    add_reading(history, noon + 300, {{1, 0, 0, 0, {}, {}}});
+    add_reading(history, noon + 600, {{1, 0, 0, 20'000, {}, {}}});
+    add_reading(history, noon + 900, {{1, 0, 200'000, 100'160'000, {}, {}}});
+    EXPECT(has(timelapse(history, kMonday, noon + 900),
+               R"({"t": 1794254700, "power_w": [0.0, null], "energy_kwh": [0.135, 0.225]}, )"
+               R"({"t": 1794255000, "power_w": [0.0, null], "energy_kwh": [0.135, 0.225]}, )"
+               R"({"t": 1794255300, "power_w": [200.0, null], "energy_kwh": [0.16, 0.225]}], )"));
+}
+
+/// Days whose readings are gone are listed while the SD card has their replay.
+void test_days_that_only_the_card_has() {
+    const Time now = minutes_into(kMonday, 12 * 60);
+    FakeHistory history = two_panels();
+    history.gone_before = now - kPanelLookback;
+    EXPECT(has(timelapse(history, kMonday, now), R"("first": null, "prev": null, )"));
+    CardStatus card;
+    card.first_replay = add_days(kMonday, -3);
+    EXPECT(has(timelapse(history, kMonday, now, [] {}, &card), R"("first": "2026-11-06", "prev": "2026-11-06", )"));
 }
 
 /// The reading that ends a day at 3 AM may still bring one of the evening before, and a later one no more.
@@ -167,6 +193,8 @@ void test_days_whose_readings_are_gone() {
 int main() {
     test_a_day();
     test_other_days();
+    test_bad_reads();
+    test_days_that_only_the_card_has();
     test_a_reading_that_comes_after_its_day();
     test_days_whose_readings_are_gone();
 }

@@ -11,11 +11,11 @@ namespace solar {
 struct CardPins {
     uint8_t cs, sck, mosi, miso;
 };
-/// "5, 18, 23, 19": four different numbers in this order; nothing if it isn't that.
+/// From four different numbers in this order: "5, 18, 23, 19".
 std::optional<CardPins> parse_card_pins(std::string_view text);
 
-/// An SD card. Files are named from the card's folder for Solar Monitor on; writing one makes its folder too.
-/// One task mounts and writes, any may read.
+/// An SD card. File names start in Solar Monitor's folder on it; writing a file makes its folders too. One task mounts
+/// and writes, any may read.
 class Card : public Sink {
    public:
     enum class Mount : uint8_t { kReady, kNoCard, kWrongFormat };
@@ -26,11 +26,11 @@ class Card : public Sink {
     virtual bool answers() = 0;
     virtual uint64_t free_bytes() = 0;
 
-    /// Nothing: there is no such file, or no card.
+    /// Nothing without such a file, or without a card.
     virtual std::optional<size_t> size(const char* name) = 0;
-    /// The file from a byte on. False if a part could not be read or was not taken.
+    /// The file from byte `from` on. False if a part could not be read or was not taken.
     virtual bool read(const char* name, size_t from, Sink& to) = 0;
-    /// The first name in a folder, by the alphabet, of those that begin with a digit; empty if there is none.
+    /// The first name in a folder, by the alphabet, that begins with a digit; empty if there is none.
     virtual Text<16> first_name(const char* folder) = 0;
     virtual bool truncate(const char* name, size_t size) = 0;
     virtual bool rename(const char* from, const char* to) = 0;

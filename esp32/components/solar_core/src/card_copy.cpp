@@ -9,6 +9,8 @@
 namespace solar {
 namespace {
 
+using Name = Text<40>;
+
 constexpr uint64_t kReservedBytes = 1024 * 1024;
 /// More than two readings of 64 panels.
 constexpr size_t kTailBytes = 12 * 1024;
@@ -51,6 +53,21 @@ class LastReading final : public Sink {
     Text<128> line_;
 };
 
+/// `folder` + "2026/2026-12-25" + `ending`.
+Name file_of(Date date, std::string_view folder, std::string_view ending) {
+    const DateText day = to_iso(date);
+    Name name(folder);
+    name.append(day.view().substr(0, 4));
+    name.append("/");
+    name.append(day.view());
+    name.append(ending);
+    return name;
+}
+
+Name day_file(Date date) { return file_of(date, "", ".csv"); }
+
+Name replay_file(Date date) { return file_of(date, "replay/", ".json"); }
+
 void put_time(Out& out, const TimeZone& zone, Time time) {
     const LocalTime local = zone.local(time);
     char clock[24];
@@ -78,11 +95,9 @@ void CardCopy::step() {
     }
     if (!card_.answers()) return give_up(CardState::kNoCard);
     if (card_.free_bytes() < kReservedBytes) return finish(CardState::kFull);
-    if (!copy()) return give_up(CardState::kFailing);
+    if (!copy_events() || !copy_readings() || !copy_replays()) return give_up(CardState::kFailing);
     finish(CardState::kSaving);
 }
-
-bool CardCopy::copy() { return copy_events() && copy_readings() && copy_replays(); }
 
 void CardCopy::finish(CardState state) {
     const uint64_t free_bytes = mounted_ ? card_.free_bytes() : 0;
@@ -242,7 +257,7 @@ bool CardCopy::copy_replay(Date date) {
     const ApiContext context{history_, zone_, polls_, "", copied_};
     Timelapse timelapse(context, date, replayed_);
     json.begin_object();
-    bool whole;
+    bool whole = false;
     {
         const Guard guard(lock_);
         whole = timelapse.is_whole();
@@ -298,24 +313,5 @@ bool CardCopy::add_event(const char* event, std::string_view detail) {
 bool CardCopy::has_replay(Date date) const { return card_.size(replay_file(date).c_str()).has_value(); }
 
 bool CardCopy::send_replay(Date date, Sink& to) const { return card_.read(replay_file(date).c_str(), 1, to); }
-
-CardCopy::Name CardCopy::day_file(Date date) {
-    const DateText day = to_iso(date);
-    Name name(day.view().substr(0, 4));
-    name.append("/");
-    name.append(day.view());
-    name.append(".csv");
-    return name;
-}
-
-CardCopy::Name CardCopy::replay_file(Date date) {
-    const DateText day = to_iso(date);
-    Name name("replay/");
-    name.append(day.view().substr(0, 4));
-    name.append("/");
-    name.append(day.view());
-    name.append(".json");
-    return name;
-}
 
 }

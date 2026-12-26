@@ -235,7 +235,7 @@ void EnergyEngine::add(const ReadingRecord& reading, DaySink& days, DayRecord& s
         }
         count_panel(sample, start, day);
     }
-    const int older = open_[0].start < open_[1].start ? 0 : 1;
+    const int older = older_day();
     for (int i : {older, 1 - older}) {
         if (open_[i].start && reading.polled >= open_[i].end + kCloseSeconds) close(open_[i], days, scratch);
     }
@@ -268,8 +268,9 @@ void EnergyEngine::count_site(uint32_t polled, const SiteReading& site, DaySink&
     if (OpenDay* today = day_at(polled, polled, days, scratch)) ++today->readings;
     if (last_site_ && site.source != source_) {
         for (OpenDay& day : open_) {
-            for (uint32_t hour = std::max(day.start, last_site_ / kHourSeconds * kHourSeconds);
-                 day.start && hour < std::min(day.end, polled); hour += kHourSeconds) {
+            if (!day.start) continue;
+            const uint32_t first = std::max(day.start, last_site_ / kHourSeconds * kHourSeconds);
+            for (uint32_t hour = first; hour < std::min(day.end, polled); hour += kHourSeconds) {
                 day.switched |= 1u << (hour - day.start) / kHourSeconds;
             }
         }
@@ -306,7 +307,7 @@ EnergyEngine::OpenDay* EnergyEngine::day_at(uint32_t time, uint32_t polled, DayS
     for (OpenDay& day : open_) {
         if (day.start && time >= day.start && time < day.end) return &day;
     }
-    OpenDay& oldest = open_[open_[0].start < open_[1].start ? 0 : 1];
+    OpenDay& oldest = open_[older_day()];
     if (oldest.start) {
         if (time < oldest.start || polled < oldest.end + kCloseSeconds) return nullptr;
         close(oldest, days, scratch);
@@ -368,8 +369,7 @@ void EnergyEngine::fill(const OpenDay& open, const SiteSums& sums, DayRecord& da
 }
 
 bool EnergyEngine::open_day(int index, DayRecord& day) const {
-    const int newer = open_[0].start > open_[1].start ? 0 : 1;
-    const OpenDay& open = open_[index == 0 ? newer : 1 - newer];
+    const OpenDay& open = open_[index == 0 ? 1 - older_day() : older_day()];
     if (!open.start) return false;
     fill(open, now_, day);
     return true;

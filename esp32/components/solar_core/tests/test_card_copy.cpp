@@ -154,7 +154,9 @@ void test_a_replay_outlives_the_readings() {
     for (const Poll& poll : polls) {
         board.add(poll);
         if (poll.time % 3600 < 300) board.step();
-        if (expected.empty() && poll.time > minutes_into(add_days(date, 1), 4 * 60)) expected = replay_text(board, date);
+        if (expected.empty() && poll.time > minutes_into(add_days(date, 1), 4 * 60)) {
+            expected = replay_text(board, date);
+        }
     }
     EXPECT(first_whole_day(board.store) > minutes_into(add_days(date, 1), 0));
     EXPECT(board.copy->has_replay(date) && !board.copy->has_replay(add_days(kMonday, -1)));
@@ -256,7 +258,8 @@ void test_events() {
 void test_pins() {
     const std::optional<CardPins> pins = parse_card_pins("5, 18,23 ,19");
     EXPECT(pins && pins->cs == 5 && pins->sck == 18 && pins->mosi == 23 && pins->miso == 19);
-    for (const char* wrong : {"", "5", "5,18,23", "5,18,23,", "5,18,23,18", "5,18,23,64", "5,18,23,-1", "5,18,23,19,2"}) {
+    for (const char* wrong :
+         {"", "5", "5,18,23", "5,18,23,", "5,18,23,18", "5,18,23,64", "5,18,23,-1", "5,18,23,19,2"}) {
         EXPECT(!parse_card_pins(wrong));
     }
 }

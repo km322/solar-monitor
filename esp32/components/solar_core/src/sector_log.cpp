@@ -1,5 +1,6 @@
 #include "solar/sector_log.hpp"
 
+#include <algorithm>
 #include <cstring>
 
 #include "bytes.hpp"
@@ -11,7 +12,12 @@ constexpr uint8_t kErased = 0xFF;
 constexpr size_t kCheckedHeaderBytes = 12;
 constexpr size_t kWithdrawnByte = 3;
 
-uint32_t padded(size_t size) { return static_cast<uint32_t>(size + 3) & ~3u; }
+/// What a record with a payload of this size takes up in its sector.
+uint32_t stored_bytes(size_t size) {
+    return static_cast<uint32_t>(SectorLog::kRecordHeaderBytes + ((size + 3) & ~size_t{3}));
+}
+
+uint32_t end_of(const SectorLog::Record& record) { return record.offset + stored_bytes(record.size); }
 
 uint32_t read_u32(const uint8_t* bytes) { return static_cast<uint32_t>(ByteReader(bytes, 4).fixed(4)); }
 
@@ -28,10 +34,7 @@ size_t whole_record_size(const uint8_t* record, size_t room) {
 }
 
 bool is_erased(const uint8_t* bytes, size_t size) {
-    for (size_t i = 0; i < size; ++i) {
-        if (bytes[i] != kErased) return false;
-    }
-    return true;
+    return std::all_of(bytes, bytes + size, [](uint8_t byte) { return byte == kErased; });
 }
 
 }
@@ -69,13 +72,13 @@ void SectorLog::open(uint32_t first, uint32_t sectors) {
     uint32_t end = kSectorHeaderBytes;
     while (const size_t size = whole_record_size(bytes + end, kSectorBytes - end)) {
         if (bytes[end + kWithdrawnByte] != kErased) return;
-        end += kRecordHeaderBytes + padded(size);
+        end += stored_bytes(size);
     }
     if (is_erased(bytes + end, kSectorBytes - end)) end_ = end;
 }
 
 bool SectorLog::fits(size_t size) const {
-    return end_ && end_ + kRecordHeaderBytes + padded(size) <= kSectorBytes;
+    return end_ && end_ + stored_bytes(size) <= kSectorBytes;
 }
 
 bool SectorLog::append(uint32_t time, const void* payload, size_t size) {
@@ -95,7 +98,7 @@ bool SectorLog::append(uint32_t time, const void* payload, size_t size) {
         std::memcmp(flash_.data() + offset + kRecordHeaderBytes, payload, size) != 0) {
         return false;
     }
-    end_ = at + kRecordHeaderBytes + padded(size);
+    end_ = at + stored_bytes(size);
     return true;
 }
 
@@ -104,11 +107,8 @@ bool SectorLog::withdraw_from(const Record& first) {
     for (uint32_t sequence = newest_; sequence >= first.sequence; --sequence) {
         uint16_t offsets[kSectorBytes / (kRecordHeaderBytes + 4)];
         int count = 0;
-        Record record;
-        const uint32_t start = sequence == first.sequence ? first.offset : kSectorHeaderBytes;
-        for (bool found = find(sequence, start, false, sequence, record); found;
-             found = find(sequence, record.offset + kRecordHeaderBytes + padded(record.size), false, sequence,
-                          record)) {
+        uint32_t offset = sequence == first.sequence ? first.offset : kSectorHeaderBytes;
+        for (Record record; find(sequence, offset, false, sequence, record); offset = end_of(record)) {
             offsets[count++] = static_cast<uint16_t>(record.offset);
         }
         while (count > 0) {
@@ -124,8 +124,7 @@ bool SectorLog::first(Record& record) const {
 }
 
 bool SectorLog::next(Record& record) const {
-    return find(record.sequence, record.offset + kRecordHeaderBytes + padded(record.size), record.after_damage,
-                newest_, record);
+    return find(record.sequence, end_of(record), record.after_damage, newest_, record);
 }
 
 bool SectorLog::seek(uint32_t time, Record& record) const {
@@ -160,7 +159,7 @@ bool SectorLog::find(uint32_t sequence, uint32_t offset, bool damaged, uint32_t 
                 damaged = true;
                 offset += 4;
             } else if (bytes[offset + kWithdrawnByte] != kErased) {
-                offset += kRecordHeaderBytes + padded(size);
+                offset += stored_bytes(size);
             } else {
                 record = {bytes + offset + kRecordHeaderBytes,
                           size,

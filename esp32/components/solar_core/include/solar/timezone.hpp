@@ -48,8 +48,7 @@ struct LocalTime {
     uint8_t second = 0;
 };
 
-/// One time zone's rules as of tzdata 2026f, from 2027 on. Only zones with whole-hour offsets are offered, so
-/// that local hours are UTC hours too.
+/// One time zone's rules as of tzdata 2026f, from 2027 on. All offsets are whole hours, so local hours are UTC hours.
 class TimeZone {
    public:
     static int count();

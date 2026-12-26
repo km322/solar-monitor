@@ -10,7 +10,6 @@ namespace solar {
 /// Unix seconds, UTC.
 using Time = int64_t;
 
-/// In seconds.
 inline constexpr int kHourSeconds = 3600;
 inline constexpr int kDaySeconds = 24 * kHourSeconds;
 
@@ -58,8 +57,7 @@ using Model = Text<kModelBytes>;
 /// "192.168.1.50", "192.168.1.50:8443" or "pvs.local".
 using Host = Text<kHostBytes>;
 
-/// The one lock between the PVS task, which changes the history, and the web task, which reads it.
-/// The PVS side holds it only while it stores something, never while it waits for the network.
+/// Guards the history, which several tasks use. Nobody holds it while waiting for the PVS.
 class Lock {
    public:
     virtual void take() = 0;

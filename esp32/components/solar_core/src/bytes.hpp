@@ -74,7 +74,6 @@ class ByteReader {
         left_ -= size;
         return bytes;
     }
-    bool failed() const { return failed_; }
     /// Everything was read, without a failure.
     bool done() const { return !failed_ && left_ == 0; }
 
