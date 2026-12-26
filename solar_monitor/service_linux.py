@@ -1,13 +1,9 @@
 """The Linux and Raspberry Pi OS side of ``service``: a systemd user unit.
 
-A user unit needs no root. By itself it would run only while its user is logged in, so ``install``
-also turns on lingering, which makes systemd start the user's units at boot and keep them running
-after a logout.
+A user unit needs no root, but by itself runs only while its user is logged in. So ``install`` also turns
+on lingering, which starts the user's units at boot and keeps them running after a logout.
 
-A user unit cannot wait for the network (``network-online.target`` exists only for system units).
-It does not have to: the logger tries a failed poll again after a minute.
-
-The app logs to ``logs/solar.log``. What it prints before logging starts goes to the journal.
+A user unit can't wait for the network, and doesn't have to: the logger soon tries a failed poll again.
 """
 
 from __future__ import annotations
@@ -49,7 +45,7 @@ WantedBy=default.target
 
 
 def _quoted(text: str) -> str:
-    """``text`` as one argument on an ``ExecStart=`` line, where ``%`` and ``$`` have their own meaning."""
+    """``text`` as one argument on an ``ExecStart=`` line, where ``%`` and ``$`` have a meaning."""
     escaped = text.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$")
     return f'"{escaped}"'
 
@@ -57,9 +53,8 @@ def _quoted(text: str) -> str:
 def unit_text(python: str = sys.executable, root: Path = PROJECT_ROOT) -> str:
     """The systemd unit.
 
-    ``sh`` only hands over to Python (``exec``): systemd refuses to start a program whose own path has
-    a quote or a backslash, but takes one as an argument. ``WorkingDirectory=`` takes the rest of the
-    line as it is, without quotes.
+    ``sh`` only hands over to Python, because systemd refuses a program whose own path has a quote or a
+    backslash, but takes one as an argument. ``WorkingDirectory=`` takes its path without quotes.
     """
     return UNIT_TEXT.format(
         root=str(root).replace("%", "%%"),
@@ -97,8 +92,7 @@ def _check_system() -> None:
 def _run(*command: str) -> subprocess.CompletedProcess:
     """Run a command that talks to this user's systemd.
 
-    The two variables say where that is. A login sets them, but ``su`` and cron leave them out or
-    keep another user's.
+    The two variables say where that is: ``su`` and cron leave them out or keep another user's.
     """
     runtime = f"/run/user/{os.getuid()}"
     env = {**os.environ, "XDG_RUNTIME_DIR": runtime, "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime}/bus"}
@@ -110,6 +104,7 @@ def _systemctl(*args: str) -> subprocess.CompletedProcess:
 
 
 def _user_name() -> str:
+    """This user's name. Windows, where the tests also load this module, has no ``pwd`` to import."""
     import pwd
 
     return pwd.getpwuid(os.getuid()).pw_name
@@ -120,7 +115,7 @@ def _linger_command() -> str:
 
 
 def _reload() -> subprocess.CompletedProcess:
-    """Make systemd read the unit. Lingering may only just have started the user's systemd, so wait for it."""
+    """Make systemd read the unit, waiting for it if lingering has only just started it."""
     deadline = time.monotonic() + MANAGER_WAIT_SECONDS
     while True:
         result = _systemctl("daemon-reload")
@@ -130,7 +125,7 @@ def _reload() -> subprocess.CompletedProcess:
 
 
 def _firewall_command(port: int) -> str | None:
-    """The command that opens ``port`` in the firewall that is on, if one is (ufw or firewalld)."""
+    """The command that opens ``port`` in ufw or firewalld, if one of them is on."""
     try:
         if "ENABLED=yes" in UFW_CONF.read_text():
             return f"sudo ufw allow {port}/tcp"
@@ -191,7 +186,7 @@ def uninstall() -> int:
 
 
 def _unit_python() -> str | None:
-    """The Python the installed service runs, from its unit."""
+    """The Python the installed service runs, from the ``ExecStart=`` line that ``unit_text`` made."""
     for line in UNIT_PATH.read_text(encoding="utf-8").splitlines():
         if line.startswith("ExecStart="):
             python = shlex.split(line.removeprefix("ExecStart="))[3]

@@ -84,9 +84,7 @@ class PretendWindows:
 
 class ServiceWindowsTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.dir = Path(tmp.name)
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.pid_file = self.dir / "service.pid"
         self.windows = PretendWindows(self.pid_file)
         for name, value in (
@@ -231,9 +229,7 @@ class RunAppTests(unittest.TestCase):
     """What the task runs keeps the errors, process id and exit code that Task Scheduler would lose."""
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.dir = Path(tmp.name) / "logs"
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory())) / "logs"
         self.pid_file = self.dir / "service.pid"
         self.last_exit = self.dir / "last-exit"
         self.errors = self.dir / "service.err.log"

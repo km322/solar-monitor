@@ -1,17 +1,11 @@
-"""Run the logger and the dashboard together (what the background service starts).
+"""Run the logger and the dashboard together, as the background service does.
 
-python3 -m solar_monitor.run            # real PVS from .env
-python3 -m solar_monitor.run --demo     # dashboard on simulated data, no PVS needed
-python3 -m solar_monitor.run --mock     # logger + dashboard against the practice PVS
-python3 -m solar_monitor.run --version  # print the version and exit
+    python3 -m solar_monitor.run            # real PVS from .env
+    python3 -m solar_monitor.run --demo     # dashboard on simulated data, no PVS needed
+    python3 -m solar_monitor.run --mock     # logger + dashboard against the practice PVS
+    python3 -m solar_monitor.run --version  # print the version and exit
 
-With ``PGE_USERNAME`` and ``PGE_PASSWORD`` set, the dashboard also gets "Check against PG&E" and,
-in real mode, the service pulls PG&E's hourly data once a day (``pge_sync``). The demo has a
-pretend PG&E (``pge.DemoClient``) so the button can be tried without an account.
-
-While the logger runs (real and ``--mock``), the dashboard also gets live Home numbers
-(``live.LiveFeed``), read from the PVS at the address the logger currently uses. The demo
-and ``--no-logger`` have none.
+Live numbers need the logger, so the demo and ``--no-logger`` have none.
 """
 
 from __future__ import annotations
@@ -50,10 +44,9 @@ PGE_CHECK_SECONDS = 15 * 60
 
 
 def dashboard_url(port: int, hostname: str | None) -> str:
-    """The dashboard's address by this computer's ``.local`` name, which other devices on the Wi-Fi can open.
+    """The dashboard's address by name: ``hostname`` (``SOLAR_HOSTNAME``) or this computer's own.
 
-    ``hostname`` is ``SOLAR_HOSTNAME``. Without it a container on Docker's own network gives "":
-    its host name is a random ID that nobody can open.
+    It is "" for a container on Docker's own network without ``hostname``: its own name is a random ID.
     """
     if not hostname and discover.on_container_network():
         return ""
@@ -62,23 +55,21 @@ def dashboard_url(port: int, hostname: str | None) -> str:
 
 
 def dashboard_urls(port: int, home_url: str) -> list[str]:
-    """Addresses where the dashboard can be opened on the home network: by name, then by IP address."""
+    """The dashboard's addresses on the home network: ``home_url`` if there is one, then by IP address."""
     ip = None if discover.on_container_network() else discover.local_ipv4()
     return [url for url in (home_url, f"http://{ip}:{port}" if ip else "") if url]
 
 
 def _configure_logging(log_file: str | None) -> None:
     """Log to stderr, or to a rotating file (5 MB, 3 kept) when ``log_file`` is given."""
-    handlers: list[logging.Handler] = [logging.StreamHandler()]
+    handler: logging.Handler = logging.StreamHandler()
     if log_file:
         Path(log_file).parent.mkdir(parents=True, exist_ok=True)
-        handlers = [
-            logging.handlers.RotatingFileHandler(
-                log_file, maxBytes=5_000_000, backupCount=3, encoding="utf-8"
-            )
-        ]
+        handler = logging.handlers.RotatingFileHandler(
+            log_file, maxBytes=5_000_000, backupCount=3, encoding="utf-8"
+        )
     logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s", handlers=handlers
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s", handlers=[handler]
     )
 
 
@@ -93,7 +84,7 @@ def _dashboard_port(requested: int | None, configured: int) -> int:
 def _select_mode(
     args: argparse.Namespace, settings: Settings, tz: ZoneInfo, stack: ExitStack
 ) -> tuple[Settings, Path, bool]:
-    """Prepare the database (and the practice PVS) for the chosen mode.
+    """Prepare the demo data or the practice PVS, which stops with ``stack``.
 
     Returns the settings to use, the database path and whether to run the logger.
     """
@@ -115,7 +106,7 @@ def _select_mode(
 
 
 def _household(settings: Settings, demo: bool) -> billing.Household | None:
-    """The bill details for money estimates; the demo gets a made-up plan and bill balance."""
+    """The bill details for money estimates; the demo makes them up if there are none."""
     if settings.billing:
         return billing.Household.from_config(settings.billing)
     if demo:
@@ -131,18 +122,15 @@ def _household(settings: Settings, demo: bool) -> billing.Household | None:
 
 
 def _pge(settings: Settings, args: argparse.Namespace, db_path: Path, tz: ZoneInfo) -> PgeSync | None:
-    """The "Check against PG&E" pulls, or None when ``PGE_USERNAME`` and ``PGE_PASSWORD`` are not both set.
+    """The PG&E check, or None without a pge.com sign-in. Only the real service also pulls every day.
 
-    The demo always gets one, with a pretend PG&E (sign-in code 123456) and no daily pull.
-    The real one pulls once a day by itself; with ``--mock`` only when asked.
+    The demo always has one, with a pretend PG&E.
     """
     if args.demo:
         log.info("PG&E check is on (demo: a pretend PG&E, sign-in code %s)", pge.DEMO_CODE)
         return PgeSync(db_path, tz, lambda: pge.DemoClient(db_path, tz))
     if not settings.pge_login:
         return None
-    username, password = settings.pge_login
-    account = settings.pge_account
     problem = pge.opower_problem()
     log.info("PG&E check is on")
     if problem:
@@ -150,25 +138,18 @@ def _pge(settings: Settings, args: argparse.Namespace, db_path: Path, tz: ZoneIn
     return PgeSync(
         db_path,
         tz,
-        lambda: pge.OpowerClient(username, password, account),
+        lambda: pge.OpowerClient(*settings.pge_login, settings.pge_account),
         auto=not args.mock,
         problem=problem,
     )
 
 
 class _Supervisor:
-    """Runs the dashboard on the main thread and the logger on a background thread.
+    """Runs the dashboard on the main thread, and the logger and the daily PG&E pull on others.
 
-    A stop signal (SIGTERM, Ctrl+C, or Ctrl+Break and closing the window on Windows)
-    stops both and the exit code is 0. If the logger stops on
-    its own, or has not started a poll for three poll intervals plus
-    ``WATCHDOG_GRACE_SECONDS`` (a hung poll), the dashboard is stopped too and the
-    exit code is 1, so the service manager restarts everything. The watchdog
-    measures on ``clock``, which stands still while the computer sleeps and
-    ignores changes to the wall clock.
-
-    With ``pge`` set to a daily-pulling ``PgeSync``, a ``pge-daily`` thread checks every
-    ``PGE_CHECK_SECONDS`` whether the daily PG&E pull is due and runs it; it stops with the rest.
+    A stop signal ends everything with exit code 0. When the logger stops by itself or a poll hangs, the
+    exit code is 1, so that the system's service manager starts everything again. ``clock`` tells how long
+    ago a poll started, so it must stand still while the computer sleeps.
     """
 
     def __init__(
@@ -187,7 +168,10 @@ class _Supervisor:
         self.exit_code = 0
 
     def shutdown(self, *_) -> None:
-        """Stop everything. Safe to call from a signal handler or another thread."""
+        """Stop everything, from a signal handler or any thread.
+
+        ``server.shutdown`` waits until ``serve_forever`` ends, so on the thread that serves it would hang.
+        """
         self.stop.set()
         if self.logger:
             self.logger.stop()
@@ -195,7 +179,7 @@ class _Supervisor:
             threading.Thread(target=self.server.shutdown, daemon=True).start()
 
     def run(self, open_server: Callable[[], web.DashboardServer], port: int) -> int:
-        """Serve until stopped, retrying while the port or the database is unusable. Returns the exit code."""
+        """Serve until stopped, retrying while the port or database can't be used. Returns the exit code."""
         for name in STOP_SIGNALS:
             if hasattr(signal, name):
                 signal.signal(getattr(signal, name), self.shutdown)
@@ -207,35 +191,35 @@ class _Supervisor:
         while not self.stop.is_set():
             try:
                 self.server = open_server()
-            except (OSError, sqlite3.Error, auth.SecretError) as exc:
-                if isinstance(exc, OSError):
-                    exc = f"cannot use port {port} ({exc})"
-                elif isinstance(exc, sqlite3.Error):
-                    exc = f"cannot open the database ({exc})"
-                log.error("dashboard %s; retrying in %s s", exc, PORT_RETRY_SECONDS)
-                self._wait_to_retry()
-                continue
-            if self.stop.is_set():
-                self.server.server_close()
+            except auth.SecretError as exc:
+                problem = str(exc)
+            except sqlite3.Error as exc:
+                problem = f"cannot open the database ({exc})"
+            except OSError as exc:
+                problem = f"cannot use port {port} ({exc})"
+            else:
+                self._serve(port)
                 break
+            log.error("dashboard %s; retrying in %s s", problem, PORT_RETRY_SECONDS)
+            self._wait_to_retry()
+        return self.exit_code
+
+    def _serve(self, port: int) -> None:
+        """Run the server that was just opened, unless a signal came meanwhile."""
+        if not self.stop.is_set():
             urls = dashboard_urls(port, self.home_url)
             log.info("dashboard: %s", "  or  ".join(urls) or f"port {port} of the computer that runs Docker")
             self.server.serve_forever()
-            self.server.server_close()
-            break
-        return self.exit_code
+        self.server.server_close()
 
     def _wait_to_retry(self) -> None:
-        """Wait ``PORT_RETRY_SECONDS`` or until stopped, a second at a time.
-
-        On Windows a signal such as Ctrl+C is only noticed between waits.
-        """
+        """Wait ``PORT_RETRY_SECONDS`` or until stopped; Windows notices a signal only between the waits."""
         deadline = time.monotonic() + PORT_RETRY_SECONDS
         while time.monotonic() < deadline and not self.stop.wait(1):
             pass
 
     def _watch_logger(self) -> None:
-        """Stop everything when the logger's ``last_poll`` has not changed for too long."""
+        """Stop everything when no poll has started for three intervals and ``WATCHDOG_GRACE_SECONDS``."""
         limit = 3 * self.logger.settings.poll_seconds + WATCHDOG_GRACE_SECONDS
         seen = self.logger.last_poll
         progress = self.clock()
@@ -250,7 +234,7 @@ class _Supervisor:
                 return
 
     def _pull_pge_daily(self) -> None:
-        """Run the daily PG&E pull when it is due; a failure is logged and never stops the service."""
+        """Pull PG&E's data whenever that is due; a failure is logged and never stops the service."""
         wait = PGE_FIRST_CHECK_SECONDS
         while not self.stop.wait(wait):
             wait = PGE_CHECK_SECONDS
@@ -318,21 +302,20 @@ def main(argv: list[str] | None = None) -> int:
         if pge_sync is not None:
             stack.callback(pge_sync.close)
 
-        def open_server() -> web.DashboardServer:
-            return web.make_server(
-                db_path,
-                tz,
-                settings.web_host,
-                port,
-                settings.site_name,
-                household=household,
-                home_url=home_url,
-                login=settings.dashboard_login,
-                check=connection_test,
-                pge=pge_sync,
-                live=live_feed,
-            )
-
+        open_server = functools.partial(
+            web.make_server,
+            db_path,
+            tz,
+            settings.web_host,
+            port,
+            settings.site_name,
+            household=household,
+            home_url=home_url,
+            login=settings.dashboard_login,
+            check=connection_test,
+            pge=pge_sync,
+            live=live_feed,
+        )
         return _Supervisor(logger, pge=pge_sync, home_url=home_url).run(open_server, port)
 
 

@@ -1,16 +1,15 @@
 """The Windows side of ``service``: a Task Scheduler task, and the program that task runs.
 
-Task Scheduler starts programs but does not reliably restart one that ends with an error, and the
-app counts on being restarted. So the task's triggers fire every minute for ever, and Windows ignores
-them while the app runs: a crashed or killed app is back within a minute. There are two: one repeats
-from the last start-up or logon. The other repeats from a fixed date, which covers the time until the
-first restart but, by Microsoft's design, may not go on after one.
+Task Scheduler does not reliably restart a program that ends with an error. So the task's triggers fire
+every minute, which Windows ignores while the app runs, and a crashed app is back within a minute. One
+trigger repeats from the last start-up or logon. The other repeats from a fixed date: it covers the time
+until the first restart, but may not go on after one.
 
-Installed from an administrator prompt, the task runs whether or not anyone is logged on (``S4U``:
-as this user, without a stored password). Otherwise it can only run while the user is logged on.
+Installed from an administrator prompt, the task runs whether or not anyone is logged on (``S4U``: as this
+user, without a stored password).
 
-``schtasks`` prints in the language of Windows, so nothing here reads its words: exit codes say
-whether it worked, and PowerShell names the task's state in English.
+``schtasks`` prints in the language of Windows, so nothing here reads its words: exit codes say whether it
+worked, and PowerShell names the task's state in English.
 """
 
 from __future__ import annotations
@@ -90,9 +89,8 @@ if ($task) {{
 def task_xml(python: str, root: str, user: str, always: bool) -> str:
     """The task's definition for ``user`` (a SID); ``always`` means also while nobody is logged on.
 
-    Only an administrator may use a trigger for the start-up; anyone may use one for their own logon.
-    Without the limits set here, Windows would stop the task after 3 days and on battery power, and
-    run it at low priority.
+    Only an administrator may set ``always``. Without the settings here, Windows would stop the task after
+    3 days and on battery power, and run it at low priority.
     """
     return TASK_XML.format(
         repeat=REPEAT,
@@ -107,8 +105,7 @@ def task_xml(python: str, root: str, user: str, always: bool) -> str:
 def _run(*command: str, encoding: str = "oem", **options) -> subprocess.CompletedProcess:
     """Run a Windows command that can't wait for an answer.
 
-    It gets a hidden console of its own, so its output has the default encoding and changing that
-    (``TASK_QUERY``) leaves the user's console alone.
+    It gets a hidden console of its own, so that ``TASK_QUERY`` doesn't change the encoding of the user's.
     """
     return subprocess.run(
         command,
@@ -141,8 +138,7 @@ def _user_sid() -> str:
 def _task() -> dict | None:
     """The task's ``state``, last ``result`` and ``python``, or None when there is no such task.
 
-    ``PSModulePath`` is left out because PowerShell 7 fills it with modules that Windows' own
-    PowerShell cannot load.
+    PowerShell 7 fills ``PSModulePath`` with modules that Windows' own PowerShell can't load.
     """
     env = {name: value for name, value in os.environ.items() if name.upper() != "PSMODULEPATH"}
     command = ("powershell", "-NoProfile", "-NonInteractive", "-Command", TASK_QUERY)
@@ -167,7 +163,7 @@ def _is_stopped() -> bool:
 
 
 def _stop() -> bool:
-    """End the app. The task is disabled first, or its next minute would start the app again."""
+    """End the app. The task is disabled first, or its triggers would start the app again."""
     result = _schtasks("/Change", "/DISABLE")
     if result.returncode != 0:
         _explain_refusal(result)
@@ -277,9 +273,9 @@ def state() -> State | None:
 def run_app() -> int:
     """Run the app for the task, keeping what Task Scheduler would lose.
 
-    ``pythonw.exe`` has no console, so Python would drop the reason for a crash: ``ERROR_LOG`` gets it.
-    Task Scheduler overwrites the last result at every minute it ignores, so the process id and the
-    exit code are kept in files. A process id still there at the start means the last run was cut off.
+    ``pythonw.exe`` has no console, so ``ERROR_LOG`` gets the reason for a crash. Task Scheduler overwrites
+    the last result every minute, so the exit code goes in a file, and so does the process id: one that is
+    still there at the start means that the last run was cut off.
     """
     LOGS.mkdir(exist_ok=True)
     sys.stderr = ERROR_LOG.open("a", encoding="utf-8", buffering=1)

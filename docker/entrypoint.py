@@ -1,11 +1,8 @@
-"""Starts the app in the container: gets the settings ready, then gives up root.
+"""Start the app in the container: get the settings ready as root, then give up root.
 
-Docker starts this as root, for three things the app's own user could not do:
-
-* The project's ``.env`` is usually readable only by its owner, whose user id can be any number, so
-  the app gets a copy. Its own parser reads that, so every value means the same as without Docker.
+* Only the owner of ``.env`` can usually read it, and that can be any user id, so the app gets a copy.
 * ``TZ`` from ``.env`` becomes the container's time zone, also for commands run with ``docker exec``.
-* Files copied into the data volume by hand belong to whoever copied them, so they are handed over.
+* Files that someone copied into the data volume are handed over to the app's user.
 """
 
 from __future__ import annotations
@@ -24,7 +21,7 @@ UTC = "Etc/UTC"
 
 
 def copy_settings(source: Path, target: Path, uid: int, gid: int) -> None:
-    """Copy ``.env`` and ``config.toml``, if they are there, for only ``uid`` to read."""
+    """Copy ``.env`` and ``config.toml``, if they exist, for only ``uid`` to read."""
     for name in (".env", "config.toml"):
         if (source / name).exists():
             shutil.copyfile(source / name, target / name)
@@ -33,7 +30,7 @@ def copy_settings(source: Path, target: Path, uid: int, gid: int) -> None:
 
 
 def set_time_zone(name: str, zones: Path, link: Path) -> None:
-    """Point ``link`` at the zone ``name`` (such as ``America/Los_Angeles``), or at UTC if it is unknown."""
+    """Point ``link`` at the file of the zone ``name`` in ``zones``, or at UTC's if it is unknown."""
     if not (zones / name).is_file():
         print(f"TZ={name} is not a known time zone; use a name like America/Los_Angeles", file=sys.stderr)
         name = UTC
