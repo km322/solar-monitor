@@ -140,6 +140,11 @@ class ConfigTests(ConfigTestCase):
         self.assertEqual(settings.timezone, "America/Denver")
         self.assertEqual(settings.web_port, 9000)
 
+    def test_a_byte_order_mark_in_config_toml_is_ignored(self):
+        """Some Windows editors put one at the start of every file they save."""
+        config = self.write("config.toml", "\ufeff[dashboard]\nport = 9000\n")
+        self.assertEqual(load_settings(config).web_port, 9000)
+
     def test_poll_seconds_is_clamped_to_300_to_600(self):
         for configured, expected in ((30, 300), (299, 300), (300, 300), (450, 450), (600, 600), (900, 600)):
             config = self.write("config.toml", f"[pvs]\npoll_seconds = {configured}\n")

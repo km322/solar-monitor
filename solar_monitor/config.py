@@ -243,8 +243,7 @@ def load_settings(path: Path = DEFAULT_CONFIG) -> Settings:
 
     data: dict = {}
     if path.exists():
-        with path.open("rb") as handle:
-            data = tomllib.load(handle)
+        data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
     if data.get("billing"):
         log.warning(
             "ignoring [billing] in %s: bill details are private and belong in .env as BILLING_*",
