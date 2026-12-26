@@ -1,4 +1,4 @@
-/** The History view: range, unit and paging controls, then the period's tiles, chart and table. */
+/** The History view: a period's tiles, chart and table, in kWh or in dollars. */
 
 import { chartLegend, columnChart, energySeries, legend, NARROW_CHART_PX, partialBuckets, SERIES, WEEKDAY_SHORT } from "./charts.js";
 import { $, setPressed } from "./dom.js";
@@ -6,33 +6,31 @@ import { fmtKwh, fmtLongDay, fmtMoney, fmtWhen, isNum, isoDate, LOCALE, median, 
 import { energyTooltipRows, renderEnergyTable, renderTotals, scaleInfo } from "./energy.js";
 import { isFilled } from "./filled.js";
 import { hasMoney, moneyInfo, moneyTooltipRows, renderMoneyTable, renderMoneyTotals } from "./money.js";
-import { fetchWithNow, getJSON, loadHistMode, offlineCutoffTs, saveHistMode, serverNow, state } from "./state.js";
+import { fetchWithNow, getJSON, loadHistMode, loadLatest, offlineCutoffTs, saveHistMode, serverNow, state } from "./state.js";
 import { closePopover, dayTitle, infoButton, reportLoadError, scalePill, setBanner, setSiteName } from "./ui.js";
 
 const capitalize = (word) => word[0].toUpperCase() + word.slice(1);
 const chartTitle = (range, mode) => `${mode === "money" ? "Cost" : "Energy"} by ${RANGE_WORDS[range].piece}`;
 const MONEY_KEYS = ["without_solar", "net_cost"];
-/** A day whose solar is below this share of the period's normal is "low". */
 const LOW_DAY_SHARE = 0.5;
-/** Low days are only marked when at least this many complete days set the normal. */
+/** Low days are marked only when at least this many complete days tell what is normal. */
 const MIN_NORMAL_DAYS = 4;
-let historyRequest = 0;
-/** The range and anchor on screen, so the 60 s refresh does not dim the view. */
+/** The range and date on screen: only another period dims the view while it loads. */
 let shownPeriod = null;
 
-/** Week and month buckets whose solar is far below the period's normal (partial and incomplete days are excluded). */
+/** The days of a week or month with far less solar than its other complete days. */
 function lowBuckets(data, nowTs, cutoffTs) {
   const flags = new Set();
-  if (!data || !["week", "month"].includes(data.range)) return flags;
+  if (!["week", "month"].includes(data.range)) return flags;
   const partial = partialBuckets(data.buckets, nowTs, cutoffTs);
-  const complete = data.buckets.filter((b) => b.has_data !== false && b.complete !== false && isNum(b.production) && !partial.has(b));
+  const complete = data.buckets.filter((b) => b.has_data && b.complete && isNum(b.production) && !partial.has(b));
   if (complete.length < MIN_NORMAL_DAYS) return flags;
   const normal = median(complete.map((b) => b.production));
   for (const b of complete) if (normal > 1 && b.production < normal * LOW_DAY_SHARE) flags.add(b);
   return flags;
 }
 
-/** Go to History > Day (today), e.g. from the Home chart's "Same scale" note. */
+/** Make History show today, for a link to it. */
 export function showHistoryDay() {
   state.range = "day";
   state.anchor = null;
@@ -40,9 +38,9 @@ export function showHistoryDay() {
   closePopover();
 }
 
-const firstMonthWithData = (buckets) => buckets.find((b) => b.has_data !== false && isNum(b.production) && isNum(b.start) && isNum(b.end));
+const firstMonthWithData = (buckets) => buckets.find((b) => b.has_data && isNum(b.production));
 
-/** The first month with data ("Sep 2026"), so Lifetime can say when its count starts. Looked up once. */
+/** Look up, once, the first month with data ("Sep 2026"): Lifetime says that its numbers start there. */
 async function findLifetimeSince(lifetime) {
   if (state.lifetimeSince !== undefined) return;
   const first = firstMonthWithData(lifetime.buckets);
@@ -56,31 +54,32 @@ async function findLifetimeSince(lifetime) {
   }
 }
 
-export async function load() {
-  const request = ++historyRequest;
+export function load() {
   const params = new URLSearchParams({ range: state.range });
   if (state.anchor) params.set("date", state.anchor);
   const period = params.toString();
   const view = $("view-history");
   if (period !== shownPeriod) view.setAttribute("aria-busy", "true");
-  try {
-    const { data, now } = await fetchWithNow(`/api/history?${params}`);
-    if (data.range === "lifetime") await findLifetimeSince(data);
-    if (request !== historyRequest) return;
-    if (now) state.now = now;
-    setSiteName(state.now);
-    state.history = data;
-    shownPeriod = period;
-    const stale = state.now && state.now.state === "offline" && state.now.last_update;
-    setBanner(stale ? `No connection since ${fmtWhen(state.now.last_update, serverNow())}. Numbers are from then.` : "");
-    render();
-  } finally {
-    if (request === historyRequest) view.removeAttribute("aria-busy");
-  }
+  return loadLatest(
+    async () => {
+      const answer = await fetchWithNow(`/api/history?${params}`);
+      if (answer.data.range === "lifetime") await findLifetimeSince(answer.data);
+      return answer;
+    },
+    ({ data, now }) => {
+      if (now) state.now = now;
+      setSiteName(state.now);
+      state.history = data;
+      shownPeriod = period;
+      const cutoffTs = offlineCutoffTs();
+      setBanner(cutoffTs ? `No connection since ${fmtWhen(cutoffTs, serverNow())}. Numbers are from then.` : "");
+      render();
+    },
+    () => view.removeAttribute("aria-busy")
+  );
 }
 
 function bucketTitle(range, bucket) {
-  if (!isNum(bucket.start)) return bucket.label;
   const d = new Date(bucket.start * 1000);
   if (range === "week" || range === "month") return fmtLongDay(d);
   if (range === "year") return d.toLocaleDateString(LOCALE, { month: "long", year: "numeric" });
@@ -88,14 +87,12 @@ function bucketTitle(range, bucket) {
 }
 
 /**
- * The history data with a full tooltip title on every bucket ("Friday, Nov 20"). Money spreads a
- * logger outage over the hours it covers, so in money mode a bucket with dollars has data, and it
- * is estimated when those dollars include outage energy (money_estimated). Its filled part is then
- * the dollars of the hours estimated from PG&E's hourly data (money_filled), in place of the kWh.
+ * The data with a full title on every bucket ("Friday, Nov 20"). For money, what is known, estimated and filled is that of
+ * the dollars: they share an outage's energy over its hours, where the kWh have it all in the hour the logger came back.
  */
 function labeledHistory(raw, mode) {
   const money = (b) =>
-    mode === "money" ? { estimated: Boolean(b.money_estimated), has_data: b.has_data !== false || isNum(b.net_cost), filled: b.money_filled || null } : {};
+    mode === "money" ? { estimated: b.money_estimated, has_data: b.has_data || isNum(b.net_cost), filled: b.money_filled } : {};
   return { ...raw, buckets: raw.buckets.map((b) => ({ ...b, tooltipTitle: bucketTitle(raw.range, b), ...money(b) })) };
 }
 
@@ -104,7 +101,6 @@ function historyTitle(raw) {
   return raw.range === "day" ? dayTitle(raw.title, raw.anchor) : raw.title;
 }
 
-/** Render the loaded period: pager, unit toggle (only with money), tiles, chart and table. */
 function render() {
   const raw = state.history;
   if (!raw) return;
@@ -135,7 +131,7 @@ function render() {
   else renderEnergyTable($("hist-table"), data, firstHeader);
 }
 
-/** Options every History chart shares: "now" and the offline cutoff, tick labels, estimated caps. */
+/** What the energy and the money chart have in common. */
 function historyChartOptions(data) {
   const range = data.range;
   return {
@@ -147,7 +143,7 @@ function historyChartOptions(data) {
   };
 }
 
-/** Room the y-axis takes from a chart, and the narrowest bucket that still fits two readable bars. */
+/** The width of the y-axis, and of the narrowest bucket with room for two bars. */
 const Y_AXIS_PX = 56;
 const MIN_PAIR_PX = 18;
 const isTight = (chartW, count) => (chartW - Y_AXIS_PX) / count < MIN_PAIR_PX;
@@ -158,10 +154,10 @@ function drawMoneyHistory(data) {
   const filled = columnChart($("hist-chart"), data.buckets, MONEY_KEYS, {
     ...opts,
     overlap: isTight(chartW, data.buckets.length),
-    fixedMax: data.scale && data.scale.max_usd,
-    fixedMin: data.scale && data.scale.min_usd,
+    fixedMax: data.scale.max_usd,
+    fixedMin: data.scale.min_usd,
     unit: "$",
-    format: (v) => fmtMoney(v),
+    format: fmtMoney,
     tooltipExtra: moneyTooltipRows,
     emptyIcon: "coins",
     emptyText: "No cost data for this period yet.",
@@ -170,10 +166,7 @@ function drawMoneyHistory(data) {
   legend($("hist-legend"), chartLegend(data, MONEY_KEYS, { nowTs: opts.nowTs, cutoffTs: opts.cutoffTs, narrow: chartW < NARROW_CHART_PX, filled }));
 }
 
-/**
- * The energy chart. On a phone a month of paired bars gets too thin to read, so only solar is drawn
- * and home use moves into the tooltip.
- */
+/** On a phone the pairs of bars of a month are too thin to read: only solar is drawn, and home use is in the tooltip. */
 function drawEnergyHistory(data) {
   const all = energySeries(data);
   const opts = historyChartOptions(data);
@@ -184,7 +177,7 @@ function drawEnergyHistory(data) {
   const low = lowBuckets(data, opts.nowTs, opts.cutoffTs);
   const filled = columnChart($("hist-chart"), data.buckets, keys, {
     ...opts,
-    fixedMax: data.scale && data.scale.max_kwh,
+    fixedMax: data.scale.max_kwh,
     low,
     tooltipExtra: tight ? (b) => [homeRow(b), ...energyTooltipRows(b)] : energyTooltipRows,
     label: `${chartTitle(data.range, "energy")}, ${historyTitle(data)}`,
@@ -195,13 +188,12 @@ function drawEnergyHistory(data) {
 export const redraw = render;
 
 function stepHistory(direction) {
-  const target = state.history && state.history[direction];
+  const target = state.history?.[direction];
   if (!target) return;
   state.anchor = target;
   load().catch(reportLoadError);
 }
 
-/** Restore the saved unit and wire the range, unit and paging controls. */
 export function init() {
   state.histMode = loadHistMode();
   for (const button of document.querySelectorAll("#range-buttons button")) {

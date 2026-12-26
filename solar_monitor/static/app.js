@@ -1,7 +1,4 @@
-/**
- * Entry point: picks the view from the URL hash, refreshes it every minute, and re-fits it on resize.
- * Home's power numbers also follow live readings every few seconds while it is shown (live.js).
- */
+/** Entry point: shows the view that the address names, refreshes it every minute and fits it to the window. */
 
 import * as checkDialog from "./js/check-dialog.js";
 import { $ } from "./js/dom.js";
@@ -17,11 +14,14 @@ import { closePopover, hideTooltip, initOverlays, isPopoverOpen, placePopover, r
 const REFRESH_MS = 60_000;
 const RESIZE_SETTLE_MS = 150;
 const views = { home, history: historyView, panels };
-/** A timed refresh was skipped because an overlay was open; it runs as soon as the overlays close. */
+/** A refresh was skipped because a window or popover was open; it runs when they are closed. */
 let missedRefresh = false;
+/** The server has said which controls to show. Until then every refresh asks again. */
+let hasSession = false;
 
 async function refresh() {
   missedRefresh = false;
+  if (!hasSession) showSessionControls();
   try {
     await views[state.view].load();
   } catch (error) {
@@ -45,31 +45,25 @@ function showView(view) {
 
 function route() {
   const view = location.hash.slice(1);
-  showView(views[view] ? view : "home");
+  showView(Object.hasOwn(views, view) ? view : "home");
 }
 
 const overlayOpen = () => panelDialog.isOpen() || checkDialog.isOpen() || pgeDialog.isOpen() || isPopoverOpen();
 
-/** After an overlay closes (and no other one opened in its place), catch up on a skipped refresh. */
+/** Catch up on a skipped refresh, unless another window or popover opened in place of the one that closed. */
 function refreshIfMissed() {
   queueMicrotask(() => {
     if (missedRefresh && !document.hidden && !overlayOpen()) refresh();
   });
 }
 
-/**
- * After the PG&E window closes. When a pull or sign-in step ran in it (changed), Home's PG&E warnings may be
- * out of date, so the view refreshes now, or as soon as no other overlay is open; else only a skipped refresh runs.
- */
+/** changed: something was sent to PG&E from its window, so Home's PG&E warnings may be out of date. */
 function afterPgeWindow(changed) {
   if (changed) missedRefresh = true;
   refreshIfMissed();
 }
 
-/**
- * Show Troubleshoot when the server can run the connection test, and Check against PG&E when it has a
- * PG&E sign-in (Sign out shows by itself when sign-in is on). Live readings start when the server has them.
- */
+/** Show the footer's links for what this server can do, and start live readings when it has them. */
 async function showSessionControls() {
   try {
     const session = await getJSON("/api/session");
@@ -80,6 +74,7 @@ async function showSessionControls() {
     const version = $("app-version");
     version.textContent = session.version ? `Version ${session.version}` : "";
     version.hidden = !session.version;
+    hasSession = true;
   } catch (error) {
     console.warn(error);
   }
@@ -109,7 +104,6 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) refresh();
 });
 route();
-showSessionControls();
 setInterval(() => {
   if (document.hidden) return;
   if (overlayOpen()) missedRefresh = true;

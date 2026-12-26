@@ -1,7 +1,4 @@
-/**
- * Run by tests/test_pge.py with JavaScriptCore (jsc -m) in Los Angeles time: the check against PG&E's
- * warnings, as Home's warnings card lists them and as the "Check against PG&E" window words them.
- */
+/** Run by tests/test_pge.py with JavaScriptCore (jsc -m) in Los Angeles time: the warnings of the check against PG&E. */
 
 import { homeRows, statusWarnings } from "../../solar_monitor/static/js/pge-warnings.js";
 

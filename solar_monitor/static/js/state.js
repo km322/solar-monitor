@@ -1,6 +1,4 @@
-/** The one shared, mutable app state, plus the API fetch helpers and clocks that read it. */
-
-import { isNum } from "./format.js";
+/** The state the views share, the requests to the server, and the clocks that read that state. */
 
 export const state = {
   view: "home",
@@ -9,10 +7,7 @@ export const state = {
   metric: "today",
   histMode: "energy",
   now: null,
-  /**
-   * The newest good /api/live reading plus receivedAt (this browser's clock, ms), or null after a failure.
-   * Shown over now's power numbers while it is fresh and the newer one (live.js freshReading).
-   */
+  /** The newest live reading and receivedAt (this browser's clock, ms), or null. live.js says whether it still counts. */
   live: null,
   todayChart: null,
   history: null,
@@ -22,35 +17,30 @@ export const state = {
   lifetimeSince: undefined,
 };
 
-/** The server's X-Dashboard-Version from the first API answer; null until one arrives with it. */
+/** The version of the page's files, from the first answer that names it. */
 let dashboardVersion = null;
-/** True once a reload (or the move to the sign-in page) has started, so answers still in flight do not start another. */
-let reloading = false;
+/** The page is reloading or on its way to the sign-in page, so other answers must not start that again. */
+let leaving = false;
 
-/** Reload the page (once) when the server's dashboard files changed since this page loaded them. */
+/** Reload the page when the server has other page files than the ones it runs. */
 function checkVersion(response) {
   const version = response.headers.get("X-Dashboard-Version");
   if (!version) return;
   if (dashboardVersion === null) dashboardVersion = version;
-  else if (version !== dashboardVersion && !reloading) {
-    reloading = true;
+  else if (version !== dashboardVersion && !leaving) {
+    leaving = true;
     location.reload();
   }
 }
 
-/** Sign-in is on and this browser's session ended: open the sign-in page (once). */
+/** Open the sign-in page when this browser's session ended. */
 function checkSignedIn(response) {
-  if (response.status !== 401) return;
-  if (!reloading) {
-    reloading = true;
-    location.assign("/login");
-  }
+  if (response.status !== 401 || leaving) return;
+  leaving = true;
+  location.assign("/login");
 }
 
-/**
- * Fetch JSON. An error answer throws an Error carrying its HTTP status and, when the server
- * explained itself, its JSON body as `data` (for example {"error": "That code didn't work"}).
- */
+/** The JSON answer. An error answer throws an Error with its status and its JSON body (data), null without one. */
 async function requestJSON(url, options = {}) {
   const response = await fetch(url, { cache: "no-store", ...options });
   checkVersion(response);
@@ -64,35 +54,50 @@ async function requestJSON(url, options = {}) {
 
 export const getJSON = (url) => requestJSON(url);
 
-/**
- * Ask the server to do something: run the connection test, or pull from PG&E.
- * fields, when given, go as an application/x-www-form-urlencoded form.
- */
+/** Ask the server to do something. fields go as a form. */
 export const postJSON = (url, fields = null) => requestJSON(url, { method: "POST", body: fields && new URLSearchParams(fields) });
 
-/** Send a value as JSON, for the server to keep. */
+/** Send a value for the server to keep. */
 export const saveJSON = (url, value) => requestJSON(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(value) });
 
-/** Fetch a view's data together with a fresh /api/now; now is null when that second request fails. */
+/** A view's data and a fresh /api/now, which is null when only that one failed. */
 export async function fetchWithNow(url) {
   const [data, now] = await Promise.all([getJSON(url), getJSON("/api/now").catch(() => null)]);
   return { data, now };
 }
 
-/** Server clock (the API's "now"), falling back to the browser clock. */
-export function serverNow() {
-  return state.now && isNum(state.now.now) ? state.now.now : Date.now() / 1000;
+let lastLoad = 0;
+
+/**
+ * Show what fetchData gets, unless a load of any screen has started since: a slow old answer never replaces a newer one, and
+ * its error is dropped. done runs after the newest load, also when it failed.
+ */
+export async function loadLatest(fetchData, show, done = () => {}) {
+  const load = ++lastLoad;
+  const isLatest = () => load === lastLoad;
+  try {
+    const data = await fetchData();
+    if (isLatest()) show(data);
+  } catch (error) {
+    if (isLatest()) throw error;
+  } finally {
+    if (isLatest()) done();
+  }
 }
 
-/** Offline: the last reading's time, which cuts its bucket short. */
+/** The server's clock at its last answer, or this browser's before the first one. */
+export function serverNow() {
+  return state.now?.now ?? Date.now() / 1000;
+}
+
+/** While offline, the time of the last reading: it cuts its chart bucket short. */
 export function offlineCutoffTs() {
-  const now = state.now;
-  return now && now.state === "offline" && isNum(now.last_update) ? now.last_update : null;
+  return state.now?.state === "offline" ? state.now.last_update : null;
 }
 
 const HIST_MODE_KEY = "histMode";
 
-/** The History unit the family last chose ("energy" or "money"); storage can be unavailable. */
+/** The History unit chosen last ("energy" or "money"). The browser may not let the page store it. */
 export function loadHistMode() {
   try {
     if (localStorage.getItem(HIST_MODE_KEY) === "money") return "money";

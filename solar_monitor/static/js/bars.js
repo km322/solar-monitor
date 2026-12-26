@@ -1,8 +1,6 @@
 /**
- * Geometry of the column charts' bars, kept free of the DOM so tests/js can check it. Every piece of a bar
- * (its logged part, its part estimated from PG&E's hourly data, its stripes, the halo of a front bar) is drawn
- * from the same numbers: x and width on whole pixels, the zero line, the cut between the parts and the data end.
- * A segment runs from "from" (its end nearer the zero line) to "to"; only the data end is ever rounded.
+ * The geometry of the column charts' bars. A bar is made of segments that share their edges: {x, width, from, to, round,
+ * inset}, where "from" is the end nearer the zero line and only "to" can be rounded.
  */
 
 /** Corner radius at a bar's data end. */
@@ -15,11 +13,7 @@ const OUTLINE_PX = 1;
 const MIN_OUTLINE_W = 5;
 const MIN_OUTLINE_H = 4;
 
-/**
- * The SVG path of a segment: x to x + width, from "from" to "to", rounded at "to" when round, and shrunk by
- * inset on every side (an outline of twice that width then ends exactly at the segment's edges).
- * The radius is at most half the height and half the width, so the end at "from" always stays square.
- */
+/** The SVG path of a segment, shrunk by inset on every side so that an outline twice as wide ends at the segment's edges. */
 export function segmentPath({ x, width, from, to, round, inset = 0 }) {
   const dir = to < from ? -1 : 1;
   const x0 = x + inset;
@@ -33,9 +27,8 @@ export function segmentPath({ x, width, from, to, round, inset = 0 }) {
 }
 
 /**
- * How the bars of a bucket sit in its band, in whole pixels: the bar width, the gap, the group's width and,
- * when overlap draws the second series in front of the first, how far the front bar sits in from each side
- * (the same on both, so it is centered on the bar behind it).
+ * How the bars of a bucket sit in its band, in whole pixels. overlap: the second series is a narrower bar in front of the
+ * first, frontInset in from each of its sides.
  */
 export function barSlots(band, count, overlap, maxBar) {
   const slots = overlap ? 1 : count;
@@ -48,17 +41,13 @@ export function barSlots(band, count, overlap, maxBar) {
 export const groupX = (left, band, index, groupW) => Math.round(left + index * band + (band - groupW) / 2);
 
 /**
- * The pieces of one bar from the zero line (zero) to its data end (end), x to x + width. share: the part of
- * the value estimated from PG&E's hourly data (0 to 1), drawn at the data end. Returns null for a bar too thin
- * to draw, otherwise { own, filled, stripes, filledStripes, halo }, each a segment for segmentPath or null:
- * own, the logged part next to the zero line, rounded only when it reaches the data end;
- * filled, the PG&E part, from the cut to the data end, rounded there. The cut is on a whole pixel, so the
- * parts meet without a seam; a part that would be under half a pixel there is left to the other;
- * stripes (estimated), over the logged part only, the same shape (inside its outline, if it has one), or with
- * estCap a cap at its far end;
- * filledStripes, over the whole PG&E part: it is always an estimate, so it is always striped;
- * halo (front), a card-colored edge 1 px wide around a front bar, from the zero line, never below it.
- * partial: outline each part (inset), when it has room for one.
+ * The segments of the bar from zero (the zero line) to end, or null when it is too thin to draw:
+ * - own, the logged part, next to the zero line.
+ * - filled, the share (0 to 1) estimated from PG&E's hourly data, at the end. The two meet on a whole pixel, so there is no
+ *   seam, and a part under half a pixel is left to the other.
+ * - stripes over own when the bucket is estimated (with estCap only over its far end), filledStripes over filled.
+ * - halo, a card-colored edge around a front bar.
+ * partial: the parts with room for one get an outline.
  */
 export function barParts({ x, width, zero, end, share = 0, partial = false, estimated = false, estCap = false, front = false }) {
   const height = Math.abs(zero - end);

@@ -1,14 +1,10 @@
-/**
- * The check against PG&E's warnings, in one place for the "Check against PG&E" window and Home's warnings
- * card: when each one applies and its words. No DOM, so it also runs outside a browser (tests/js).
- */
+/** The warnings of the check against PG&E, for its window and for Home's warnings card: when each applies, and its words. */
 
 import { fmtRecent, fmtWhen, isNum, plural } from "./format.js";
 
 /**
- * Problems with the PG&E sign-in or the last pull, in the window's order. Each has a key, the window's
- * title, text and note (or null), and Home's short label and asOf (or null). The check can't run at all
- * while status.problem is set; that one has no Home label, because Home leaves the check out then.
+ * What is wrong with the PG&E sign-in or the last pull. The window shows title, text and note; Home shows label and asOf,
+ * and leaves out a warning without a label.
  */
 export function statusWarnings(status, nowTs) {
   const list = [];
@@ -49,10 +45,7 @@ export function statusWarnings(status, nowTs) {
   return list;
 }
 
-/**
- * Home's rows for the check against PG&E (/api/now's pge_check), each {key, name, label, asOf}: the hours
- * that don't match first, then the sign-in and pull warnings. None when the check is off or can't run.
- */
+/** Home's rows for /api/now's pge_check, which is null while the check is off or can't run. */
 export function homeRows(check, nowTs) {
   if (!check) return [];
   const rows = [];
