@@ -19,9 +19,12 @@ const RESIZE_SETTLE_MS = 150;
 const views = { home, history: historyView, panels };
 /** A timed refresh was skipped because an overlay was open; it runs as soon as the overlays close. */
 let missedRefresh = false;
+/** The server has said which controls to show; until then every refresh asks again. */
+let hasSession = false;
 
 async function refresh() {
   missedRefresh = false;
+  if (!hasSession) showSessionControls();
   try {
     await views[state.view].load();
   } catch (error) {
@@ -80,6 +83,7 @@ async function showSessionControls() {
     const version = $("app-version");
     version.textContent = session.version ? `Version ${session.version}` : "";
     version.hidden = !session.version;
+    hasSession = true;
   } catch (error) {
     console.warn(error);
   }
@@ -109,7 +113,6 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) refresh();
 });
 route();
-showSessionControls();
 setInterval(() => {
   if (document.hidden) return;
   if (overlayOpen()) missedRefresh = true;
