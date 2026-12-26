@@ -1,24 +1,11 @@
-"""SQLite storage for PVS readings.
+"""SQLite storage for PVS readings. All times are unix seconds (UTC).
 
-Every poll is stored three ways:
-
-* ``polls``: one row per attempt, with the raw responses (compressed) so data can
-  be re-derived if a firmware update changes field meanings. Raw bodies are
-  pruned after ``RAW_RETENTION_DAYS``; parsed rows are kept forever.
-* ``site``: whole-system power and the PVS's lifetime energy counters.
-* ``panel_readings`` / ``meter_readings``: per-device rows, deduplicated by
-  ``(serial, measurement time)`` because devices only refresh every 5 minutes.
-
-``utility_hours`` holds PG&E's own hourly meter data (the optional "Check against
-PG&E", see ``pge_sync``), one row per local clock hour. PG&E revises recent hours,
-so a pulled hour replaces the stored one (``upsert_utility_hours``).
-
-Home usage below ``NEGATIVE_HOME_KW`` (kW) is impossible: a home cannot use less than
-nothing, so a reading under it means a current sensor reads backwards (seen while the car
-charger runs). Readings just under zero are rounding and meter noise, hence the margin. The
-logger, the Home screen, the live feed and the Troubleshoot window all use this one value.
-
-All times are unix seconds (UTC).
+* ``polls``: one row per attempt, with the raw answers (compressed), so that readings can be worked out
+  again if a firmware update changes their meaning. The raw answers are kept ``RAW_RETENTION_DAYS``.
+* ``site``: the whole system's power and lifetime energy counters.
+* ``panel_readings`` and ``meter_readings``: one row per serial and measurement time, because the devices
+  only refresh every 5 minutes.
+* ``utility_hours``: PG&E's own hourly meter data (``pge_sync``), one row per local clock hour.
 """
 
 from __future__ import annotations
@@ -34,7 +21,10 @@ from .pvs import livedata_time, meter_role, parse_msmt, to_float
 
 RAW_RETENTION_DAYS = 30
 LIVEDATA_MAX_AGE = 20 * 60
+SITE_VALUES = ("pv_p", "net_p", "site_load_p", "ess_p", "soc", "pv_en", "net_en", "site_load_en", "ess_en")
+"""The columns of ``site`` that have the same name in the PVS's live data."""
 NEGATIVE_HOME_KW = -0.1
+"""Home usage below this is a current sensor reading backwards; between it and zero is meter noise."""
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -98,7 +88,7 @@ UTILITY_HOUR_FIELDS = ("start", "end", "net_kwh", "imported_kwh", "exported_kwh"
 
 
 def connect(path: Path) -> sqlite3.Connection:
-    """Open (and create if needed) the database. Safe to use from one thread per connection."""
+    """Open the database, made if needed. A connection is only for the thread that opened it."""
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, timeout=30)
     try:
@@ -126,7 +116,7 @@ def add_event(conn: sqlite3.Connection, ts: int, kind: str, detail: str = "") ->
 
 
 def poll_status(conn: sqlite3.Connection) -> dict | None:
-    """The newest poll (``ts``, ``ok``, ``error``) and when the newest good one was (None: no polls yet)."""
+    """The newest poll (``ts``, ``ok``, ``error``) and the time of the ``last_good`` one; None before any."""
     newest = conn.execute("SELECT ts, ok, error FROM polls ORDER BY ts DESC LIMIT 1").fetchone()
     if newest is None:
         return None
@@ -135,52 +125,31 @@ def poll_status(conn: sqlite3.Connection) -> dict | None:
 
 
 def site_values(livedata: dict[str, str], meters: list[dict[str, str]], poll_ts: int) -> dict | None:
-    """Build the whole-system row, preferring PVS livedata and falling back to the meters.
+    """The whole-system row: the PVS's live data while it is recent, otherwise worked out from the meters.
 
-    Livedata is used when its timestamp is recent; otherwise production comes from
-    the production meter and grid flow from the consumption meter, with home usage
-    computed as production + net grid flow.
+    With the meters, solar is the production meter, the grid the consumption meter, and home usage their sum.
     """
-
-    def live(name):
-        return to_float(livedata.get(f"/sys/livedata/{name}"))
-
+    live = {name: to_float(livedata.get(f"/sys/livedata/{name}")) for name in SITE_VALUES}
     pvs_time = livedata_time(livedata.get("/sys/livedata/time"))
-    if pvs_time and abs(poll_ts - pvs_time) <= LIVEDATA_MAX_AGE and live("pv_en") is not None:
-        return {
-            "source": "livedata",
-            "pvs_time": int(pvs_time),
-            "pv_p": live("pv_p"),
-            "net_p": live("net_p"),
-            "site_load_p": live("site_load_p"),
-            "ess_p": live("ess_p"),
-            "soc": live("soc"),
-            "pv_en": live("pv_en"),
-            "net_en": live("net_en"),
-            "site_load_en": live("site_load_en"),
-            "ess_en": live("ess_en"),
-        }
+    if pvs_time and abs(poll_ts - pvs_time) <= LIVEDATA_MAX_AGE and live["pv_en"] is not None:
+        return {"source": "livedata", "pvs_time": int(pvs_time), **live}
     roles = {meter_role(m): m for m in meters}
-    production = roles.get("production")
+    production, consumption = roles.get("production"), roles.get("consumption", {})
     if not production:
         return None
-    consumption = roles.get("consumption")
-    pv_p = to_float(production.get("p3phsumKw"))
+    pv_p, net_p = to_float(production.get("p3phsumKw")), to_float(consumption.get("p3phsumKw"))
     pv_en = to_float(production.get("netLtea3phsumKwh"))
-    net_p = to_float(consumption.get("p3phsumKw")) if consumption else None
-    net_en = to_float(consumption.get("netLtea3phsumKwh")) if consumption else None
+    net_en = to_float(consumption.get("netLtea3phsumKwh"))
     return {
+        **dict.fromkeys(SITE_VALUES),
         "source": "meters",
         "pvs_time": parse_msmt(production.get("msmtEps")),
         "pv_p": pv_p,
         "net_p": net_p,
         "site_load_p": pv_p + net_p if pv_p is not None and net_p is not None else None,
-        "ess_p": None,
-        "soc": None,
         "pv_en": pv_en,
         "net_en": net_en,
         "site_load_en": pv_en + net_en if pv_en is not None and net_en is not None else None,
-        "ess_en": None,
     }
 
 
@@ -191,7 +160,7 @@ def record_poll(
     readings: dict | None,
     error: str | None = None,
 ) -> dict:
-    """Store one poll (successful or not). Returns counts of new rows for logging."""
+    """Store one poll, good or failed. Returns how many ``panels`` and ``meters`` readings were new."""
     readings = readings or {}
     gateway = readings.get("gateway") or {}
     raw = zlib.compress(json.dumps(readings, sort_keys=True).encode()) if readings else None
@@ -208,22 +177,18 @@ def record_poll(
         ),
     )
     counts = {"panels": 0, "meters": 0}
-    if error:
-        conn.commit()
-        return counts
-
-    meters = readings.get("meters") or []
-    _insert_site(conn, ts, site_values(readings.get("livedata") or {}, meters, ts))
-    counts["meters"] = _insert_meters(conn, meters)
-    counts["panels"] = _insert_panels(conn, readings.get("inverters") or [])
+    if not error:
+        meters = readings.get("meters") or []
+        site = site_values(readings.get("livedata") or {}, meters, ts)
+        if site:
+            _insert_site(conn, ts, site)
+        counts["meters"] = _insert_meters(conn, meters)
+        counts["panels"] = _insert_panels(conn, readings.get("inverters") or [])
     conn.commit()
     return counts
 
 
-def _insert_site(conn: sqlite3.Connection, ts: int, site: dict | None) -> None:
-    """Store the whole-site reading for ``ts``, if there is one."""
-    if not site:
-        return
+def _insert_site(conn: sqlite3.Connection, ts: int, site: dict) -> None:
     conn.execute(
         "INSERT OR REPLACE INTO site (ts, source, pvs_time, pv_p, net_p, site_load_p, ess_p, soc,"
         " pv_en, net_en, site_load_en, ess_en) VALUES (:ts, :source, :pvs_time, :pv_p, :net_p,"
@@ -294,10 +259,8 @@ def _insert_panels(conn: sqlite3.Connection, inverters: list[dict[str, str]]) ->
 def _kept_if_missing(column: str) -> str:
     """Upsert SQL for ``column``: the pulled value, or the stored one when the pull lacks it.
 
-    opower quietly leaves out the cost (or the import/export split) when one of PG&E's
-    endpoints fails, so a pull can bring an hour back without them; that must not erase what
-    an earlier pull stored. The stored value is kept only while the hour's net is unchanged:
-    once PG&E revises the net, the old values no longer fit it.
+    opower leaves these out without a word when one of PG&E's endpoints fails. Once PG&E has revised the
+    hour's net, the stored value no longer fits it and is dropped.
     """
     return (
         f"{column} = CASE WHEN excluded.{column} IS NULL AND excluded.net_kwh IS utility_hours.net_kwh"
@@ -306,13 +269,11 @@ def _kept_if_missing(column: str) -> str:
 
 
 def upsert_utility_hours(conn: sqlite3.Connection, hours: Iterable[Mapping], fetched: int) -> None:
-    """Store PG&E hours (mappings with ``UTILITY_HOUR_FIELDS``), replacing any stored for the same start.
+    """Store PG&E hours (mappings with ``UTILITY_HOUR_FIELDS``), replacing those PG&E has revised.
 
-    ``net_kwh`` is import minus export (negative = sent out); ``imported_kwh``, ``exported_kwh``
-    and ``cost`` are None when PG&E does not publish them. A pull that lacks one of those three
-    for an hour whose net is unchanged keeps the stored value (``_kept_if_missing``).
+    ``net_kwh`` is import minus export. Fields PG&E does not publish are None or left out.
     """
-    rows = [{**{name: hour.get(name) for name in UTILITY_HOUR_FIELDS}, "fetched": fetched} for hour in hours]
+    rows = [{**dict.fromkeys(UTILITY_HOUR_FIELDS), **hour, "fetched": fetched} for hour in hours]
     kept = ", ".join(_kept_if_missing(column) for column in ("imported_kwh", "exported_kwh", "cost"))
     conn.executemany(
         "INSERT INTO utility_hours (start, end, net_kwh, imported_kwh, exported_kwh, cost, fetched)"
@@ -325,12 +286,7 @@ def upsert_utility_hours(conn: sqlite3.Connection, hours: Iterable[Mapping], fet
 
 
 def home_below_zero(conn: sqlite3.Connection, since: int) -> dict | None:
-    """Stored home usage readings below ``NEGATIVE_HOME_KW`` from ``since`` on, or None when there are none.
-
-    Returns ``count``, the ``lowest`` reading (kW) and ``last_ts``, the newest such reading's
-    time. The values are reported as stored, never corrected: they show a sensor fault.
-    ``site.ts`` is the table's primary key, so the time range is an index lookup.
-    """
+    """The readings below ``NEGATIVE_HOME_KW`` from ``since`` on: how many, the lowest (kW) and the last."""
     row = conn.execute(
         "SELECT COUNT(*), MIN(site_load_p), MAX(ts) FROM site WHERE ts >= ? AND site_load_p < ?",
         (since, NEGATIVE_HOME_KW),
@@ -341,10 +297,9 @@ def home_below_zero(conn: sqlite3.Connection, since: int) -> dict | None:
 
 
 def home_below_zero_started(conn: sqlite3.Connection, ts: int) -> float | None:
-    """The home usage stored for ``ts`` when it is below zero and the site row before it was not.
+    """The home usage stored for ``ts`` if it is the first of a run below ``NEGATIVE_HOME_KW``.
 
-    That is the start of an episode of backwards readings. It looks at the stored rows, not
-    at memory, so a logger restarted in the middle of an episode does not report it again.
+    The stored rows say so, so a logger restarted in the middle of a run does not report it again.
     """
     row = conn.execute("SELECT site_load_p FROM site WHERE ts = ?", (ts,)).fetchone()
     load = row[0] if row else None
@@ -370,11 +325,9 @@ def window_samples(
 ) -> list[tuple]:
     """Rows ``(time, *columns)`` with time in ``[start, end]``, plus neighbours, oldest first.
 
-    The ``PRIOR_SAMPLES`` rows before the window give the counter bad-read filter
-    a real previous value for the first sample inside it, and the one row after
-    lets the last interval be split across the window's end. ``where`` (with its
-    ``params``) narrows every part. ``table``, the column names and ``where`` are
-    pasted into the SQL, so they must be internal constants, never user input.
+    The ``PRIOR_SAMPLES`` rows before the window let the bad-read filter judge its first sample, and the row
+    after it lets the last interval be split at the window's end. ``table``, the column names and ``where``
+    become part of the SQL, so they must never come from a request.
     """
     selected = ", ".join((time_column, *columns))
     condition = f"{where} AND " if where else ""
@@ -394,7 +347,7 @@ def window_samples(
 
 
 def prune_raw(conn: sqlite3.Connection, now: int) -> None:
-    """Drop raw response bodies older than the retention window."""
+    """Drop the raw answers older than ``RAW_RETENTION_DAYS``."""
     cutoff = now - RAW_RETENTION_DAYS * 86400
     conn.execute("UPDATE polls SET raw = NULL WHERE ts < ? AND raw IS NOT NULL", (cutoff,))
     conn.commit()

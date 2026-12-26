@@ -10,7 +10,7 @@ from solar_monitor import api, roof, store
 from solar_monitor.config import PROJECT_ROOT
 from solar_monitor.dev import simulate
 from tests.helpers import LA, local_ts, private_to_this_user
-from tests.test_web import LOGIN, get, request, signin_form, start_server
+from tests.test_web import LOGIN, get, request, sign_in, start_server
 
 NOTHING = {"layout": None}
 JSON = {"Content-Type": "application/json"}
@@ -247,7 +247,7 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(get(base, "/api/roof")[0], 401)
         self.assertEqual(self.post(body(), base=base)[0], 401)
         self.assertEqual(self.saved(), NOTHING)
-        cookie = request(base, "POST", "/login", signin_form())[1]["Set-Cookie"].partition(";")[0]
+        cookie = sign_in(base)
         self.assertEqual(self.post(body(), {**JSON, "Cookie": cookie}, base)[0], 200)
         self.assertEqual(get(base, "/api/roof", headers={"Cookie": cookie})[0], 200)
 

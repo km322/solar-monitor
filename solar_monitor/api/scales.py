@@ -1,8 +1,4 @@
-"""Fixed chart axes, so flipping between periods never rescales a chart.
-
-Scales scan up to two years of counters, so each result is cached per database
-for ``SCALE_CACHE_SECONDS``.
-"""
+"""Fixed chart axes, so that going from one period to the next never rescales a chart."""
 
 from __future__ import annotations
 
@@ -19,6 +15,7 @@ SCALE_CACHE_SECONDS = 15 * 60
 SCALE_HISTORY_DAYS = 730
 PANEL_SCALE_DAYS = 30
 PANEL_RATED_KW = 0.32
+"""What a SunPower AC module is rated at, about."""
 SUNNY_DAY_HOURS = 6
 FULL_SUN_HOURS = {"day": 1, "month": SUNNY_DAY_HOURS, "year": SUNNY_DAY_HOURS * 31, "lifetime": 1700}
 SCALE_GRANULARITY = {"day": "day", "week": "month", "month": "month", "year": "year", "lifetime": "lifetime"}
@@ -28,10 +25,9 @@ _scale_cache_lock = threading.Lock()
 
 
 def _cached(conn: sqlite3.Connection, key: tuple, compute):
-    """Cache an expensive scale computation per database for ``SCALE_CACHE_SECONDS``.
+    """The result of ``compute``, which reads up to two years, kept for ``SCALE_CACHE_SECONDS``.
 
-    Keys include the date or the 15-minute slot, so the service would collect
-    new ones forever; expired entries are dropped whenever a new one is stored.
+    The keys change with the time, so expired results are dropped whenever a new one is stored.
     """
     database = conn.execute("PRAGMA database_list").fetchone()[2]
     full_key = (database, *key)
@@ -49,16 +45,10 @@ def _cached(conn: sqlite3.Connection, key: tuple, compute):
 
 
 def history_extent(conn: sqlite3.Connection, range_kind: str, tz: ZoneInfo, today: date) -> float | None:
-    """Fixed y-axis maximum (kWh) for this range kind.
+    """The most energy (kWh) of any bucket of this kind of chart in the last ``SCALE_HISTORY_DAYS`` days.
 
-    The maximum is the largest hourly (day view), daily (week and month views) or monthly
-    (year view) production or consumption ever logged (up to two years back),
-    so flipping between periods never rescales. For hourly and daily scales,
-    estimated gap buckets are ignored because one catch-up lump could dominate.
-
-    The maximum never drops below what the panels can make in a sunny hour, day,
-    month or year (``system_floor_kwh``), so the scale is already full size while
-    only a few days are logged instead of growing for weeks.
+    An estimated hour or day is left out: it can hold the energy of a whole outage. The result is at least
+    ``system_floor_kwh``, so that a new install doesn't start with a tiny scale.
     """
 
     def compute():
@@ -74,7 +64,7 @@ def history_extent(conn: sqlite3.Connection, range_kind: str, tz: ZoneInfo, toda
             b.values[series]
             for b in counted
             for series in ("production", "consumption")
-            if b.values.get(series) is not None
+            if series in b.values
         ]
         if not values:
             return None
@@ -84,23 +74,14 @@ def history_extent(conn: sqlite3.Connection, range_kind: str, tz: ZoneInfo, toda
 
 
 def system_floor_kwh(conn: sqlite3.Connection, granularity: str) -> float:
-    """Energy all panels on the roof make at full output over one bucket of ``granularity``.
-
-    Uses ``PANEL_RATED_KW`` per panel (SunPower AC modules are rated about 320 W)
-    and typical full-sun hours per bucket. A replaced microinverter's old serial
-    is not counted (see ``common.panel_numbers``). Zero when no panels are known.
-    """
+    """What all panels on the roof make at their rating in a sunny hour, day, month or year."""
     return len(panel_numbers(conn)) * PANEL_RATED_KW * FULL_SUN_HOURS[granularity]
 
 
 def panel_scale(conn: sqlite3.Connection, tz: ZoneInfo, now_ts: int) -> dict:
-    """Fixed references for panel visuals and charts over the last ``PANEL_SCALE_DAYS`` days.
+    """The most power and the best day (without outages) of any one panel in ``PANEL_SCALE_DAYS`` days.
 
-    ``power_w_max``: highest single-panel power seen. ``daily_kwh_max``: best
-    single-panel day (gap intervals excluded), so a cloudy day looks dim and a
-    weak panel stands out against a stable reference. Neither drops below one
-    panel's rating (power) or a sunny day at that rating (energy), so a new
-    install or a night start does not make a tiny output look like a full one.
+    They are at least a panel's rating and a sunny day at it, so that a tiny output never looks big.
     """
 
     def compute():

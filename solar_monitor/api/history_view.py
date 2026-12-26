@@ -22,14 +22,10 @@ def history(
     today: date,
     household: billing.Household | None = None,
 ) -> dict:
-    """Chart data for one range (day/week/month/year/lifetime) containing ``anchor``.
+    """The chart of the range that contains ``anchor``; with a ``household``, also in dollars.
 
-    With a ``household`` (PG&E plan details), buckets and totals also carry
-    estimated savings in dollars. A bucket is ``complete`` when readings cover all
-    of it: not before or during the first reading, an outage that PG&E's data has
-    not filled, or a data source switch, and not still in progress. ``filled`` holds
-    the kWh of each series that came from filling an outage with PG&E's hourly data
-    (``outage_fill``), already counted in the bucket's values, or None without any.
+    A bucket is ``complete`` when readings, or an outage filled with PG&E's data, cover all of it. ``filled``
+    is the part of its values that came from filling an outage.
     """
     first = first_site_ts(conn)
     buckets = make_buckets(range_kind, anchor, tz, local_date(first, tz).year if first else None)
@@ -70,11 +66,7 @@ def _bucket_json(bucket: Bucket, covered_seconds: int) -> dict:
 def _neighbours(
     range_kind: str, anchor: date, tz: ZoneInfo, today: date, first_ts: int | None
 ) -> tuple[str | None, str | None]:
-    """Anchors of the previous and next ranges.
-
-    None for lifetime, for a previous range that ends before the first reading
-    (or with no readings at all), and for a next range that starts after today.
-    """
+    """The dates that open the previous and next ranges, None where there is nothing to show."""
     if range_kind == "lifetime":
         return None, None
     previous = shift_anchor(range_kind, anchor, -1)
@@ -94,7 +86,7 @@ def _add_money(
     tz: ZoneInfo,
     buckets: list[Bucket],
 ) -> None:
-    """Add dollars to each bucket, the totals and the scale, unless money cannot be estimated."""
+    """Add dollars to each bucket, the totals and the scale, if they can be estimated."""
     money = safe_money(lambda: billing.bucket_money(conn, household, tz, buckets))
     if not money:
         return

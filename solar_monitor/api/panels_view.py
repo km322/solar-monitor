@@ -1,14 +1,14 @@
 """GET /api/panels and /api/panels/<serial>: per-panel status, energy and detail.
 
-Panel status thresholds are our own (the SunStrong app's logic is in the cloud).
-A panel is judged against the whole fleet: only while the system is producing,
-after a sunrise grace period, and against its peers' output.
+The limits a panel is judged by are our own: the SunStrong app does that in the cloud.
 """
 
 from __future__ import annotations
 
+import itertools
 import sqlite3
 import statistics
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
@@ -53,24 +53,18 @@ class Fleet:
 
 
 def is_fresh(newest_msmt: int, msmt: int) -> bool:
-    """True if a panel reading is recent compared with the newest panel reading."""
+    """Whether a panel's reading is recent, compared with the newest of any panel."""
     return newest_msmt - msmt <= PANEL_FRESH_SECONDS
 
 
 def panel_status(
     panel: sqlite3.Row | dict, fleet: Fleet, *, produced_last_day: bool, today_kwh: float | None
 ) -> str:
-    """Status color for one panel (see docs/research-brief.md section 3).
+    """The status color of one panel (docs/research-brief.md, section 3).
 
-    Checked in order: unknown (the logger is offline), resting (no sun), orange
-    (silent for over 48 hours), sunrise grace, grey (silent), idle while peers
-    produce, and otherwise green. Microinverters report only in daylight and
-    come online one by one, hence the grace hour, which holds back new alarms
-    but keeps a known fault: a fresh panel that made nothing for a day of
-    sunshine stays red. ``produced_last_day`` means the panel made energy during
-    the last 24 hours of producing time (or there is not yet that much history,
-    or no baseline to measure it), so red needs a full day of sunshine with no
-    output. ``today_kwh`` None (no baseline yet) is unknown, not zero.
+    Microinverters report only in daylight and come online one by one, so the first hour of sun raises no
+    new alarm, though a known fault stays. ``produced_last_day`` is False only once a panel is known to have
+    made nothing in the last 24 hours of sunshine.
     """
     if not fleet.site_fresh:
         return "unknown"
@@ -95,12 +89,7 @@ def panel_status(
 
 
 def panels(conn: sqlite3.Connection, tz: ZoneInfo, now_ts: int) -> dict:
-    """Per-panel cards for the Panels screen.
-
-    Each panel keeps a stable number (see ``common.panel_numbers``) so "Panel 5"
-    always means the same physical panel, even after its microinverter is
-    replaced; a replaced serial gets no card. Cards are sorted by the UI.
-    """
+    """The Panels screen: one card for each panel on the roof now, which the page sorts."""
     numbers = panel_numbers(conn)
     rows = [row for row in _panel_latest(conn) if row["sn"] in numbers]
     latest_site = conn.execute("SELECT ts, pv_p FROM site ORDER BY ts DESC LIMIT 1").fetchone()
@@ -117,16 +106,12 @@ def panels(conn: sqlite3.Connection, tz: ZoneInfo, now_ts: int) -> dict:
         }
     fleet, today_energy = _fleet(conn, rows, latest_site, tz, now_ts)
     red_start = _red_window_start(conn) if fleet.producing else None
-    red_energy = _panel_energy(conn, red_start, now_ts) if red_start else {}
+    made_nothing = set()
+    if red_start is not None:
+        red_energy = _panel_energy(conn, red_start, now_ts)
+        made_nothing = {sn for sn, (kwh, _) in red_energy.items() if kwh <= NO_ENERGY_KWH}
     cards = [
-        _card(
-            row,
-            fleet,
-            numbers[row["sn"]],
-            today_energy.get(row["sn"], (None, False))[0],
-            red_energy.get(row["sn"], (None, False))[0],
-            red_start,
-        )
+        _card(row, fleet, numbers[row["sn"]], today_energy[row["sn"]][0], row["sn"] not in made_nothing)
         for row in rows
     ]
     scale = panel_scale(conn, tz, now_ts)
@@ -148,10 +133,9 @@ def _fleet(
     tz: ZoneInfo,
     now_ts: int,
 ) -> tuple[Fleet, dict[str, tuple[float | None, bool]]]:
-    """The fleet snapshot each panel is judged against, plus every panel's energy today.
+    """What each panel is judged against, and every panel's energy today.
 
-    The system counts as producing only while the site reading is fresh, solar is
-    above ``PRODUCING_KW`` and at least half the panels have reported recently.
+    The system is producing only while at least half the panels report: at dusk most fall silent at once.
     """
     site_fresh = latest_site is not None and now_ts - latest_site["ts"] <= STALE_SITE_SECONDS
     newest = max(r["msmt"] for r in rows)
@@ -163,9 +147,7 @@ def _fleet(
         and len(fresh_rows) * 2 >= len(rows)
     )
     today_energy = _panel_energy(conn, midnight(local_date(now_ts, tz), tz), now_ts)
-    known_today = [
-        kwh for kwh, _ in (today_energy.get(r["sn"], (None, False)) for r in rows) if kwh is not None
-    ]
+    known_today = [today_energy[r["sn"]][0] for r in rows if r["sn"] in today_energy]
     fleet = Fleet(
         now_ts=now_ts,
         newest_msmt=newest,
@@ -179,51 +161,33 @@ def _fleet(
 
 
 def _card(
-    row: sqlite3.Row,
-    fleet: Fleet,
-    number: int,
-    today_kwh: float | None,
-    red_kwh: float | None,
-    red_start: int | None,
+    row: sqlite3.Row, fleet: Fleet, number: int, today_kwh: float | None, produced_last_day: bool
 ) -> dict:
-    """One panel's card: its latest power, energy today and status."""
-    status = panel_status(
-        row,
-        fleet,
-        produced_last_day=red_start is None or red_kwh is None or red_kwh > NO_ENERGY_KWH,
-        today_kwh=today_kwh,
-    )
     reporting_now = fleet.site_fresh and fleet.producing and is_fresh(fleet.newest_msmt, row["msmt"])
     return {
         "sn": row["sn"],
         "number": number,
         "power_w": precise_watts((row["p_kw"] or 0.0) * 1000) if reporting_now else 0,
         "today_kwh": precise(today_kwh),
-        "status": status,
+        "status": panel_status(row, fleet, produced_last_day=produced_last_day, today_kwh=today_kwh),
     }
 
 
 def panel_detail(conn: sqlite3.Connection, sn: str, tz: ZoneInfo, now_ts: int) -> dict | None:
-    """One panel: daily kWh for the last ``DETAIL_DAYS`` days and today's power curve.
+    """One panel: the energy of the last ``DETAIL_DAYS`` days and today's power curve.
 
-    The average spreads the full days' energy over every full day since the
-    panel was first seen while the logger was running, so a day the panel was
-    silent (its energy arrives later as an estimated lump, or never) does not
-    inflate it, and a day the logger was off does not count as zero.
+    The average is over the whole days since the panel was first seen that ``_counts`` accepts.
     """
     panel = conn.execute("SELECT sn, model, first_seen FROM panels WHERE sn = ?", (sn,)).fetchone()
     if panel is None:
         return None
     today = local_date(now_ts, tz)
-    energy = {}
-    for offset in range(DETAIL_DAYS, -1, -1):
-        day = today - timedelta(days=offset)
-        energy[day] = _panel_energy(conn, midnight(day, tz), min(end_of_day(day, tz), now_ts), sn).get(
-            sn, (None, False)
-        )
-    recent_days = [today - timedelta(days=offset) for offset in range(DETAIL_DAYS - 1, -1, -1)]
+    days = [today - timedelta(days=offset) for offset in range(DETAIL_DAYS, -1, -1)]
+    energy = {
+        day: _panel_energy(conn, midnight(day, tz), min(end_of_day(day, tz), now_ts), sn)[sn] for day in days
+    }
     first_day = local_date(panel["first_seen"], tz)
-    full_days = [today - timedelta(days=offset) for offset in range(DETAIL_DAYS, 0, -1)]
+    full_days = days[:-1]
     counted = [day for day in full_days if day > first_day and _counts(conn, sn, tz, energy, full_days, day)]
     known = [energy[day][0] for day in counted if energy[day][0] is not None]
     readings = conn.execute(
@@ -238,7 +202,7 @@ def panel_detail(conn: sqlite3.Connection, sn: str, tz: ZoneInfo, now_ts: int) -
         "sn": sn,
         "model": panel["model"],
         "last_report": latest["msmt"] if latest else None,
-        "daily": [_day_json(day, *energy[day]) for day in recent_days],
+        "daily": [_day_json(day, *energy[day]) for day in days[1:]],
         "seven_day_average_kwh": precise(sum(known) / len(counted)) if counted else None,
         "scale": panel_scale(conn, tz, now_ts),
         "today_curve": curve,
@@ -261,12 +225,10 @@ def _counts(
     full_days: list[date],
     day: date,
 ) -> bool:
-    """True if ``day`` belongs in the panel's average.
+    """Whether ``day`` belongs in the panel's average.
 
-    A day with no panel energy counts when the panel was really silent (the
-    logger stored whole-system readings that day) or when its energy arrived in
-    the next day with data, measured from a reading before the gap. A day the
-    logger was off with nothing recovered later is left out, not counted as zero.
+    A day without energy counts when the panel was silent while the logger ran, or when its energy arrived
+    with the next day that has data. A day the logger was off and nothing was recovered is left out.
     """
     if energy[day][0] is not None:
         return True
@@ -304,9 +266,8 @@ def panel_samples(
 ) -> dict[str, list[tuple[int, float | None, float | None]]]:
     """``{serial: [(time, lifetime kWh, kW), ...]}`` between ``start`` and ``end``, oldest first.
 
-    Up to ``PRIOR_SAMPLES`` readings from the previous few days come before them, to give
-    each panel a baseline and a reference for the bad-read filter. ``CROSS JOIN`` makes
-    SQLite look the readings up panel by panel; it would read the whole history otherwise.
+    Up to ``PRIOR_SAMPLES`` readings from the days before give each panel something to measure from.
+    ``CROSS JOIN`` makes SQLite look the readings up panel by panel instead of reading the whole history.
     """
     where_sn = "WHERE p.sn = ?" if sn else ""
     params_sn = (sn,) if sn else ()
@@ -331,41 +292,33 @@ def panel_samples(
 
 def _panel_energy(
     conn: sqlite3.Connection, start: int, end: int, sn: str | None = None
-) -> dict[str, tuple[float | None, bool]]:
-    """``{serial: (kWh or None, estimated)}`` between ``start`` and ``end`` from lifetime counters.
+) -> defaultdict[str, tuple[float | None, bool]]:
+    """``{serial: (kWh, estimated)}`` between ``start`` and ``end`` from lifetime counters.
 
-    kWh is None when the panel has no reading inside the window (a gap, not zero)
-    or no earlier reading to measure from (its first reading).
+    A panel with no reading in the window, or no earlier one to measure from, is not in it: its energy is
+    unknown rather than zero, and looking it up gives ``(None, False)``.
     """
-    result: dict[str, tuple[float | None, bool]] = {}
+    result: defaultdict[str, tuple[float | None, bool]] = defaultdict(lambda: (None, False))
     for panel_sn, samples in panel_samples(conn, start, end, sn).items():
-        if samples[-1][0] < start:
-            result[panel_sn] = (None, False)
-            continue
         deltas = counter_deltas([(t, lifetime) for t, lifetime, _ in samples], True, PANEL_MAX_KW)
-        if not deltas:
-            result[panel_sn] = (None, False)
-            continue
-        bucket = Bucket(start, end + 1, "")
-        distribute(deltas, [bucket], "energy")
-        result[panel_sn] = (bucket.values.get("energy", 0.0), bucket.estimated)
+        if deltas and samples[-1][0] >= start:
+            bucket = Bucket(start, end + 1, "")
+            distribute(deltas, [bucket], "energy")
+            result[panel_sn] = (bucket.values.get("energy", 0.0), bucket.estimated)
     return result
 
 
 def _red_window_start(conn: sqlite3.Connection) -> int | None:
-    """Start of the most recent 24 hours of producing time (None if there is less history).
+    """Start of the most recent 24 hours of producing time, or None with less history.
 
-    Each producing site reading counts the time since the reading before it (at
-    most ``GAP_SECONDS``, so an outage is not counted whole), so the window is the
-    same whatever the poll interval.
+    A producing reading counts the time since the one before it, but at most ``GAP_SECONDS``, so that an
+    outage is not counted whole.
     """
     producing = 0
-    newer_pv = None
-    newer_ts = None
-    for ts, pv in conn.execute("SELECT ts, pv_p FROM site ORDER BY ts DESC"):
+    newest_first = conn.execute("SELECT ts, pv_p FROM site ORDER BY ts DESC")
+    for (newer_ts, newer_pv), (ts, _) in itertools.pairwise(newest_first):
         if newer_pv is not None and newer_pv > PRODUCING_KW:
             producing += min(newer_ts - ts, GAP_SECONDS)
             if producing >= RED_AFTER_SECONDS:
                 return ts
-        newer_ts, newer_pv = ts, pv
     return None

@@ -1,32 +1,27 @@
-"""Turn lifetime energy counters into energy per hour/day/month/year.
+"""Turn lifetime energy counters into energy per hour, day, month or year.
 
-The PVS reports cumulative counters (lifetime kWh). Energy over a period is the
-change in a counter, so a Wi-Fi outage loses only the timeline, not the total:
+Energy over a period is the change in a counter (lifetime kWh), so an outage loses only when the energy
+flowed, not how much:
 
-* Between two samples at most ``GAP_SECONDS`` apart, the change is spread over
-  the buckets the interval overlaps, in proportion to time. This covers the
-  PVS's nightly reboot (about 10 minutes, so 15-20 minutes between readings).
-* Across a longer gap, the whole change is put in the bucket where the data
-  resumes and that bucket is flagged ``estimated``. Gaps are never zero-filled.
-  With ``spread_gaps`` (used for money, so energy is priced at the hours it
-  most likely flowed) the change is instead spread in proportion to time like a
-  normal interval, and every bucket it touches is flagged ``estimated``.
-* For counters that only go up (production, home usage, panel lifetime):
+* Between two samples at most ``GAP_SECONDS`` apart, the change is spread over the buckets by time. That
+  covers the PVS's nightly reboot, which leaves 15 to 20 minutes between readings.
+* The change across a longer gap goes to the bucket where the data resumes, flagged ``estimated``. With
+  ``spread_gaps`` (for money, which depends on the hour) it is spread by time, and every bucket is flagged.
+* For counters that only go up:
 
-  - a dip below 10% of the last good value that then jumps back to within 10% of
-    it is a run of bad reads and is skipped (however many samples it lasts),
-  - a drop that stays or climbs back step by step is a counter reset: no energy
-    across the reset,
-  - tiny decreases (float jitter) count as zero,
-  - an increase faster than ``max_kw`` (an impossible rate) is discarded:
-    ``SITE_MAX_KW`` for whole-system counters, ``PANEL_MAX_KW`` for one panel.
-* Counter series are split wherever the data source changes (PVS livedata vs
-  meters), because the two can differ by a constant offset.
+  - a dip below 10% of the last good value that jumps back to within 10% of it is a run of bad reads,
+    which is skipped,
+  - any other drop is a counter reset, with no energy across it,
+  - a tiny decrease (float jitter) counts as zero,
+  - an increase faster than ``max_kw`` can't be real and is dropped.
+* The PVS's live data and its meters can differ by a constant offset, so a series is split where its source
+  changes.
 """
 
 from __future__ import annotations
 
 import bisect
+import itertools
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -44,10 +39,9 @@ RANGES = ("day", "week", "month", "year", "lifetime")
 
 @dataclass
 class Bucket:
-    """One time slot of a chart, with energy totals per series (kWh).
+    """One time slot of a chart, with the energy of each series (kWh).
 
-    ``filled`` holds the part of each series' value that came from filling a logger outage
-    with PG&E's hourly data (``outage_fill``): an estimate, already counted in ``values``.
+    ``filled`` is the part of ``values`` that came from filling an outage (``outage_fill``).
     """
 
     start: int
@@ -60,7 +54,7 @@ class Bucket:
 
 
 def clean_samples(samples: list[tuple[int, float | None]], monotonic: bool) -> list[tuple[int, float]]:
-    """Drop missing values and, for monotonic counters, runs of bad reads (see module docstring)."""
+    """The samples without missing values and, for a counter that only goes up, without runs of bad reads."""
     points = [(t, v) for t, v in samples if v is not None]
     if not monotonic:
         return points
@@ -90,14 +84,9 @@ def counter_deltas(
     monotonic: bool,
     max_kw: float,
 ) -> list[tuple[int, int, float]]:
-    """Return ``(t0, t1, kWh)`` for each pair of consecutive good samples.
-
-    ``max_kw`` caps the believable average power of an interval; faster increases
-    are bad data and are dropped.
-    """
-    points = clean_samples(samples, monotonic)
+    """``(t0, t1, kWh)`` for each pair of consecutive good samples."""
     deltas = []
-    for (t0, v0), (t1, v1) in zip(points, points[1:], strict=False):
+    for (t0, v0), (t1, v1) in itertools.pairwise(clean_samples(samples, monotonic)):
         if t1 <= t0:
             continue
         delta = v1 - v0
@@ -113,14 +102,8 @@ def counter_deltas(
 
 def split_by_source(samples: list[tuple[int, float | None, str]]) -> list[list[tuple[int, float | None]]]:
     """Split ``(t, value, source)`` samples into runs that share one data source."""
-    runs: list[list[tuple[int, float | None]]] = []
-    previous = object()
-    for t, value, source in samples:
-        if source != previous:
-            runs.append([])
-            previous = source
-        runs[-1].append((t, value))
-    return runs
+    runs = itertools.groupby(samples, key=lambda sample: sample[2])
+    return [[(t, value) for t, value, _ in run] for _, run in runs]
 
 
 def distribute(
@@ -130,13 +113,13 @@ def distribute(
     gap_seconds: int = GAP_SECONDS,
     spread_gaps: bool = False,
 ) -> None:
-    """Add each interval's energy into the overlapping buckets (see module docstring)."""
+    """Add each interval's energy to the buckets it overlaps, as the module docstring says."""
     starts = [b.start for b in buckets]
     for t0, t1, delta in deltas:
         gap = t1 - t0 > gap_seconds
         if gap and not spread_gaps:
             index = bisect.bisect_right(starts, t1 - 1) - 1
-            if 0 <= index < len(buckets) and t1 <= buckets[index].end:
+            if index >= 0 and t1 <= buckets[index].end:
                 bucket = buckets[index]
                 bucket.values[series] = bucket.values.get(series, 0.0) + delta
                 bucket.has_data = True
@@ -163,7 +146,7 @@ def midnight(day: date, tz: ZoneInfo) -> int:
 
 
 def end_of_day(day: date, tz: ZoneInfo) -> int:
-    """Last second of a local day (23 or 25 hours long on daylight-saving days)."""
+    """The last second of a local day, which can be 23 or 25 hours long."""
     return midnight(day + timedelta(days=1), tz) - 1
 
 
@@ -173,24 +156,21 @@ def local_date(ts: float, tz: ZoneInfo) -> date:
 
 
 def long_date(day: date) -> str:
-    """A date such as ``November 5, 2026`` (``%-d``, a day without its zero, does not exist on Windows)."""
+    """A date such as ``November 5, 2026``. Windows has no ``%-d`` for a day without its zero."""
     return f"{day:%B} {day.day}, {day.year}"
 
 
 def add_months(day: date, months: int) -> date:
-    """The first day of the month ``months`` after (or before, if negative) ``day``'s month."""
+    """The first day of the month ``months`` after ``day``'s."""
     index = day.year * 12 + day.month - 1 + months
     return date(index // 12, index % 12 + 1, 1)
 
 
 def make_buckets(range_kind: str, anchor: date, tz: ZoneInfo, first_year: int | None = None) -> list[Bucket]:
-    """Build chart buckets in local time for a range containing ``anchor``.
+    """The buckets of the range that contains ``anchor``, in local time.
 
-    * ``day``: 24 hourly buckets (23 or 25 on daylight-saving days).
-    * ``week``: Sunday to Saturday, daily.
-    * ``month``: each day of the month.
-    * ``year``: each month.
-    * ``lifetime``: each year from ``first_year`` to ``anchor``'s year.
+    ``day`` gives hours, ``week`` (from Sunday) and ``month`` days, ``year`` months, and ``lifetime`` the
+    years from ``first_year`` to ``anchor``'s.
     """
     if range_kind == "day":
         end = midnight(anchor + timedelta(days=1), tz)
@@ -225,11 +205,7 @@ def make_buckets(range_kind: str, anchor: date, tz: ZoneInfo, first_year: int | 
 
 
 def span_buckets(range_kind: str, first_day: date, last_day: date, tz: ZoneInfo) -> list[Bucket]:
-    """The buckets of every ``range_kind`` range from the one containing ``first_day`` to ``last_day``'s.
-
-    ``day`` gives hours, ``month`` days, ``year`` months and ``lifetime`` years,
-    exactly as ``make_buckets`` would for each range in turn.
-    """
+    """The buckets ``make_buckets`` gives for every range from ``first_day``'s to ``last_day``'s, in turn."""
     buckets: list[Bucket] = []
     if range_kind == "day":
         day = first_day
@@ -256,13 +232,11 @@ def _day_bucket(day: date, tz: ZoneInfo, label: str) -> Bucket:
 
 
 def shift_anchor(range_kind: str, anchor: date, steps: int) -> date:
-    """Move the anchor date by whole ranges (for previous/next navigation)."""
+    """The date ``steps`` whole days, weeks, months or years after ``anchor``."""
     if range_kind == "day":
         return anchor + timedelta(days=steps)
     if range_kind == "week":
         return anchor + timedelta(weeks=steps)
     if range_kind == "month":
         return add_months(anchor, steps)
-    if range_kind == "year":
-        return date(anchor.year + steps, 1, 1)
-    return anchor
+    return date(anchor.year + steps, 1, 1)

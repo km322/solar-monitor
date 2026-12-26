@@ -175,6 +175,14 @@ class StatusSentenceTests(unittest.TestCase):
         self.assertIn("exporting to the grid", status_sentence(3.0, -2.0, None))
         self.assertIn("start again when the sun is up", status_sentence(0.0, None, None))
 
+    def test_solar_alone_and_no_grid_reading(self):
+        balanced = power_now(3.0, 0.05, 3.05)
+        self.assertEqual(balanced["message"], "Solar is powering your home.")
+        self.assertEqual((balanced["grid_kw"], balanced["grid_direction"]), (0.05, "idle"))
+        no_grid = power_now(3.0, None, None)
+        self.assertEqual(no_grid["message"], "Your panels are producing power.")
+        self.assertEqual((no_grid["grid_kw"], no_grid["grid_direction"]), (None, None))
+
     def test_the_threshold_comes_from_the_store(self):
         with mock.patch.object(store, "NEGATIVE_HOME_KW", -1.0):
             self.assertEqual(status_sentence(0.0, 0.5, -0.5), self.RESTING_BUYING)
@@ -784,6 +792,12 @@ class HistoryMoneyTests(DatabaseTestCase):
                 {key: bucket[key] for key in billing.BUCKET_MONEY_KEYS},
                 dict.fromkeys(billing.BUCKET_MONEY_KEYS),
             )
+
+    def test_a_failing_money_estimate_leaves_the_energy_alone(self):
+        energy = api.history(self.conn, "day", self.DAY, LA, self.DAY)
+        failing = mock.patch("solar_monitor.billing.bucket_money", side_effect=RuntimeError("boom"))
+        with failing, self.assertLogs("solar_monitor.api", "ERROR"):
+            self.assertEqual(self.history("day"), energy)
 
     def test_history_money_scale_fits_the_period(self):
         data = self.history("day")
