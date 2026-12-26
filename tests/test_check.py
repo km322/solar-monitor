@@ -1,4 +1,4 @@
-"""End-to-end tests of the connection-test command."""
+"""The connection test, as the command prints it and as the dashboard gets it."""
 
 import io
 import ipaddress
@@ -23,17 +23,17 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
 def digits_hidden(text: str) -> str:
-    """Output with every run of digits (ports, times, readings) shown as 9, so only the layout is compared."""
+    """``text`` with every number as 9, so that only the layout is compared."""
     return re.sub(r"\d+", "9", text)
 
 
 def expected_output(name: str) -> str:
-    """What the command printed when its layout was last changed on purpose, with the digits hidden."""
+    """What the command printed when its layout was last changed on purpose."""
     return (FIXTURES / name).read_text(encoding="utf-8")
 
 
 def run_check(*argv: str) -> tuple[int, str]:
-    """Run the command with no config file, no .env and no PVS or billing variables."""
+    """Run the command without any settings but ``argv``."""
     with tempfile.TemporaryDirectory() as tmp, clean_environment():
         config = str(Path(tmp) / "missing.toml")
         out = io.StringIO()
@@ -84,9 +84,11 @@ class CheckCommandTests(unittest.TestCase):
         self.assertIn("at least its last 5 characters", output, output)
 
     def test_invalid_address_is_a_clear_failure(self):
-        code, output = run_check("--host", "192.168.1.50:abc", "--serial", OTHER_SERIAL)
-        self.assertEqual(code, 1, output)
-        self.assertIn("invalid port", output, output)
+        for host, problem in (("192.168.1.50:abc", "invalid port"), ("192.168.1..50", "invalid address")):
+            with self.subTest(host=host):
+                code, output = run_check("--host", host, "--serial", OTHER_SERIAL)
+                self.assertEqual(code, 1, output)
+                self.assertIn(problem, output, output)
 
     def test_address_with_a_trailing_comment_is_invalid_not_a_network_problem(self):
         code, output = run_check("--host", "192.168.1.50\t# the PVS", "--serial", OTHER_SERIAL)
@@ -123,6 +125,27 @@ class CheckCommandTests(unittest.TestCase):
         self.assertNotIn(PRACTICE_PASSWORD, output, output)
         self.assertNotIn(OTHER_SERIAL, output, output)
         self.assertNotIn("GUEST network", output, output)
+
+    def test_a_scan_that_finds_the_pvs_tests_it_and_shows_its_mac_address(self):
+        """MAC addresses are documentation values (RFC 7042)."""
+        for configured, expected in (
+            ("", "OK    MAC address 00:00:5e:00:53:01 (put it in PVS_MAC in .env)"),
+            ("00-00-5E-00-53-01", "OK    MAC address 00:00:5e:00:53:01\n"),
+            ("00:00:5e:00:53:02", "WARN  This PVS's MAC address is 00:00:5e:00:53:01, not PVS_MAC"),
+        ):
+            with (
+                self.subTest(configured=configured),
+                MockPVS() as pvs,
+                mock.patch.object(discover, "local_network", return_value=HOME_NETWORK),
+                mock.patch.object(discover, "find_pvs", return_value=[(pvs.address, {}, True)] * 2),
+                mock.patch.object(discover, "arp_table", return_value={"127.0.0.1": "00:00:5e:00:53:01"}),
+                mock.patch.object(check, "load_settings", return_value=Settings(mac=configured)),
+            ):
+                code, output = run_check("--serial", pvs.state.serial)
+                self.assertEqual(code, 0, output)
+                self.assertIn(f"Found a PVS at {pvs.address}", output, output)
+                self.assertIn("More than one matching PVS", output, output)
+                self.assertIn(expected, output, output)
 
     def test_no_network_is_a_clear_failure_without_scanning(self):
         with (
@@ -165,7 +188,7 @@ class FakeLogger:
 
 
 class DiagnoseTests(unittest.TestCase):
-    """The dashboard's Troubleshoot window: the same test, returned instead of printed."""
+    """The same test, returned for the dashboard instead of printed."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -335,7 +358,7 @@ class DiagnoseTests(unittest.TestCase):
 
 
 class OutputLayoutTests(unittest.TestCase):
-    """The printed report, line for line (digits hidden), so a change to it is a deliberate one."""
+    """The printed report, line for line, so that a change to it is made on purpose."""
 
     def test_a_practice_run_prints_exactly_this(self):
         code, output = run_check("--mock")
@@ -363,21 +386,41 @@ class TestEnvironmentTests(unittest.TestCase):
                 self.assertEqual(os.environ.get(name), value)
 
 
-class CaptureTests(unittest.TestCase):
-    def test_a_folder_that_cannot_be_written_does_not_spoil_the_test(self):
-        """A container's own files can be read-only."""
-        out = io.StringIO()
-        with (
-            tempfile.TemporaryDirectory() as tmp,
-            clean_environment(),
-            MockPVS() as pvs,
-            mock.patch.object(check, "save_readings", side_effect=PermissionError("read-only")),
-            redirect_stdout(out),
+class FormatTests(unittest.TestCase):
+    def test_ages(self):
+        for seconds, text in (
+            (-5, "in the future (PVS clock is ahead)"),
+            (170, "3 min ago"),
+            (5400, "1.5 hours ago"),
+            (3 * 86400, "3 days ago"),
         ):
-            options = ["--host", pvs.address, "--serial", pvs.state.serial]
-            code = check.main([*options, "--config", str(Path(tmp) / "missing.toml")])
-        self.assertEqual(code, 0, out.getvalue())
-        self.assertIn("could not be saved: read-only", out.getvalue())
+            self.assertEqual(check.fmt_age(seconds), text)
+
+    def test_times_that_cannot_be_read_are_shown_as_they_are(self):
+        self.assertEqual(check.local_time("28/11/2026 00:40"), "28/11/2026 00:40")
+        self.assertEqual(check.local_time(None), "n/a")
+
+
+class CaptureTests(unittest.TestCase):
+    def test_the_command_says_where_it_saved_the_readings_or_why_it_could_not(self):
+        """A container's own files can be read-only."""
+        for saved, text in (
+            ([check.CAPTURES_DIR / "now" / "readings.json"], f"to {Path('captures/now/readings.json')}"),
+            (PermissionError("read-only"), "could not be saved: read-only"),
+        ):
+            out = io.StringIO()
+            with (
+                self.subTest(text=text),
+                tempfile.TemporaryDirectory() as tmp,
+                clean_environment(),
+                MockPVS() as pvs,
+                mock.patch.object(check, "save_readings", side_effect=saved),
+                redirect_stdout(out),
+            ):
+                options = ["--host", pvs.address, "--serial", pvs.state.serial]
+                code = check.main([*options, "--config", str(Path(tmp) / "missing.toml")])
+                self.assertEqual(code, 0, out.getvalue())
+                self.assertIn(text, out.getvalue())
 
     def test_saved_readings_hide_the_password_and_device_serials(self):
         readings = {

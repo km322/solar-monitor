@@ -1,11 +1,10 @@
-"""Tests for the pure parsing helpers, based on documented PVS formats."""
+"""The parsing helpers, with the formats a PVS is documented to use."""
 
 import json
 import unittest
 
 from solar_monitor.dev.mockpvs import FIXTURES
 from solar_monitor.pvs import (
-    _split_host,
     build_supported,
     group_devices,
     livedata_time,
@@ -16,6 +15,7 @@ from solar_monitor.pvs import (
     parse_msmt,
     password_from_serial,
     serial_matches,
+    split_host,
     to_float,
 )
 
@@ -133,8 +133,15 @@ class DeviceGroupingTests(unittest.TestCase):
         meters = group_devices(self.values, "meter")
         self.assertEqual(sorted(meter_role(m) for m in meters), ["consumption", "production"])
 
-    def test_ignores_other_kinds(self):
+    def test_a_meter_that_is_neither_has_no_role(self):
+        self.assertEqual(meter_role({"prodMdlNm": "PVS6M0400", "sn": "1"}), "unknown")
+        self.assertEqual(meter_role({}), "unknown")
+
+    def test_ignores_other_kinds_and_names(self):
         self.assertEqual(group_devices(self.values, "ess"), [])
+        for name in ("sn", "/sys/devices/meter/sn", "/sys/devices/meter/0/a/sn", "/sys/devices/meters/0/sn"):
+            with self.subTest(name=name):
+                self.assertEqual(group_devices({name: "x"}, "meter"), [])
 
 
 class SerialMatchTests(unittest.TestCase):
@@ -165,21 +172,21 @@ class MaskSerialTests(unittest.TestCase):
 
 class HostParsingTests(unittest.TestCase):
     def test_plain_and_with_port(self):
-        self.assertEqual(_split_host("192.168.1.50"), ("192.168.1.50", 443))
-        self.assertEqual(_split_host(" 192.168.1.50:8443 "), ("192.168.1.50", 8443))
+        self.assertEqual(split_host("192.168.1.50"), ("192.168.1.50", 443))
+        self.assertEqual(split_host(" 192.168.1.50:8443 "), ("192.168.1.50", 8443))
 
     def test_url_forms(self):
-        self.assertEqual(_split_host("https://192.168.1.50/"), ("192.168.1.50", 443))
-        self.assertEqual(_split_host("https://192.168.1.50:8443/vars"), ("192.168.1.50", 8443))
+        self.assertEqual(split_host("https://192.168.1.50/"), ("192.168.1.50", 443))
+        self.assertEqual(split_host("https://192.168.1.50:8443/vars"), ("192.168.1.50", 8443))
 
     def test_ipv6(self):
-        self.assertEqual(_split_host("[fe80::1]:8443"), ("fe80::1", 8443))
-        self.assertEqual(_split_host("fe80::1"), ("fe80::1", 443))
+        self.assertEqual(split_host("[fe80::1]:8443"), ("fe80::1", 8443))
+        self.assertEqual(split_host("fe80::1"), ("fe80::1", 443))
 
     def test_invalid(self):
-        for value in ("", "192.168.1.50:", "192.168.1.50:abc", "192.168.1.50:70000", "[fe80::1"):
-            with self.assertRaises(ValueError, msg=value):
-                _split_host(value)
+        for value in ("", "h:", "h:abc", "h:70000", "[fe80::1", "[fe80::1]8443", "192.168.1..50"):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "invalid (address|port)"):
+                split_host(value)
 
     def test_whitespace_or_control_characters_are_invalid(self):
         for value in (
@@ -189,7 +196,7 @@ class HostParsingTests(unittest.TestCase):
             "pvs\x00.local",
         ):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, "invalid address"):
-                _split_host(value)
+                split_host(value)
 
 
 if __name__ == "__main__":

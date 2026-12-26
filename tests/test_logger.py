@@ -1,6 +1,6 @@
-"""Logger behavior: storing polls, protecting credentials, outages, rediscovery, events.
+"""The logger: when it polls, what it stores, who gets the password, outages, and finding the PVS again.
 
-MAC, OTHER_MAC and NEW_ADDRESS are documentation values (RFC 7042 MACs, RFC 5737 TEST-NET-1 address).
+``MAC``, ``OTHER_MAC`` and ``NEW_ADDRESS`` are documentation values (RFC 7042 and RFC 5737).
 """
 
 import sqlite3
@@ -21,23 +21,26 @@ from tests.helpers import Clock, closed_port, readings
 NOON_UTC = int(datetime(2026, 6, 10, 19, 0, tzinfo=UTC).timestamp())
 MAC = "00:00:5e:00:53:01"
 OTHER_MAC = "00:00:5e:00:53:02"
+OTHER_SERIAL = "ZT000000000000Z9999"
 NEW_ADDRESS = "192.0.2.10"
 
 
 class SchedulingTests(unittest.TestCase):
+    def logger(self, poll_seconds=300, **kwargs):
+        settings = Settings(host="h", serial="Z9999", poll_seconds=poll_seconds)
+        return Logger(settings, Path("/nonexistent.db"), **kwargs)
+
     def test_polls_align_45_seconds_after_each_five_minutes(self):
         self.assertEqual(next_poll_time(1000 * 300 + 10, 300), 1000 * 300 + 45)
         self.assertEqual(next_poll_time(1000 * 300 + 45, 300), 1001 * 300 + 45)
 
     def test_a_poll_just_before_a_slot_does_not_skip_the_slot(self):
-        logger = Logger(Settings(host="h", serial="Z9999"), Path("/nonexistent.db"))
-        logger.last_poll = 1000 * 300 + 40
-        self.assertEqual(logger.next_delay(1000 * 300 + 41), 4)
+        self.assertEqual(self.logger().next_delay(1000 * 300 + 41), 4)
 
     def first_poll_times(self, start):
-        """Clock times of the first two polls of ``run()`` when started at ``start``."""
+        """The times of the first two polls of a logger started at ``start``."""
         clock = Clock(start)
-        logger = Logger(Settings(host="h", serial="Z9999"), Path("/nonexistent.db"), clock=clock)
+        logger = self.logger(clock=clock)
         polls = []
 
         def delay(now):
@@ -61,7 +64,7 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(self.first_poll_times(1000 * 300 - 10), [1000 * 300 + 45, 1001 * 300 + 45])
 
     def test_retries_back_off_to_five_minutes_and_stay_there(self):
-        logger = Logger(Settings(host="h", serial="Z9999", poll_seconds=900), Path("/nonexistent.db"))
+        logger = self.logger(poll_seconds=900)
         delays = []
         for failures in range(1, 7):
             logger.failures = failures
@@ -69,17 +72,17 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(delays, [60, 120, 300, 300, 300, 300])
 
     def test_retries_never_wait_past_the_next_aligned_poll(self):
-        logger = Logger(Settings(host="h", serial="Z9999"), Path("/nonexistent.db"))
+        logger = self.logger()
         logger.failures = 3
         self.assertEqual(logger.next_delay(1000 * 300 + 50), 295)
 
     def test_the_nightly_reboot_leaves_no_estimated_hour(self):
-        """The PVS is unreachable 07:00-07:10 UTC; the polls around it still split energy by time."""
+        """The PVS is away from 07:00 to 07:10 UTC; the polls around it still split energy by time."""
         start = int(datetime(2026, 6, 10, 7, 0, tzinfo=UTC).timestamp())
         down = (start, start + 600)
         for poll_seconds in (300, 600):
             with self.subTest(poll_seconds=poll_seconds):
-                logger = Logger(Settings(host="h", serial="Z9999", poll_seconds=poll_seconds), Path("/x.db"))
+                logger = self.logger(poll_seconds)
                 now, polled = down[0] - 3600, []
                 while now < down[1] + 3600:
                     now += logger.next_delay(now)
@@ -138,7 +141,7 @@ class LoggerTests(unittest.TestCase):
         return dict(self.arp)
 
     def fake_probe(self, address, serial):
-        """Probe the mock PVS as if it lived at NEW_ADDRESS (the ARP cache only has bare IPs)."""
+        """Find the practice PVS at ``NEW_ADDRESS``, since the ARP cache has no ports."""
         self.probed.append(address)
         return discover.probe(self.mock.address, serial) if address == NEW_ADDRESS else None
 
@@ -176,6 +179,21 @@ class LoggerTests(unittest.TestCase):
         self.assertEqual(self.mock.state.login_attempts, 0)
         self.assertEqual(self.events(), ["wrong_device"])
 
+    def test_a_device_that_takes_over_the_address_during_a_poll_never_receives_the_password(self):
+        log_in = MockPVSState.new_session
+
+        def taken_over_after_the_login(state):
+            session = log_in(state)
+            state.expire_sessions()
+            state.variables["/sys/info/serialnum"] = OTHER_SERIAL
+            return session
+
+        logger = self.make_logger()
+        with mock.patch.object(MockPVSState, "new_session", taken_over_after_the_login):
+            self.assertFalse(logger.poll_once())
+        self.assertEqual(self.mock.state.login_attempts, 1)
+        self.assertEqual(self.events(), ["wrong_device"])
+
     def test_outage_records_events_and_retries_sooner(self):
         self.clock.now = NOON_UTC + 50
         logger = self.make_logger(host=f"127.0.0.1:{closed_port()}")
@@ -197,9 +215,8 @@ class LoggerTests(unittest.TestCase):
         self.assertEqual(self.events(), ["pvs_error", "reconnected"])
 
     def test_rejected_login_is_recorded_and_never_starts_a_scan(self):
-        calls = []
         logger = self.make_logger()
-        logger.find_pvs = lambda serial: calls.append(serial) or []
+        logger.find_pvs = mock.Mock(return_value=[])
         with mock.patch.object(
             MockPVSState, "password", new_callable=mock.PropertyMock, return_value="WRONG"
         ):
@@ -207,7 +224,7 @@ class LoggerTests(unittest.TestCase):
             self.clock.now += 31 * 60
             self.assertFalse(logger.poll_once())
         self.assertEqual(self.events(), ["login_failed"])
-        self.assertEqual(calls, [])
+        logger.find_pvs.assert_not_called()
 
     def test_reply_without_live_data_or_meters_is_a_failure_that_keeps_what_was_sent(self):
         logger = self.make_logger()
@@ -239,6 +256,19 @@ class LoggerTests(unittest.TestCase):
         self.assertEqual(self.rows("SELECT COUNT(*) FROM meter_readings")[0][0], 0)
         self.assertEqual(self.events(), ["local_error"])
 
+    def test_a_failed_poll_that_cannot_be_recorded_counts_once(self):
+        logger = self.make_logger()
+        full = sqlite3.OperationalError("database or disk is full")
+        for failures, reachable in ((1, True), (2, False)):
+            self.mock.state.vars_status = None if reachable else 500
+            with (
+                self.subTest(reachable=reachable),
+                mock.patch.object(store, "record_poll", side_effect=full),
+                self.assertLogs("solar_monitor.logger", level="ERROR"),
+            ):
+                logger._safe_poll()
+                self.assertEqual(logger.failures, failures)
+
     def test_unreadable_device_times_are_reported_once(self):
         def bad_times(ts):
             data = readings(
@@ -249,7 +279,6 @@ class LoggerTests(unittest.TestCase):
             return data
 
         client = mock.Mock()
-        client.public_info.return_value = {"/sys/info/serialnum": self.mock.state.serial}
         client.read_all.side_effect = lambda: bad_times(int(self.clock.now))
         logger = self.make_logger(client_factory=lambda host, serial: client)
         with self.assertLogs("solar_monitor.logger", level="WARNING") as logs:
@@ -295,7 +324,7 @@ class LoggerTests(unittest.TestCase):
         self.assertIn("address_changed", self.events())
 
     def mac_lookup_log(self, arp):
-        """Rediscover with PVS_MAC set, the given ARP cache and no scan results; return the log."""
+        """The log of a search with ``PVS_MAC`` set, this ARP cache, and nothing found by a scan."""
         logger = self.make_logger(host="127.0.0.1:1", mac=MAC)
         logger.poll_once()
         self.arp = arp
@@ -324,7 +353,7 @@ class LoggerTests(unittest.TestCase):
         self.assertEqual(self.mock.state.login_attempts, 0)
 
     def scan_log(self, mac):
-        """Rediscover by scanning, with the found PVS at OTHER_MAC in the ARP cache; return the log."""
+        """The log of a scan that finds the PVS, which has ``OTHER_MAC``."""
         logger = self.make_logger(host="127.0.0.1:1", mac=mac)
         logger.poll_once()
         self.found = [(self.mock.address, {}, True)]
@@ -444,47 +473,43 @@ class LoggerTests(unittest.TestCase):
     def test_identity_is_checked_before_every_poll(self):
         logger = self.make_logger()
         self.assertTrue(logger.poll_once())
-        self.mock.state.variables["/sys/info/serialnum"] = "ZT000000000000Z9999"
+        self.mock.state.variables["/sys/info/serialnum"] = OTHER_SERIAL
         attempts = self.mock.state.login_attempts
         self.clock.now += 400
         self.assertFalse(logger.poll_once())
         self.assertEqual(self.mock.state.login_attempts, attempts)
 
     def test_rediscovery_waits_3_minutes_and_is_rate_limited(self):
-        calls = []
         logger = self.make_logger(host="127.0.0.1:1")
-        logger.find_pvs = lambda serial: calls.append(self.clock.now) or []
-        logger.poll_once()
-        self.clock.now += 2 * 60
-        logger.poll_once()
-        self.assertEqual(calls, [])
-        self.clock.now += 60
-        logger.poll_once()
-        self.assertEqual(len(calls), 1)
-        self.clock.now += 2 * 60
-        logger.poll_once()
-        self.assertEqual(len(calls), 1)
+        logger.find_pvs = mock.Mock(return_value=[])
+        for minutes, scans in ((0, 0), (2, 0), (1, 1), (2, 1), (1, 2)):
+            self.clock.now += minutes * 60
+            logger.poll_once()
+            self.assertEqual(logger.find_pvs.call_count, scans)
 
     def test_wrong_device_triggers_rediscovery_right_away(self):
-        calls = []
         logger = self.make_logger(serial="Z9999")
-        logger.find_pvs = lambda serial: calls.append(serial) or []
+        logger.find_pvs = mock.Mock(return_value=[])
         logger.poll_once()
-        self.assertEqual(len(calls), 1)
+        logger.find_pvs.assert_called_once_with("Z9999")
 
     def test_no_scan_on_every_retry_when_no_host(self):
-        calls = []
-        logger = Logger(
-            Settings(host=None, serial="Z9999"),
-            self.db,
-            clock=self.clock,
-            find_pvs=lambda s: calls.append(s) or [],
-        )
+        find_pvs = mock.Mock(return_value=[])
+        logger = Logger(Settings(serial="Z9999"), self.db, clock=self.clock, find_pvs=find_pvs)
         self.loggers.append(logger)
         for step in (0, 60, 60):
             self.clock.now += step
             logger.poll_once()
-        self.assertEqual(len(calls), 1)
+        find_pvs.assert_called_once_with("Z9999")
+
+    def test_a_scan_finds_the_pvs_when_no_address_is_known(self):
+        found = [(self.mock.address, {}, True)]
+        serial = self.mock.state.serial
+        logger = Logger(Settings(serial=serial), self.db, clock=self.clock, find_pvs=lambda serial: found)
+        logger.arp_table = self.fake_arp_table
+        self.loggers.append(logger)
+        self.assertTrue(logger.poll_once())
+        self.assertEqual(logger.host, self.mock.address)
 
     def test_a_container_on_dockers_network_says_what_to_do_instead_of_searching(self):
         self.enterContext(mock.patch.object(discover, "on_container_network", return_value=True))
