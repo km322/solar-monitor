@@ -457,9 +457,9 @@ function sectionCard(index) {
     if (text && text !== section.name) set({ name: text }, `The section is called ${text} now.`);
     else name.value = section.name;
   });
-  const turn = (faces) => set({ faces }, `${section.name} slopes down to the ${directionName(faces).toLowerCase()} now.`);
+  const turn = (faces) => set({ faces }, `${sections[index].name} slopes down to the ${directionName(faces).toLowerCase()} now.`);
   const way = (panels, label) =>
-    el("button", { type: "button", "aria-pressed": String(section.panels === panels), "data-key": panels, onclick: () => set({ panels }, `The panels of ${section.name} are ${label.toLowerCase()} now.`) }, [label]);
+    el("button", { type: "button", "aria-pressed": String(section.panels === panels), "data-key": panels, onclick: () => set({ panels }, `The panels of ${sections[index].name} are ${label.toLowerCase()} now.`) }, [label]);
   const grow = (what, label) => button(label, () => change(extend(sections, index, what), "The new places are empty. Tap a panel, then its place."), { iconName: "plus", "data-key": what });
   return el("section", { className: "card re-card", "aria-label": `Section ${section.name}` }, [
     el("div", { className: "re-card-head" }, [
@@ -473,7 +473,7 @@ function sectionCard(index) {
       field("Name", name),
       field("Slopes down to the", directionSelect(section.faces, turn, "faces")),
       field("Exact direction, in degrees", numberInput(section.faces, LIMITS.faces, "degrees", turn), "South is 180, west is 270."),
-      field("Steepness, in degrees", numberInput(section.tilt, LIMITS.tilt, "tilt", (tilt) => set({ tilt }, `${section.name} has a slope of ${tilt} degrees now.`)), `Not sure? ${USUAL_TILT} is usual.`),
+      field("Steepness, in degrees", numberInput(section.tilt, LIMITS.tilt, "tilt", (tilt) => set({ tilt }, `${sections[index].name} has a slope of ${tilt} degrees now.`)), `Not sure? ${USUAL_TILT} is usual.`),
     ]),
     el("div", { className: "re-row" }, [
       el("div", { className: "segmented", role: "group", "aria-label": "How the panels are put on" }, [way("portrait", "Upright"), way("landscape", "On their side")]),

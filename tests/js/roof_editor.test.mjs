@@ -108,6 +108,13 @@ test("a typed name is used when the key or click that ended the typing is over",
   assert.equal(message(), "Back is chosen. Drag it, or change it below.");
 });
 
+test("a button that ends the typing of a name already calls the section by it", () => {
+  page.isPressed = true;
+  type("name", "Front");
+  tap("landscape");
+  assert.equal(message(), "The panels of Front are on their side now.");
+});
+
 test("a typed name is not lost when the press that ended the typing drags a panel", () => {
   page.isPressed = true;
   type("name", "Front");
