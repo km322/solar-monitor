@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
-import { $, request, requested, settle } from "./page.mjs";
+import { $, failAll, request, settle } from "./page.mjs";
 import * as history from "../../solar_monitor/static/js/history.js";
 import * as home from "../../solar_monitor/static/js/home.js";
 import * as panels from "../../solar_monitor/static/js/panels.js";
@@ -45,8 +45,7 @@ const sentHome = () => {
 panels.init();
 
 beforeEach(async () => {
-  for (const url of requested()) request(url).fail();
-  await settle();
+  await failAll();
   state.view = "home";
   $("banner").hidden = true;
 });

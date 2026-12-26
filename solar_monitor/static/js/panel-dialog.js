@@ -1,4 +1,4 @@
-/** The panel detail dialog: open it for a panel, load and render its last 7 days, clean up on close. */
+/** The window with one panel's last 7 days. */
 
 import { columnChart, lineChart, WEEKDAY_SHORT } from "./charts.js";
 import { $, el, icon, setChildren } from "./dom.js";
@@ -9,12 +9,12 @@ import { closeOnOutsideClick, closePopover, dataTable, defList, hideTooltip, ret
 
 const dialog = $("panel-dialog");
 let panelRequest = 0;
-/** Draws the open detail's two charts into their containers; null while nothing is rendered. */
+/** Draws the window's two charts; null until the panel's answer is there. */
 let drawCharts = null;
 
 export const isOpen = () => dialog.open;
 
-/** Open the dialog for a panel right away, then fill it once its detail arrives (if still wanted). */
+/** Open the window at once and fill it when the answer comes, unless it closed or another panel was opened meanwhile. */
 export async function openPanel(panel) {
   const request = ++panelRequest;
   const info = STATUS[panel.status] || STATUS.unknown;
@@ -37,11 +37,10 @@ export async function openPanel(panel) {
     if (request === panelRequest && dialog.open) body.replaceChildren(el("p", { className: "muted", text: "Could not load this panel. Please try again." }));
     return;
   }
-  if (request !== panelRequest || !dialog.open) return;
-  renderPanelDetail(panel, detail);
+  if (request === panelRequest && dialog.open) renderPanelDetail(panel, detail);
 }
 
-/** The low/no-data line at the top, with what the other panels made. */
+/** Says that the panel is far below the others, or null. others: what those made today (kWh). */
 function flagLine(panel, others) {
   const flag = state.panels ? panelFlag(panel, "today", peerTypical(state.panels, "today")) : null;
   if (!flag) return null;
@@ -69,7 +68,6 @@ function detailTiles(panel, detail, others) {
   ]);
 }
 
-/** "More details": last report, lifetime, temperature, voltage, serial and model. */
 function detailFacts(detail) {
   const facts = detail.details || {};
   const fact = (iconName, label, value) => el("div", { className: "fact" }, [icon(iconName), el("dt", { text: label }), el("dd", { text: value })]);
@@ -80,13 +78,13 @@ function detailFacts(detail) {
       fact("sun", "Lifetime", isNum(facts.lifetime_kwh) ? `${fmtKwh(facts.lifetime_kwh)} kWh` : "--"),
       fact("thermo", "Temperature", isNum(facts.temp_c) ? `${Math.round(facts.temp_c)} °C` : "--"),
       fact("bolt", "Panel voltage", isNum(facts.dc_volts) ? `${facts.dc_volts} V` : "--"),
-      fact("panel", "Serial number", detail.sn || "--"),
+      fact("panel", "Serial number", detail.sn),
       fact("info", "Model", detail.model || "--"),
     ]),
   ]);
 }
 
-/** One chart bucket per local day of detail.daily; the last one is today. */
+/** The days as chart buckets; the last one is today. */
 function dailyBuckets(days) {
   const starts = days.map((d) => new Date(`${d.date}T00:00:00`).getTime() / 1000);
   return days.map((d, i) => ({
@@ -95,13 +93,11 @@ function dailyBuckets(days) {
     start: starts[i],
     end: i < days.length - 1 ? starts[i + 1] : starts[i] + 86400,
     energy: d.kwh,
-    has_data: isNum(d.kwh),
-    estimated: Boolean(d.estimated),
+    estimated: d.estimated,
   }));
 }
 
 function dailyTable(days) {
-  if (!days.length) return null;
   const table = dataTable({
     head: ["Day", "Energy"],
     rows: days.map((d, i) => [
@@ -120,7 +116,7 @@ function renderPanelDetail(panel, detail) {
   const others = state.panels
     ? state.panels.panels.filter((p) => p.sn !== panel.sn && !PROBLEM_STATUSES.has(p.status) && isNum(p.today_kwh)).map((p) => p.today_kwh)
     : [];
-  const days = Array.isArray(detail.daily) ? detail.daily : [];
+  const days = detail.daily;
   const daily = el("div", { className: "chart chart-sm" });
   const curve = el("div", { className: "chart chart-sm" });
   setChildren($("pd-body"), [
@@ -141,13 +137,11 @@ function renderPanelDetail(panel, detail) {
     curve,
     detailFacts(detail),
   ]);
-  const scale = detail.scale || {};
   const buckets = dailyBuckets(days);
-  const lastStart = buckets.length ? buckets[buckets.length - 1].start : 0;
   drawCharts = () => {
     columnChart(daily, buckets, ["energy"], {
-      fixedMax: scale.daily_kwh_max,
-      nowTs: lastStart,
+      fixedMax: detail.scale.daily_kwh_max,
+      nowTs: buckets.at(-1).start,
       cutoffTs: offlineCutoffTs(),
       nowLabel: "Today",
       shortLabels: WEEKDAY_SHORT,
@@ -156,8 +150,8 @@ function renderPanelDetail(panel, detail) {
       emptyText: "No readings in the last 7 days.",
     });
     const silent = panel.status === "orange" || panel.status === "unknown";
-    lineChart(curve, Array.isArray(detail.today_curve) ? detail.today_curve : [], {
-      fixedMax: scale.power_w_max,
+    lineChart(curve, detail.today_curve, {
+      fixedMax: detail.scale.power_w_max,
       label: "Power today",
       emptyIcon: silent ? "wifiOff" : "moon",
       emptyText: silent ? "No readings today. This panel is not reporting." : "No readings today yet.",
@@ -166,12 +160,12 @@ function renderPanelDetail(panel, detail) {
   requestAnimationFrame(drawCharts);
 }
 
-/** Re-fit the open dialog's charts to a new window size, keeping its open sections, scroll and focus. */
+/** Fit the charts to a new size; everything else in the window stays as it is. */
 export function redraw() {
   if (dialog.open && drawCharts) drawCharts();
 }
 
-/** Wire the dialog's close controls; onClose runs after it closes. */
+/** onClose runs after the window closes. */
 export function init(onClose) {
   $("pd-close").addEventListener("click", () => dialog.close());
   closeOnOutsideClick(dialog);

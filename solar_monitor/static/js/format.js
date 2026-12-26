@@ -1,17 +1,14 @@
-/** Pure text formatting: numbers, money, times and dates. No imports, no state. */
+/** Numbers, money, times and dates as text. */
 
 export const LOCALE = "en-US";
 
 export const isNum = (value) => typeof value === "number" && Number.isFinite(value);
 
-/**
- * Decimal places every kW and kWh number is shown with (6.86). The data from the server keeps the PVS's full
- * resolution; only the text is shortened. Watts below 1,000 show as whole watts (312 W).
- */
+/** Decimal places of every kW and kWh number (6.86), and of watts (312). Only the text is rounded, never the data. */
 export const PRECISION = 2;
 export const WATT_DECIMALS = 0;
 
-/** A number at exactly `decimals` places with thousands separators; never "-0.00". */
+/** A number with exactly this many decimals, never "-0.00", or "--" when it is not known. */
 export function fmtPrecise(value, decimals = PRECISION) {
   if (!isNum(value)) return "--";
   const clean = Number(value.toFixed(decimals)) || 0;
@@ -34,7 +31,7 @@ export function fmtWatts(watts) {
 
 const USD = new Intl.NumberFormat(LOCALE, { style: "currency", currency: "USD" });
 
-/** Dollars and cents. The server's -0.0, a tiny minus amount that it rounded, shows without the minus. */
+/** Dollars and cents. A tiny minus amount, which the server rounds to -0.0, shows without the minus. */
 export const fmtMoney = (value) => (isNum(value) ? USD.format(value || 0) : "--");
 
 export const fmtTime = (ts) => new Date(ts * 1000).toLocaleTimeString(LOCALE, { hour: "numeric", minute: "2-digit" });
@@ -57,10 +54,7 @@ export function fmtWhen(ts, nowTs) {
   return `${fmtShortDay(new Date(ts * 1000))} at ${fmtTime(ts)}`;
 }
 
-/**
- * "today at 5:40 AM", "yesterday at 5:40 AM", or "Tue, Dec 9 at 5:40 AM": for times in the past week or so,
- * where a weekday alone could also be today's.
- */
+/** "today at 5:40 AM", "yesterday at 5:40 AM", or "Tue, Dec 9 at 5:40 AM". */
 export function fmtRecent(ts, nowTs) {
   if (isSameDay(ts, nowTs)) return `today at ${fmtTime(ts)}`;
   const yesterday = new Date(nowTs * 1000);
@@ -122,7 +116,7 @@ export const parseLocalDate = (iso) => new Date(`${iso}T12:00:00`);
 
 export const midDate = (bucket) => new Date(((bucket.start + bucket.end) / 2) * 1000);
 
-/** The words for a history range: its bars ("piece") and the span it compares ("period"). */
+/** The words for a history range: what one bar is (piece), and what each compares with (period). */
 export const RANGE_WORDS = {
   day: { piece: "hour", period: "day" },
   week: { piece: "day", period: "week" },

@@ -6,6 +6,10 @@ export const $ = (id) => document.getElementById(id);
 
 const isEmpty = (child) => child === null || child === undefined || child === false;
 
+/**
+ * An HTML element. attrs: text, className, listeners by their "on" name, else attributes. Attributes and children that are
+ * null, undefined or false are left out. Text never becomes markup.
+ */
 export function el(tag, attrs = {}, children = []) {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(attrs)) {
@@ -22,7 +26,7 @@ export function el(tag, attrs = {}, children = []) {
   return node;
 }
 
-/** Replace a node's children, skipping null/false entries (never rendered as text). */
+/** Replace a node's children, leaving out what el leaves out. */
 export function setChildren(node, children) {
   node.replaceChildren(...children.filter((child) => !isEmpty(child)));
 }
@@ -88,10 +92,9 @@ export function icon(name, cls = "icon") {
 
 let lastId = 0;
 
-/** A page-unique id for SVG defs ("c1", "s2", ...). */
+/** An id for an SVG definition that nothing else on the page has. */
 export const uid = (prefix) => `${prefix}${++lastId}`;
 
-/** Mark which buttons of a segmented control are pressed. */
 export function setPressed(groupId, isPressed) {
   for (const button of document.querySelectorAll(`#${groupId} button`)) button.setAttribute("aria-pressed", String(isPressed(button)));
 }

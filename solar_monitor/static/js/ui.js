@@ -1,25 +1,24 @@
-/** Shared page widgets: chart tooltip, info popover, tiles, tables, the banner and the Troubleshoot and PG&E windows' parts. */
+/** What several views share: the chart tooltip, the info popover, tiles, tables, the banner and the parts of the windows. */
 
 import { $, el, icon, setChildren } from "./dom.js";
 import { isFilled } from "./filled.js";
 import { fmtFullDay, parseLocalDate } from "./format.js";
 
-/** Below this width a day's title is the short one. */
 const PHONE_PX = 640;
 
 const tooltip = $("tooltip");
 const popover = $("popover");
 let popoverAnchor = null;
-/** The chart mark a focus or key event showed the tooltip for; null when the pointer placed it. */
+/** The chart mark that a key or the focus shows the tooltip for; null when it follows the pointer. */
 let tooltipAnchor = null;
-let onPopoverClosed = () => {};
+let onPopoverClosed;
 
-/** Where floating layers must live to be visible: the open modal dialog (top layer), else the page. */
+/** Where the tooltip and the popover must be to show: a modal dialog covers everything outside it. */
 function topLayerHost(node) {
-  return (node && node.closest && node.closest("dialog[open]")) || document.body;
+  return node.closest("dialog[open]") || document.body;
 }
 
-/** Put the tooltip and popover back on the page (after the dialog that held them closes). */
+/** Take the tooltip and the popover out of a dialog that closed. */
 export function returnOverlaysToPage() {
   document.body.append(tooltip, popover);
 }
@@ -67,13 +66,10 @@ export function hideTooltip() {
   tooltipAnchor = null;
 }
 
-/**
- * On scroll, a keyboard-focused mark still in view keeps its tooltip next to it.
- * Any other tooltip would float over unrelated content, so it hides.
- */
+/** On scroll, only a keyboard-focused mark still in view keeps its tooltip: any other would float over something else. */
 function followScroll() {
   if (tooltip.hidden) return;
-  const keyboard = tooltipAnchor && tooltipAnchor.isConnected && tooltipAnchor.matches(":focus-visible");
+  const keyboard = tooltipAnchor?.isConnected && tooltipAnchor.matches(":focus-visible");
   const a = keyboard ? tooltipAnchor.getBoundingClientRect() : null;
   if (a && a.bottom > 0 && a.top < window.innerHeight) placeTooltip();
   else hideTooltip();
@@ -95,18 +91,11 @@ function openPopover(anchor, title, content) {
 
 export const isPopoverOpen = () => popoverAnchor !== null;
 
-/**
- * Keep the popover next to its anchor (below it, or above when there is no room).
- * It closes when the anchor scrolled out of view or a re-render replaced it.
- */
+/** Keep the popover next to its button, or close it when that scrolled out of view or was drawn again. */
 export function placePopover() {
   if (!popoverAnchor) return;
-  if (!popoverAnchor.isConnected) {
-    closePopover();
-    return;
-  }
   const a = popoverAnchor.getBoundingClientRect();
-  if (a.bottom < 0 || a.top > window.innerHeight) {
+  if (!popoverAnchor.isConnected || a.bottom < 0 || a.top > window.innerHeight) {
     closePopover();
     return;
   }
@@ -128,7 +117,7 @@ export function closePopover() {
   onPopoverClosed();
 }
 
-/** Make any button open a popover titled `title` with build()'s content. */
+/** Make a button open a popover with this title and what build returns. */
 export function wirePopover(button, title, build) {
   button.addEventListener("click", (event) => {
     event.stopPropagation();
@@ -138,7 +127,7 @@ export function wirePopover(button, title, build) {
   return button;
 }
 
-/** Close the popover if it hangs off something inside `container` (about to be redrawn). */
+/** Close the popover of a button in container, before that is drawn again. */
 export function closePopoverIn(container) {
   if (popoverAnchor && container.contains(popoverAnchor)) closePopover();
 }
@@ -148,7 +137,7 @@ export function infoButton(title, build) {
   return wirePopover(button, title, build);
 }
 
-/** The "Same scale" cue on a fixed-axis chart; it doubles as the chart's info button. */
+/** The "Same scale" mark on a chart with a fixed axis; it is also the chart's info button. */
 export function scalePill(title, build) {
   const button = el(
     "button",
@@ -158,10 +147,7 @@ export function scalePill(title, build) {
   return wirePopover(button, title, build);
 }
 
-/**
- * Page-wide overlay behavior: a click outside or Escape closes the popover, and scrolling keeps
- * it and a keyboard-focused chart tooltip placed. onClose runs after the popover closes.
- */
+/** Close or move the popover and the tooltip on any click, Escape or scroll. onClose runs after the popover closes. */
 export function initOverlays(onClose) {
   onPopoverClosed = onClose;
   document.addEventListener("click", (event) => {
@@ -183,11 +169,11 @@ export function initOverlays(onClose) {
   );
 }
 
-/** The Troubleshoot and PG&E windows' tones and marks for a result: ok, warn, none or fail. */
+/** The tone and the icon of each kind of result in the Troubleshoot and PG&E windows. */
 export const CHECK_TONE = { ok: "good", warn: "serious", none: "neutral", fail: "critical" };
 export const CHECK_MARK = { ok: "check", warn: "exclaim", none: "dash", fail: "cross" };
 
-/** The Troubleshoot and PG&E windows' headline box. mark: its icon (the kind's by default); note: a node under the text. */
+/** A window's headline box. note: a node under the text. */
 export function verdictCard(kind, title, text, { mark = CHECK_MARK[kind], note = null } = {}) {
   return el("section", { className: `health cd-verdict health-${CHECK_TONE[kind]}` }, [
     el("div", { className: "health-head" }, [
@@ -197,7 +183,7 @@ export function verdictCard(kind, title, text, { mark = CHECK_MARK[kind], note =
   ]);
 }
 
-/** What a window shows while it waits: a spinner, a title and a note (left out when empty). */
+/** What a window shows while it waits for its answer. */
 export function loadingView(title, note) {
   return el("div", { className: "cd-loading" }, [
     el("span", { className: "spinner", "aria-hidden": "true" }),
@@ -215,7 +201,10 @@ export function readings(facts) {
   return el("dl", { className: "cd-readings" }, facts.flatMap(([term, text]) => [el("dt", { text: term }), el("dd", { text })]));
 }
 
-/** Close a dialog on a single click pressed and released outside its box, never the second click of a double-click. */
+/**
+ * Close a dialog on a click beside it. Not on a press that started inside it, and not on the second click of a double-click:
+ * that one often lands beside the dialog that the first one opened.
+ */
 export function closeOnOutsideClick(dialog) {
   let pressedOutside = false;
   dialog.addEventListener("pointerdown", (event) => {
@@ -240,7 +229,7 @@ export function tile({ kind, iconNode, label, value, unit, extra }) {
   ]);
 }
 
-/** The small "label  amount" lines under a cost figure; null entries are left out. */
+/** The [label, amount] lines under a cost; null ones are left out. */
 export function costLines(lines) {
   return el(
     "dl",
@@ -249,13 +238,10 @@ export function costLines(lines) {
   );
 }
 
-/** A table row's heading for a chart bucket, with "(estimated)" when it holds an estimate (from a logger gap or PG&E's hourly data). */
+/** A chart bucket's title in a table. */
 export const rowTitle = (bucket) => `${bucket.tooltipTitle || bucket.label}${bucket.estimated || isFilled(bucket) ? " (estimated)" : ""}`;
 
-/**
- * A plain data table. head: column titles; rows and foot: [row title, ...cells].
- * Null titles and cells are left out (optional columns).
- */
+/** head: the column titles; rows and foot: [row title, ...cells]. Null leaves a title or cell out. */
 export function dataTable({ head, rows, foot = null }) {
   const row = ([title, ...cells]) =>
     el("tr", {}, [el("th", { scope: "row", text: title }), ...cells.map((text) => (text === null ? null : el("td", { text })))]);
@@ -266,7 +252,7 @@ export function dataTable({ head, rows, foot = null }) {
   ]);
 }
 
-/** The server's title of a day ("Friday, November 20, 2026"), or a short one on a phone. */
+/** The server's title of a day ("Friday, November 20, 2026"), or a short one on a narrow screen. */
 export const dayTitle = (title, iso) => (window.innerWidth < PHONE_PX ? fmtFullDay(parseLocalDate(iso)) : title);
 
 export function setBanner(message) {
@@ -282,7 +268,7 @@ export function reportLoadError(error) {
 }
 
 export function setSiteName(now) {
-  if (!now || !now.site_name) return;
+  if (!now?.site_name) return;
   $("site-name").textContent = now.site_name;
   document.title = now.site_name;
 }

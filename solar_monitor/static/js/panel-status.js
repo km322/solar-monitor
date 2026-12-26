@@ -1,4 +1,4 @@
-/** Panel status vocabulary, peer checks, the health card, and the panel icon and color ramp. */
+/** What a panel's status means, how it compares with the others, its icon and color, and the card that lists problems. */
 
 import { el, icon, setChildren, svgEl, uid } from "./dom.js";
 import { fmtKwh, fmtSince, fmtWatts, isNum, median, plural } from "./format.js";
@@ -20,11 +20,10 @@ export const FLAGS = {
   nodata: { label: "No data today", short: "No data", icon: "question", tone: "serious" },
 };
 const TONE_RANK = { critical: 0, serious: 1, neutral: 2, good: 3 };
-/** Peers must typically reach this much (kWh today, W now) before a panel can be called low. */
+/** What the other panels must typically reach (kWh today, W now) before one can be called low. */
 const PEER_MIN = { today: 0.2, power: 30 };
-/** A panel below this share of its peers' typical value is "low". */
 const LOW_PANEL_SHARE = 0.5;
-/** Today's energy at or below this (kWh) counts as "made nothing". */
+/** Up to this much (kWh) counts as nothing. */
 const ZERO_KWH = 0.001;
 
 export function badge(name, size = "") {
@@ -32,17 +31,14 @@ export function badge(name, size = "") {
   return el("span", { className: `badge tone-${info.tone} ${size}`.trim(), "aria-hidden": "true" }, [icon(info.icon)]);
 }
 
-/** A panel's value for the chosen metric; null means "we don't know" (never shown as 0). */
+/** A panel's value for the chosen metric; null when it is not known, which is never shown as 0. */
 function panelValue(panel, metric) {
   if (metric === "today") return isNum(panel.today_kwh) ? panel.today_kwh : null;
   if (panel.status === "orange" || panel.status === "unknown") return null;
   return isNum(panel.power_w) ? panel.power_w : null;
 }
 
-/**
- * Median value of the panels that are not already flagged by the API, for peer comparison.
- * Panels whose live status is unknown (logger offline) still count with their last values.
- */
+/** The typical value of the panels without a problem. While offline, their last values count. */
 export function peerTypical(data, metric) {
   const values = data.panels
     .filter((p) => !PROBLEM_STATUSES.has(p.status))
@@ -51,11 +47,7 @@ export function peerTypical(data, metric) {
   return median(values);
 }
 
-/**
- * Client-side peer check: a panel far below its peers (or with no data while its
- * peers produced) is worth a look even when the API calls it normal, resting, or
- * unknown (offline: the comparison then uses the last numbers the logger saw).
- */
+/** The FLAGS key of a panel far below the others, although the server's status names no problem; else null. */
 export function panelFlag(panel, metric, typical) {
   if (PROBLEM_STATUSES.has(panel.status)) return null;
   if (!(typical >= PEER_MIN[metric])) return null;
@@ -80,16 +72,16 @@ export function panelIssues(data) {
   return issues;
 }
 
-/** The flag a panel tile shows: the metric's own peer check, else today's (so a ring never vanishes on toggle). */
+/** The flag for the chosen metric, else today's, so a ring stays when the metric changes. */
 function tileFlag(data, panel, metric) {
   const own = panelFlag(panel, metric, peerTypical(data, metric));
   if (own || metric === "today") return own;
   return panelFlag(panel, "today", peerTypical(data, "today"));
 }
 
-/** "5:20 PM" when the panel numbers are from before the logger lost contact, else null. */
+/** The time that the panels' numbers are from, while offline; else null. */
 export function panelsAsOf(data, nowTs) {
-  if (!data || data.state !== "offline") return null;
+  if (data.state !== "offline") return null;
   const ts = data.last_site_update || data.updated;
   return isNum(ts) ? fmtSince(ts, nowTs) : null;
 }
@@ -97,7 +89,7 @@ export function panelsAsOf(data, nowTs) {
 const GROUP_ORDER = ["green", "resting", "waking", "grey", "unknown"];
 const GROUP_WORDS = { green: "working normally", resting: "resting", waking: "waking up", grey: "paused", unknown: "with no recent data" };
 
-/** The health card's head when nothing needs a look. */
+/** The card's head when nothing needs a look. */
 function calmLook(groups, n) {
   const paused = groups.find(([status]) => status === "grey");
   const only = groups.length === 1 ? groups[0][0] : null;
@@ -108,13 +100,11 @@ function calmLook(groups, n) {
 }
 
 /**
- * The one place for warnings: a card listing what needs a look (the caller's warnings first, then panel problems),
- * or one calm line when nothing does. warnings: ready-made <li> rows from the caller (Home's sensor warning and
- * the check against PG&E's). linkToPanels: the calm line links to the Panels view. onOpenPanel(panel): a panel row
- * was chosen. A panel row's button carries data-warning "panel-" and the serial, so a redraw can find it again.
+ * The card that lists what needs a look, or one calm line when nothing does. warnings: rows of the caller, which come first.
+ * linkToPanels: the calm line links to the Panels view. data-warning names a row, so focus can return to it after a redraw.
  */
 export function renderHealth(container, data, { linkToPanels, onOpenPanel, nowTs, warnings = [] }) {
-  const panels = data && data.panels && data.panels.length ? data.panels : null;
+  const panels = data?.panels.length ? data.panels : null;
   if (!panels && !warnings.length) {
     container.hidden = true;
     container.replaceChildren();
@@ -154,7 +144,7 @@ export function renderHealth(container, data, { linkToPanels, onOpenPanel, nowTs
   };
   const list = (issues) => el("ul", { className: "health-list" }, [...warnings, ...issues.map(panelRow)]);
 
-  if (data && data.state === "offline" && !warnings.length) {
+  if (!warnings.length && data.state === "offline") {
     container.className = `health health-${urgent.length ? urgent[0].tone : "neutral"}`;
     setChildren(container, [
       el("div", { className: "health-head" }, [headIcon("question"), el("p", { className: "health-title", text: "Panel status unknown" })]),
@@ -192,7 +182,7 @@ function hexToRgb(hex) {
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
-/** Output intensity on a dark roof in both color modes: brighter always means more. */
+/** The color of a share (0 to 1) of the full brightness: brighter means more, in light and dark mode. */
 function rampColor(t) {
   const x = Math.max(0, Math.min(1, t)) * (RAMP.length - 1);
   const i = Math.min(RAMP.length - 2, Math.floor(x));
@@ -202,7 +192,7 @@ function rampColor(t) {
   return `rgb(${a.map((v, k) => Math.round(v + (b[k] - v) * f)).join(",")})`;
 }
 
-/** A solar panel icon: face with a cell grid. kind: "lit" (fill = ramp), "zero" (slate) or "nodata" (hatched). */
+/** A panel's icon. kind: "lit" in the color fill, "zero" (dark) or "nodata" (striped). */
 export function panelIcon(kind, fill) {
   const node = svgEl("svg", { viewBox: "0 0 60 84", preserveAspectRatio: "none", class: "panel-icon", "data-kind": kind, "aria-hidden": "true", focusable: "false" });
   if (kind === "nodata") {
@@ -219,14 +209,14 @@ export function panelIcon(kind, fill) {
   return node;
 }
 
-/** The value that lights a panel fully: the API's fixed maximum, stretched only if a panel exceeds it. */
+/** The value of full brightness: the server's fixed maximum, stretched only when a panel goes beyond it. */
 export function panelFullScale(data, metric) {
   const values = data.panels.map((p) => panelValue(p, metric) || 0);
-  const fixed = data.scale ? (metric === "today" ? data.scale.today_kwh_max : data.scale.power_w_max) : null;
-  return Math.max(isNum(fixed) ? fixed : 0, ...values, metric === "today" ? 0.01 : 1);
+  const fixed = metric === "today" ? data.scale.today_kwh_max : data.scale.power_w_max;
+  return Math.max(fixed ?? 0, ...values, metric === "today" ? 0.01 : 1);
 }
 
-/** The icon look for a panel: [kind, fill] for panelIcon. */
+/** The [kind, fill] of a panel's icon. */
 export function panelFace(panel, metric, fullScale) {
   const value = panelValue(panel, metric);
   if (value === null) return ["nodata", null];
@@ -234,17 +224,13 @@ export function panelFace(panel, metric, fullScale) {
   return ["lit", rampColor(value / fullScale)];
 }
 
-/** A known panel value as a number and unit: kWh for today, W or kW for power. */
 export function panelMetricText(value, metric) {
   if (metric === "today") return { num: fmtKwh(value), unit: "kWh" };
-  const watts = fmtWatts(value);
-  return { num: watts.value, unit: watts.unit };
+  const { value: num, unit } = fmtWatts(value);
+  return { num, unit };
 }
 
-/**
- * What a panel shows and says for its value alone, without its status. when: the end of the label ("now"); text: the
- * value as {num, unit}, null when it is not known.
- */
+/** What a panel shows for its value alone. when: the end of its label ("now"). text is null when the value is not known. */
 export function valueLook(panel, metric, fullScale, when) {
   const value = panelValue(panel, metric);
   const [kind, fill] = panelFace(panel, metric, fullScale);
@@ -253,10 +239,7 @@ export function valueLook(panel, metric, fullScale, when) {
   return { kind, fill, text, ring: "", label };
 }
 
-/**
- * What a tile shows and says for a panel: its value (see valueLook), ring, badge and note. The badge agrees with the
- * ring and the health card: a peer flag replaces a calm status icon. note: the problem in a word or two, else null.
- */
+/** What a panel shows for its value and its status. A flag takes the place of a calm status, as on the health card. */
 export function panelLook(data, panel, metric, fullScale, asOf) {
   const info = STATUS[panel.status] || STATUS.unknown;
   const flag = tileFlag(data, panel, metric);

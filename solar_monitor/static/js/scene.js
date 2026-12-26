@@ -1,4 +1,4 @@
-/** The energy-flow illustration on Home (sky, array, house, grid, flows) and the phone readout under it. */
+/** Home's picture of the energy's way between the panels, the house and the grid, and the numbers under it on a phone. */
 
 import { el, ICONS, icon, svgEl, svgText, uid } from "./dom.js";
 import { fmtKw, fmtKwh, isNum, localHour } from "./format.js";
@@ -44,17 +44,17 @@ const LAYOUTS = {
   },
 };
 
-/** The scene switches to the wide layout (with value chips) from this holder width. */
+/** From this width on the wide layout is used. */
 const WIDE_SCENE_PX = 620;
-/** A resting system during these local hours is drawn as cloudy rather than night. */
+/** Panels that rest between these hours do so because of clouds, not because it is night. */
 const CLOUDY_HOURS = [8, 16];
-/** Below this solar output (kW) the sun is drawn setting. */
+/** Below this solar power (kW) the sun is low. */
 const DUSK_KW = 0.15;
-/** Above this solar output (kW) solar is drawn as flowing. */
+/** Above this solar power (kW) it is drawn as flowing. */
 const FLOWING_KW = 0.01;
-/** The chip label's color key and the gap after it. */
+/** The width of the color key before a chip's label, with the gap after it. */
 const CHIP_KEY_W = 22;
-/** A chip's value text (number and unit) at full size, and the widest it may get before it shrinks to fit. */
+/** The size of a chip's number and unit, and the width at which they start to shrink. */
 const CHIP_VALUE_SIZE = 34;
 const CHIP_UNIT_SIZE = 20;
 const CHIP_VALUE_MAX_W = 170;
@@ -62,7 +62,7 @@ const CHIP_VALUE_MAX_W = 170;
 export function scenePhase(now) {
   if (now.state === "offline") return "offline";
   if (now.state === "waiting") return "waiting";
-  const hour = localHour(now.now || Date.now() / 1000);
+  const hour = localHour(now.now);
   if (now.state === "resting") return hour >= CLOUDY_HOURS[0] && hour < CLOUDY_HOURS[1] ? "cloudy" : "night";
   if ((now.solar_kw || 0) < DUSK_KW) return "dusk";
   return "day";
@@ -82,7 +82,7 @@ function flowWords(now) {
 function sceneLabel(now, phase) {
   if (phase === "offline") return "No connection to the solar system. No live numbers.";
   if (phase === "waiting") return "Waiting for the first reading.";
-  const parts = [now.message || ""];
+  const parts = [now.message];
   parts.push(madeTodayMode(now) ? `Solar made ${fmtKwh(now.today.production)} kilowatt hours today` : `Solar making ${fmtKw(now.solar_kw)} kilowatts`);
   if (now.has_consumption) {
     parts.push(`home using ${fmtKw(now.home_kw)} kilowatts`);
@@ -92,7 +92,6 @@ function sceneLabel(now, phase) {
   return parts.filter(Boolean).join(" ");
 }
 
-/** Sky gradient, then stars and moon, the sun, the low sun, or clouds for the phase. */
 function drawSky(svg, L, phase, id) {
   svg.append(
     svgEl("defs", {}, [
@@ -138,7 +137,6 @@ function drawSky(svg, L, phase, id) {
   }
 }
 
-/** The wide scene's value chips; "--" with an offline or waiting glyph when there are no live numbers. */
 function drawChips(stage, L, now, phase) {
   const live = isLive(phase);
   const words = flowWords(now);
@@ -160,7 +158,7 @@ function drawNodeLabels(stage, L, now) {
   for (const [x, text] of labels) stage.append(svgText({ x, y: L.labelY, "text-anchor": "middle", class: "node-label", "font-size": 24 }, text));
 }
 
-/** Phones have no chips in the scene: a badge over the house says why there are no numbers. */
+/** Why there are no numbers, over the house; the wide layout says it in its chips. */
 function drawStatusBadge(svg, L, phase, shift) {
   const { y, r } = L.badge;
   const cx = L.house.cx + shift;
@@ -170,9 +168,8 @@ function drawStatusBadge(svg, L, phase, shift) {
 }
 
 /**
- * The whole scene for one layout. problems: panel sn to {tone, iconName} for problem cells;
- * panels: the panels sorted by number (one array cell each), or null when unknown.
- * Without a consumption meter there is no grid, so the array and the house are centered instead.
+ * The whole picture. problems: serial number to {tone, iconName} of the panels to mark. panels: sorted by number, or null
+ * when they are unknown. Without a consumption meter there is no grid, and the array and the house are centered.
  */
 function buildScene(now, mode, problems, panels) {
   const L = LAYOUTS[mode];
@@ -207,10 +204,7 @@ function buildScene(now, mode, problems, panels) {
   return svg;
 }
 
-/**
- * The array in the scene: a 2-row grid of cells in panel-number order (up to 20), when the panels are known.
- * Problem cells are dark (not lit), with the tile badge's outline color and glyph.
- */
+/** The array as two rows of cells, one for each panel, up to 20. A marked panel is dark, with an outline and an icon. */
 function drawArray(svg, L, phase, problems, panels) {
   const A = L.array;
   const [tl, tr, br, bl] = A.face;
@@ -226,7 +220,7 @@ function drawArray(svg, L, phase, problems, panels) {
     return [top[0] + (bottom[0] - top[0]) * v, top[1] + (bottom[1] - top[1]) * v];
   };
   const alerts = [];
-  if (panels && problems && problems.size) {
+  if (problems) {
     panels.forEach((panel, index) => {
       const problem = problems.get(panel.sn);
       if (!problem) return;
@@ -289,7 +283,7 @@ function drawTower(svg, L) {
   const xl = (y) => cx - legTop - ((legBase - legTop) * (y - top)) / (base - top);
   const xr = (y) => 2 * cx - xl(y);
   let d = `M${cx - legBase} ${base}L${cx - legTop} ${top}L${cx} ${peak}L${cx + legTop} ${top}L${cx + legBase} ${base}`;
-  const lastArm = T.arms[T.arms.length - 1][0];
+  const lastArm = T.arms.at(-1)[0];
   const levels = [top, ...T.arms.map((a) => a[0]), (lastArm + base) / 2, base];
   for (let i = 0; i < levels.length - 1; i++) {
     const y0 = levels[i];
@@ -305,9 +299,9 @@ function drawTower(svg, L) {
   svg.append(svgEl("path", { d: wires, class: "wire" }), svgEl("path", { d, class: "pylon" }));
 }
 
-/** Solar is drawn as flowing only while the panels are awake; a resting system's meter noise is not power. */
+/** What the meter reads while the panels rest is noise, not power. */
 function solarFlowing(now, live) {
-  return Boolean(live) && now.state !== "resting" && (now.solar_kw || 0) > FLOWING_KW;
+  return live && now.state !== "resting" && (now.solar_kw || 0) > FLOWING_KW;
 }
 
 function drawFlow(svg, L, [x1, x2, y], kind, active, reverse, kw) {
@@ -325,10 +319,7 @@ function drawFlow(svg, L, [x1, x2, y], kind, active, reverse, kw) {
   svg.append(g);
 }
 
-/**
- * A value chip in the wide scene. glyph: an icon name drawn in place of the color key (no live numbers).
- * fitChips gives it its width, places its key and label, and shrinks a long value, once it can be measured.
- */
+/** A value in the wide layout. glyph: an icon in place of the color key. fitChips sets its width once it can be measured. */
 function sceneChip(L, kind, word, value, unit, glyph = null) {
   const [cx, top] = L.chips[kind];
   const g = svgEl("g", { class: `chip chip-${kind}`, "data-cx": cx });
@@ -349,7 +340,7 @@ function sceneChip(L, kind, word, value, unit, glyph = null) {
   return g;
 }
 
-/** Shrink a chip's value text to CHIP_VALUE_MAX_W if it is wider at full size; returns its width. */
+/** Shrink a chip's value until it fits; returns its width. */
 function fitChipValue(value) {
   const unit = value.querySelector(".chip-unit");
   value.setAttribute("font-size", CHIP_VALUE_SIZE);
@@ -362,7 +353,7 @@ function fitChipValue(value) {
   return value.getComputedTextLength();
 }
 
-/** Size each chip to its measured text once the scene is in the document. */
+/** Fit each chip to its text. The browser can only measure text that is on the page. */
 function fitChips(svg) {
   for (const chip of svg.querySelectorAll(".chip")) {
     const label = chip.querySelector(".chip-label");
@@ -383,7 +374,7 @@ function fitChips(svg) {
   }
 }
 
-/** The phone readout under the compact scene: solar, home and grid values with flow arrows. */
+/** The numbers under the compact picture. */
 function buildReadout(box, now) {
   const live = isLive(scenePhase(now));
   const words = flowWords(now);
@@ -409,25 +400,25 @@ function buildReadout(box, now) {
   box.replaceChildren(...children);
 }
 
-/** Panels the scene marks on the array (not while offline): sn to {tone, iconName}. */
+/** The panels to mark on the array, none while offline: serial number to {tone, iconName}. */
 function sceneProblems(panelsData) {
-  if (!panelsData || !panelsData.panels.length || panelsData.state === "offline") return null;
+  if (!panelsData?.panels.length || panelsData.state === "offline") return null;
   return new Map(panelIssues(panelsData).filter((issue) => issue.tone !== "neutral").map((issue) => [issue.panel.sn, { tone: issue.tone, iconName: issue.icon }]));
 }
 
 const sceneMode = (holder) => (holder.clientWidth >= WIDE_SCENE_PX ? "wide" : "compact");
 
-/** Everything about the scene but its numbers: when this is unchanged, new numbers can be written in place. */
+/** Everything about the picture but its numbers. While it stays the same, new numbers can be written into the picture. */
 function sceneShape(now, mode) {
   const phase = scenePhase(now);
   return [mode, phase, now.has_consumption, madeTodayMode(now), now.grid_direction, solarFlowing(now, isLive(phase))].join("|");
 }
 
-/** Draw the scene for /api/now into holder (wide or compact by its width) and fill or hide the phone readout. */
+/** Draw the picture for /api/now, and on a phone the numbers under it. */
 export function drawScene(holder, readout, now, panelsData) {
   if (!now) return;
   const mode = sceneMode(holder);
-  const panels = panelsData && panelsData.panels.length ? [...panelsData.panels].sort((a, b) => a.number - b.number) : null;
+  const panels = panelsData?.panels.length ? [...panelsData.panels].sort((a, b) => a.number - b.number) : null;
   const svg = buildScene(now, mode, sceneProblems(panelsData), panels);
   holder.replaceChildren(svg);
   holder.dataset.shape = sceneShape(now, mode);
@@ -436,10 +427,7 @@ export function drawScene(holder, readout, now, panelsData) {
   if (mode === "compact") buildReadout(readout, now);
 }
 
-/**
- * Show new power numbers (a live reading). When only the numbers changed they are written into the
- * drawn scene, so the flow animations keep running smoothly; otherwise the scene is drawn again.
- */
+/** Show new power numbers, in the same picture when only they changed, so its animations run on. */
 export function updateScene(holder, readout, now, panelsData) {
   const mode = sceneMode(holder);
   const svg = holder.querySelector("svg.scene");
@@ -453,9 +441,9 @@ export function updateScene(holder, readout, now, panelsData) {
   if (!madeTodayMode(now)) values.solar = fmtKw(now.solar_kw);
   for (const [kind, text] of Object.entries(values)) {
     const chipValue = svg.querySelector(`.chip-${kind} .chip-value`);
-    if (chipValue && chipValue.firstChild) chipValue.firstChild.nodeValue = text;
+    if (chipValue) chipValue.firstChild.nodeValue = text;
     const readoutValue = readout.querySelector(`.ro-${kind} .ro-value`);
-    if (readoutValue && readoutValue.firstChild) readoutValue.firstChild.nodeValue = text;
+    if (readoutValue) readoutValue.firstChild.nodeValue = text;
   }
   fitChips(svg);
 }

@@ -1,11 +1,11 @@
-/** kWh figures shared by Home and History: total tiles, the energy table, tooltip rows and chart notes. */
+/** What Home and History share about energy: total tiles, the table, tooltip rows and the notes on the charts. */
 
 import { energySeries, SERIES } from "./charts.js";
 import { el, icon, svgEl } from "./dom.js";
 import { fmtKwh, fmtMoney, isNum, RANGE_WORDS } from "./format.js";
 import { dataTable, defList, rowTitle, tile } from "./ui.js";
 
-/** Tooltip rows under the series values: net grid energy and, with prices, what solar saved. */
+/** The rows a tooltip adds below the bars' own values. */
 export function energyTooltipRows(bucket) {
   const rows = [];
   if (isNum(bucket.net)) {
@@ -15,7 +15,6 @@ export function energyTooltipRows(bucket) {
   return rows;
 }
 
-/** "Export" or "Import" for a net grid amount; null when it is zero or unknown. */
 const netWord = (net) => (!isNum(net) || net === 0 ? null : net < 0 ? "Export" : "Import");
 
 export function renderEnergyTable(container, data, firstHeader) {
@@ -39,9 +38,8 @@ export function renderEnergyTable(container, data, firstHeader) {
 }
 
 /**
- * The "Same scale" note for one energy chart: what the fixed axis means and only the marks that chart can show.
- * openHistory: the Home chart has no arrows, so it links to History (and calls this) instead.
- * filled: the period has parts estimated from PG&E's hourly data, so their colors are explained.
+ * What an energy chart's scale and marks mean; only the marks it can show. openHistory: runs when the link to History is
+ * used, which Home has in place of the arrows. filled: the period has parts estimated from PG&E's hourly data.
  */
 export function scaleInfo(kind, { openHistory = null, hasConsumption = true, filled = false } = {}) {
   const { piece, period } = RANGE_WORDS[kind];
@@ -63,7 +61,6 @@ export function scaleInfo(kind, { openHistory = null, hasConsumption = true, fil
   };
 }
 
-/** What each total tile means (the tiles themselves carry short labels). */
 export function totalsDefinitions(hasConsumption) {
   const pairs = [["Solar", "Solar Production: energy your panels made."]];
   if (hasConsumption) {
@@ -87,7 +84,7 @@ function mixRing(mix) {
   return node;
 }
 
-/** Above 100% the mix shows as full; this says by how much solar out-made the home ("Made 2x what you used"). */
+/** How much more solar made than the home used, for a mix above 100%, which the tile shows as 100%. */
 function surplusText(mix) {
   const ratio = mix / 100;
   if (ratio >= 1.95) return `Made ${ratio >= 10 ? Math.round(ratio) : Number(ratio.toFixed(1))}x what you used`;

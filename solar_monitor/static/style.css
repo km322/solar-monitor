@@ -185,7 +185,7 @@ main { max-width: var(--page-width); margin: 0 auto; padding: 22px max(24px, env
 .section-head { display: flex; align-items: center; gap: 4px; margin: 30px 0 12px; }
 .section-head h2 { font-size: 1.4rem; }
 .empty-line { padding: 12px 0; color: var(--ink-2); }
-.view[aria-busy="true"] :is(.card, .tiles, .roof, .pager-title) { opacity: 0.55; transition: opacity 0.2s 0.15s; }
+.view[aria-busy="true"] :is(.card, .tiles, .pager-title) { opacity: 0.55; transition: opacity 0.2s 0.15s; }
 @media (max-width: 1120px) {
   .banner { margin: 16px max(24px, env(safe-area-inset-right)) 0 max(24px, env(safe-area-inset-left)); }
 }
@@ -397,8 +397,8 @@ main { max-width: var(--page-width); margin: 0 auto; padding: 22px max(24px, env
 .sw-glyph { width: 20px; height: 16px; flex: none; overflow: visible; }
 .sw-est { background: repeating-linear-gradient(135deg, var(--ink-2) 0 3px, var(--card) 3px 5px); }
 .sw-low { width: 16px; }
-.sw-peak { background: var(--peak); }
-.sw-off { background: var(--offpeak); box-shadow: inset 0 0 0 1px var(--neutral); }
+.sw-peak, .period-dot.is-peak, .seg-peak { background: var(--peak); }
+.sw-off, .period-dot.is-off, .seg-off { background: var(--offpeak); box-shadow: inset 0 0 0 1px var(--neutral); }
 .low-glyph, .chart-svg .low-mark { fill: var(--warning); stroke: var(--warning-edge); stroke-width: 1; stroke-linejoin: round; }
 .low-glyph { width: 14px; height: 12px; flex: none; }
 .chart { position: relative; height: 280px; }
@@ -717,8 +717,6 @@ tbody th { font-weight: 500; }
 .m-due-sub { color: var(--ink-2); }
 .m-period { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; font-size: 1.75rem; font-weight: 700; margin-top: 4px; line-height: 1.25; }
 .period-dot { width: 14px; height: 14px; border-radius: 50%; align-self: center; flex: none; }
-.period-dot.is-peak { background: var(--peak); }
-.period-dot.is-off { background: var(--offpeak); box-shadow: inset 0 0 0 1px var(--neutral); }
 .m-until { font-size: 1.1rem; font-weight: 650; color: var(--ink-2); }
 .m-rate { color: var(--ink-2); margin-top: 2px; }
 .strip-wrap { margin-top: 32px; }
@@ -727,8 +725,6 @@ tbody th { font-weight: 500; }
 .seg { display: block; height: 100%; flex-basis: 0; border-radius: 4px; }
 .seg:first-child { border-radius: 999px 4px 4px 999px; }
 .seg:last-child { border-radius: 4px 999px 999px 4px; }
-.seg-peak { background: var(--peak); }
-.seg-off { background: var(--offpeak); box-shadow: inset 0 0 0 1px var(--neutral); }
 .now-mark { position: absolute; top: -7px; bottom: -7px; width: 3px; margin-left: -1.5px; background: var(--ink); border-radius: 2px; box-shadow: 0 0 0 2px var(--card); }
 .now-label { position: absolute; bottom: calc(100% + 2px); left: 50%; transform: translateX(-50%); font-weight: 750; white-space: nowrap; line-height: 1.2; }
 .now-label-start { transform: translateX(-4px); }
@@ -823,8 +819,8 @@ tbody th { font-weight: 500; }
   border-radius: 9px; border: 2px solid var(--serious); background: var(--roof-caption); color: var(--on-tone);
   font-weight: 750; line-height: 1.12;
 }
-.pt-status.edge-critical { border-color: var(--critical); }
-.pt-status.edge-neutral { border-color: var(--neutral); }
+:is(.pt-status, .rp-note).edge-critical { border-color: var(--critical); }
+:is(.pt-status, .rp-note).edge-neutral { border-color: var(--neutral); }
 .roof-empty { flex: 1; min-height: 200px; color: var(--roof-ink-2); }
 @media (max-width: 640px) {
   .controls-row { flex-direction: column; align-items: stretch; }
@@ -880,8 +876,6 @@ tbody th { font-weight: 500; }
 .rp-value { font-weight: 750; letter-spacing: -0.02em; }
 .rp-unit { font-size: 0.72em; font-weight: 600; }
 .rp-note { margin-top: 0.15em; padding: 1px 4px; border: 1.5px solid var(--serious); border-radius: 6px; background: var(--roof-caption); color: var(--on-tone); font-size: 0.62em; font-weight: 750; line-height: 1.1; text-align: center; white-space: normal; width: min-content; }
-.rp-note.edge-critical { border-color: var(--critical); }
-.rp-note.edge-neutral { border-color: var(--neutral); }
 .rp:is(.alert-critical, .alert-serious)::after { content: ""; position: absolute; z-index: 1; inset: 0; border-radius: inherit; box-shadow: 0 0 0 3px var(--critical); }
 .rp.alert-serious::after { box-shadow: 0 0 0 3px var(--serious); }
 .rp .badge { width: 1.25em; height: 1.25em; box-shadow: none; }

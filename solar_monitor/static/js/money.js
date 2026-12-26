@@ -1,10 +1,9 @@
-/** Dollar figures: History's money tiles and table, the Home money card and its price strip. */
+/** Dollars: History's money tiles and table, and Home's money card. */
 
 import { $, el, icon } from "./dom.js";
 import { fmtHourTs, fmtMoney, fmtShortDay, hourRange, isNum, minutesLabel, minutesOfDay, RANGE_WORDS, toMinutes } from "./format.js";
 import { costLines, dataTable, defList, infoButton, rowTitle, tile } from "./ui.js";
 
-/** What every money figure means; shared by the Home money card and History's money view. */
 const MONEY_TERMS = [
   ["Without solar", "What the same electricity would have cost with no panels."],
   ["Your cost", "What you paid for power from the grid, minus credit for solar you sent out."],
@@ -18,7 +17,7 @@ const MONEY_COLUMNS = ["without_solar", "bought", "solar_credit", "net_cost", "s
 
 const termsFor = (names) => MONEY_TERMS.filter(([term]) => names.includes(term));
 
-/** History's money info. filled: the period has dollars estimated from PG&E's hourly data, so its colors are explained. */
+/** What History's money chart shows. filled: the period has dollars estimated from PG&E's hourly data. */
 export function moneyInfo(kind, { filled = false } = {}) {
   const { piece } = RANGE_WORDS[kind];
   const pge = ["Gold or blue stripes", "Estimated from PG&E's hourly meter data, for hours the logger missed completely. Gold is without solar, blue is your cost."];
@@ -30,10 +29,10 @@ export function moneyInfo(kind, { filled = false } = {}) {
   ];
 }
 
-/** Money mode needs dollars from the API (a grid meter and PG&E plan details). */
-export const hasMoney = (data) => Boolean(data && data.totals && isNum(data.totals.net_cost));
+/** Dollars need a grid meter and the details of a PG&E plan. */
+export const hasMoney = (data) => isNum(data.totals.net_cost);
 
-/** History's money tiles. Credits show as minus amounts. */
+/** History's money tiles. The server sends credits as positive amounts; here they show as minus. */
 export function renderMoneyTotals(container, totals) {
   const tiles = [
     tile({ kind: "nosolar", iconNode: icon("tower"), label: "Without solar", value: fmtMoney(totals.without_solar) }),
@@ -65,11 +64,11 @@ export function renderMoneyTotals(container, totals) {
   container.replaceChildren(...tiles);
 }
 
-/** Tooltip rows under the money bars: what was bought, credited and saved. */
+/** The rows a tooltip adds below the money bars' own values. */
 export function moneyTooltipRows(bucket) {
   const rows = [];
   if (isNum(bucket.bought)) rows.push({ label: "Bought from grid", value: fmtMoney(bucket.bought) });
-  if (isNum(bucket.solar_credit) && bucket.solar_credit > 0) rows.push({ label: "Credit for solar sent out", value: fmtMoney(-bucket.solar_credit) });
+  if (bucket.solar_credit > 0) rows.push({ label: "Credit for solar sent out", value: fmtMoney(-bucket.solar_credit) });
   if (isNum(bucket.savings)) rows.push({ label: "Saved", value: fmtMoney(bucket.savings) });
   return rows;
 }
@@ -86,7 +85,6 @@ export function renderMoneyTable(container, data, firstHeader) {
   container.replaceChildren(table, note);
 }
 
-/** The Peak and Off-peak definitions, built from today's periods ("4 to 9 PM every day"). */
 function periodTerms(periods) {
   const peak = periods.find((p) => p.period === "peak");
   return [
@@ -114,14 +112,13 @@ function moneyHead(m, periods) {
   ]);
 }
 
-/** "Saved today" and the part of it credited for power sent out, or "--" before today's first reading. */
 function savedItem(m) {
   const known = isNum(m.saved_today);
   return el("div", { className: "money-item" }, [
     el("p", { className: "m-label" }, [icon("piggy"), "Saved today"]),
     el("p", { className: "m-big", text: fmtMoney(m.saved_today) }),
     known ? null : el("p", { className: "m-sub", text: "No readings yet today" }),
-    known && isNum(m.earned_today) && m.earned_today > 0 && m.earned_today <= m.saved_today
+    known && m.earned_today > 0 && m.earned_today <= m.saved_today
       ? el("p", { className: "m-sub" }, [
           el("span", { className: "m-sub-icon", "aria-hidden": "true" }, [icon("arrowRight")]),
           el("span", { className: "m-sub-text" }, [el("span", {}, ["Includes ", el("strong", { text: fmtMoney(m.earned_today) })]), el("span", { text: "for power sent out" })]),
@@ -131,40 +128,37 @@ function savedItem(m) {
 }
 
 function priceItem(m, periods, nowTs) {
-  const price = m.price_now || {};
+  const price = m.price_now;
   const isPeak = price.period === "peak";
-  const until = isNum(price.until) ? fmtHourTs(price.until) : null;
   return el("div", { className: "money-item money-price" }, [
     el("p", { className: "m-label" }, [icon("clock"), "Price now"]),
     el("p", { className: "m-period" }, [
       el("span", { className: `period-dot ${isPeak ? "is-peak" : "is-off"}`, "aria-hidden": "true" }),
       el("span", { text: isPeak ? "Peak" : "Off-peak" }),
-      until ? el("span", { className: "m-until", text: `until ${until}` }) : null,
+      el("span", { className: "m-until", text: `until ${fmtHourTs(price.until)}` }),
     ]),
-    isNum(price.rate) ? el("p", { className: "m-rate", text: `${fmtMoney(price.rate)} per kWh` }) : null,
+    el("p", { className: "m-rate", text: `${fmtMoney(price.rate)} per kWh` }),
     priceStrip(periods, nowTs),
   ]);
 }
 
-/** "Cost today" with its grid power, credits and fixed charge, or null when today's cost is unknown. */
+/** Today's cost and what it is made of; null while it is unknown. */
 function costItem(m) {
   if (!isNum(m.net_cost_today)) return null;
-  const fixed = isNum(m.fixed_today) ? m.fixed_today : 0;
-  const credits = m.earned_today || 0;
   return el("div", { className: "money-item" }, [
     el("p", { className: "m-label" }, [icon("receipt"), "Cost today"]),
-    el("p", { className: "m-big", text: fmtMoney(m.net_cost_today + fixed) }),
+    el("p", { className: "m-big", text: fmtMoney(m.net_cost_today + m.fixed_today) }),
     costLines([
-      isNum(m.bought_today) ? ["Grid power", fmtMoney(m.bought_today)] : null,
-      credits ? ["Credits", fmtMoney(-credits)] : null,
-      fixed ? ["Fixed charge", fmtMoney(fixed)] : null,
+      ["Grid power", fmtMoney(m.bought_today)],
+      m.earned_today ? ["Credits", fmtMoney(-m.earned_today)] : null,
+      m.fixed_today ? ["Fixed charge", fmtMoney(m.fixed_today)] : null,
     ]),
   ]);
 }
 
-/** The days since the last bill that the logger did not record ("Missing days: Nov 10 to Nov 26"), or null. */
+/** The days since the last bill that the logger did not record, or null. */
 function missingDays(trueUp) {
-  if (!trueUp.partial || !isNum(trueUp.logger_from)) return null;
+  if (!trueUp.partial) return null;
   const from = fmtShortDay(new Date(trueUp.logger_from * 1000));
   if (!isNum(trueUp.since)) return `Missing days: all since ${from}`;
   const last = new Date(trueUp.since * 1000);
@@ -173,18 +167,14 @@ function missingDays(trueUp) {
   return from === to ? `Missing day: ${from}` : `Missing days: ${from} to ${to}`;
 }
 
-/**
- * The running true-up balance, what may expire or be paid out, and any fees still due; null without a balance.
- * Fees due get their own box, apart from the balance: even with credit, some fees can't be paid with it.
- */
+/** The balance so far; null without the last bill's. Fees still due get their own box: credit can't pay all of them. */
 function trueUpItem(trueUp) {
-  if (!trueUp || !isNum(trueUp.balance)) return null;
+  if (!trueUp) return null;
   const credit = trueUp.balance <= 0;
-  const due = isNum(trueUp.estimated_due) && trueUp.estimated_due > 0 ? trueUp.estimated_due : null;
-  const monthName = trueUp.month ? String(trueUp.month).split(" ")[0] : null;
-  const when = monthName ? `in ${monthName}` : "at true-up";
-  const expires = trueUp.balance < 0 && isNum(trueUp.credit_may_expire) && trueUp.credit_may_expire > 0;
-  const paidOut = isNum(trueUp.nsc_paid_out) && trueUp.nsc_paid_out > 0 ? trueUp.nsc_paid_out : null;
+  const due = trueUp.estimated_due;
+  const paidOut = trueUp.nsc_paid_out;
+  const [monthName] = trueUp.month.split(" ");
+  const expires = trueUp.balance < 0 && trueUp.credit_may_expire > 0;
   const missing = missingDays(trueUp);
   return el("div", { className: "money-item" }, [
     el("p", { className: "m-label" }, [icon("calendar"), "True-up balance"]),
@@ -192,15 +182,15 @@ function trueUpItem(trueUp) {
       fmtMoney(Math.abs(trueUp.balance)),
       el("span", { className: `pill pill-${credit ? "good" : "serious"}` }, [icon(credit ? "check" : "exclaim"), credit ? "Credit" : "Owed"]),
     ]),
-    trueUp.month ? el("p", { className: "m-sub", text: `Settles ${trueUp.month}` }) : null,
+    el("p", { className: "m-sub", text: `Settles ${trueUp.month}` }),
     missing ? el("p", { className: "m-sub", text: missing }) : null,
-    expires ? el("p", { className: "m-sub", text: `Unused credit expires ${when}` }) : null,
-    paidOut ? el("p", { className: "m-sub", text: `PG&E pays about ${fmtMoney(paidOut)} for extra power${trueUp.surplus_rate_estimated ? " (estimated rate)" : ""}` }) : null,
-    due
+    expires ? el("p", { className: "m-sub", text: `Unused credit expires in ${monthName}` }) : null,
+    paidOut > 0 ? el("p", { className: "m-sub", text: `PG&E pays about ${fmtMoney(paidOut)} for extra power${trueUp.surplus_rate_estimated ? " (estimated rate)" : ""}` }) : null,
+    due > 0
       ? el("div", { className: "m-due" }, [
           el("span", { className: "m-due-icon", "aria-hidden": "true" }, [icon("receipt")]),
           el("div", {}, [
-            el("p", { text: `${credit ? "Still to pay" : "To pay"}${monthName ? ` in ${monthName}` : " then"}` }),
+            el("p", { text: `${credit ? "Still to pay" : "To pay"} in ${monthName}` }),
             el("p", { className: "m-due-amount", text: `About ${fmtMoney(due)}` }),
             credit ? el("p", { className: "m-due-sub", text: "Fees credit can't cover" }) : null,
           ]),
@@ -209,10 +199,7 @@ function trueUpItem(trueUp) {
   ]);
 }
 
-/**
- * The Home money card; hidden when the API sends no money (no grid meter or no plan details).
- * With "Cost today", the price strip goes last, on its own full-width row under the three amounts.
- */
+/** Home's money card. With "Cost today" the price goes last, on a row of its own under the three amounts. */
 export function renderMoney(m, nowTs) {
   const box = $("money");
   if (!m) {
@@ -233,9 +220,9 @@ export function renderMoney(m, nowTs) {
   );
 }
 
+/** This close to an end of the strip, "Now" is aligned with it instead of centered. */
 const NOW_LABEL_EDGE_PCT = 7;
 
-/** Today's peak and off-peak hours as a strip, with a "Now" marker. */
 function priceStrip(periods, nowTs) {
   const strip = el("div", { className: "strip", role: "img", "aria-label": periods.map((p) => `${p.label} ${minutesLabel(toMinutes(p.start))} to ${minutesLabel(toMinutes(p.end))}`).join(", ") });
   for (const p of periods) {

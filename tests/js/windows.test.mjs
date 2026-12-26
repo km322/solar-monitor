@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
-import { $, request, requested, settle } from "./page.mjs";
+import { $, failAll, request, requested, settle } from "./page.mjs";
 import * as checkDialog from "../../solar_monitor/static/js/check-dialog.js";
 import * as panelDialog from "../../solar_monitor/static/js/panel-dialog.js";
 import * as pgeDialog from "../../solar_monitor/static/js/pge-dialog.js";
@@ -32,8 +32,7 @@ for (const { init } of [checkDialog, pgeDialog, panelDialog]) init(() => {});
 
 beforeEach(async () => {
   for (const { id } of WINDOWS) if ($(`${id}-dialog`).open) $(`${id}-dialog`).close();
-  for (const url of requested()) request(url).fail();
-  await settle();
+  await failAll();
 });
 
 for (const { name, id, body, close, open, url, answer, text } of WINDOWS) {
@@ -71,3 +70,67 @@ for (const { name, id, body, close, open, url, answer, text } of WINDOWS) {
     assert.ok(!$(`${id}-dialog`).open);
   });
 }
+
+test("Troubleshoot shows what the server sends as text, never as HTML", async () => {
+  $("check-open").click();
+  request("/api/check").answer(CHECK);
+  await settle();
+  assert.ok($("cd-body").textContent.includes("<b>It</b> answered."));
+});
+
+const pge = (fields) => ({ ...PGE, status: { ...PGE.status, ...fields } });
+
+/** Open the PG&E window where PG&E waits for a code, and send one. */
+async function sendCode() {
+  pgeDialog.open();
+  request("/api/pge").answer(pge({ state: "code" }));
+  await settle();
+  $("pg-body").find("form").dispatchEvent(new Event("submit"));
+  return request("/api/pge/mfa");
+}
+
+test("a code that PG&E did not accept can be entered again", async () => {
+  (await sendCode()).answer({ error: "That code didn't work." }, { status: 400 });
+  await settle();
+  assert.ok($("pg-body").textContent.includes("That code didn't work."));
+  assert.ok($("pg-body").find("form"));
+});
+
+test("a code that came too late shows where the check stands now, with the reason", async () => {
+  (await sendCode()).answer({ error: "The sign-in timed out." }, { status: 409 });
+  await settle();
+  request("/api/pge").answer(PGE);
+  await settle();
+  assert.match($("pg-body").textContent, /The sign-in timed out\..*Not checked yet/);
+});
+
+test("Try again repeats a pull that got no answer, but never sends a code twice", async () => {
+  (await sendCode()).fail();
+  await settle();
+  $("pg-body").find("button", "Try again").click();
+  request("/api/pge").answer(PGE);
+  await settle();
+  $("pg-body").find("button", "Pull from PG&E now").click();
+  request("/api/pge/sync").fail();
+  await settle();
+  $("pg-body").find("button", "Try again").click();
+  assert.deepEqual(requested(), ["/api/pge/sync"]);
+});
+
+test("a pull that runs elsewhere is waited for until the window closes", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  pgeDialog.open();
+  for (let i = 0; i < 2; i++) {
+    request("/api/pge").answer(pge({ state: "running" }));
+    await settle();
+    assert.ok($("pg-body").textContent.includes("already running"));
+    assert.deepEqual(requested(), []);
+    t.mock.timers.tick(3000);
+  }
+  request("/api/pge").answer(pge({ state: "running" }));
+  await settle();
+  $("pg-close").click();
+  await settle();
+  t.mock.timers.tick(3000);
+  assert.deepEqual(requested(), []);
+});

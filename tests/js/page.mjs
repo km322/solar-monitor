@@ -4,6 +4,9 @@
  * they load.
  */
 
+/** The real one, so that a test can stop the page's own clock. */
+const later = globalThis.setTimeout;
+
 class PageNode extends EventTarget {
   #attributes = new Map();
   #text = "";
@@ -13,8 +16,20 @@ class PageNode extends EventTarget {
   classList = { add() {}, remove() {}, toggle() {} };
   hidden = false;
   open = false;
+  value = "";
   clientWidth = 0;
   clientHeight = 0;
+
+  constructor(tag = "") {
+    super();
+    this.tag = tag;
+  }
+
+  /** The first node in this one with this tag and this text in it. */
+  find(tag, text = "") {
+    const isIt = this.tag === tag && this.textContent.includes(text);
+    return isIt ? this : this.children.map((child) => child.find(tag, text)).find(Boolean);
+  }
 
   get textContent() {
     return this.#text + this.children.map((child) => child.textContent).join("");
@@ -83,7 +98,7 @@ class PageNode extends EventTarget {
   /** As in a browser, the close event comes later. */
   close() {
     this.open = false;
-    setTimeout(() => this.dispatchEvent(new Event("close")));
+    later(() => this.dispatchEvent(new Event("close")));
   }
 }
 
@@ -94,7 +109,8 @@ Object.assign(globalThis, {
   Node: PageNode,
   window: Object.assign(new EventTarget(), { innerWidth: 1280, innerHeight: 800 }),
   location: { hash: "", assign() {}, reload() {} },
-  requestAnimationFrame: (draw) => setTimeout(draw),
+  requestAnimationFrame: (draw) => later(draw),
+  localStorage: { getItem: () => null, setItem() {} },
   document: Object.assign(new EventTarget(), {
     body: new PageNode(),
     hidden: false,
@@ -103,8 +119,8 @@ Object.assign(globalThis, {
       if (!byId.has(id)) byId.set(id, new PageNode());
       return byId.get(id);
     },
-    createElement: () => new PageNode(),
-    createElementNS: () => new PageNode(),
+    createElement: (tag) => new PageNode(tag),
+    createElementNS: (namespace, tag) => new PageNode(tag),
     createTextNode: (text) => Object.assign(new PageNode(), { textContent: text }),
     querySelector: () => null,
     querySelectorAll: () => [],
@@ -116,6 +132,12 @@ export const $ = (id) => document.getElementById(id);
 
 /** The addresses that wait for an answer, oldest first. */
 export const requested = () => waiting.map(({ url }) => url);
+
+/** Fail every request that still waits, so that a test starts without the last one's. */
+export async function failAll() {
+  while (waiting.length) request(waiting[0].url).fail();
+  await settle();
+}
 
 /** Take the request to this address that waits the longest; a test answers or fails it. */
 export function request(url) {
@@ -130,4 +152,4 @@ export function request(url) {
 }
 
 /** Let the page do everything that is due, close events included. */
-export const settle = () => new Promise((resolve) => setTimeout(resolve, 1));
+export const settle = () => new Promise((resolve) => later(resolve, 1));

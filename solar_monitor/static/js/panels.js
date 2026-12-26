@@ -1,4 +1,4 @@
-/** The Panels view: summary tiles, the color ramp legend, and the panels on the roof. */
+/** The Panels view: the summary, the colors' legend and the panels on the roof. */
 
 import { lowGlyph } from "./charts.js";
 import { $, el, icon, setChildren, setPressed } from "./dom.js";
@@ -28,17 +28,14 @@ export function load() {
       if (now) state.now = now;
       setSiteName(state.now);
       state.panels = data;
-      const stale = !replay.isOpen() && data.state === "offline" && data.last_site_update;
+      const stale = data.state === "offline" && data.last_site_update && !replay.isOpen();
       setBanner(stale ? `No connection since ${fmtWhen(data.last_site_update, serverNow())}. Panel numbers are from then.` : "");
       render();
     }
   );
 }
 
-/**
- * The Power now and Energy today tiles. The panel total adds up only panels that reported, so the
- * Energy today tile says so when some are missing.
- */
+/** The total of today adds up only the panels that reported, so its tile says when some are missing. */
 function summaryTiles(data) {
   const power = fmtWatts(data.total_power_w);
   const n = data.panels.length;
@@ -58,7 +55,7 @@ function summaryTiles(data) {
   ];
 }
 
-/** The rings and badges in the info window, which a replay leaves out. */
+/** What the rings and badges mean. A replay has none. */
 function statusHelp() {
   return [
     el("li", {}, [el("span", { className: "ramp-ring", "aria-hidden": "true" }), el("span", {}, [el("strong", { text: "Orange ring" }), " Needs a look."])]),
@@ -68,7 +65,7 @@ function statusHelp() {
   ];
 }
 
-/** "0 [ramp] 3.2 kWh best day" plus the info button that explains every panel look. */
+/** The colors from 0 to full brightness, and the button that explains how a panel can look. */
 function rampLegend(metric, fullScale) {
   const isNow = !replay.isOpen();
   const { num, unit } = panelMetricText(fullScale, metric);
@@ -97,7 +94,7 @@ function rampLegend(metric, fullScale) {
   ];
 }
 
-/** A panel's node: a button that opens its last 7 days, or during a replay just a picture. */
+/** A button that opens the panel's window, or during a replay just a picture. */
 function panelNode(panel, name, className, look, children) {
   const attrs = { className: `${className}${look.ring}`, "data-sn": panel.sn, "data-name": name };
   const node = replay.isOpen() ? el("span", { role: "img", ...attrs }, children) : el("button", { type: "button", onclick: () => openPanel(panel), ...attrs }, children);
@@ -105,7 +102,7 @@ function panelNode(panel, name, className, look, children) {
   return node;
 }
 
-/** Show a look's color, value and label on a panel's node, changing only what differs: a replay does this for every step. */
+/** Show a look on a panel's node. It changes only what differs, because a replay does this for every step. */
 function showValue(node, look) {
   const panel = node.querySelector(".panel-icon");
   if (panel.dataset.kind !== look.kind) panel.replaceWith(panelIcon(look.kind, look.fill));
@@ -118,7 +115,7 @@ function showValue(node, look) {
   }
 }
 
-/** A panel without a place on the roof, as a tile. The note sits on the icon like a tag, so every tile keeps the same height. */
+/** A panel without a place on the roof. The note is on the icon, so that every tile has the same height. */
 function panelTile(panel, look) {
   const name = `Panel ${panel.number}`;
   return panelNode(panel, name, "ptile", look, [
@@ -132,10 +129,7 @@ function panelTile(panel, look) {
   ]);
 }
 
-/**
- * Show the panels on the roof, from above: at their saved places, or in the order of their numbers until there are any.
- * Returns the serials that are on the roof.
- */
+/** Draw the panels at their saved places, or by number until there are any. Returns the serial numbers on the roof. */
 function renderRoof(order, lookOf) {
   const saved = state.roof ? state.roof.sections.filter((section) => section.cells.length) : [];
   const sections = saved.length ? saved : startingRoof(order.map((panel) => panel.sn));
@@ -152,7 +146,7 @@ function renderRoof(order, lookOf) {
   return new Set(serialsOf(sections));
 }
 
-/** The text size to draw the roof with; the button for a closer look shows only where it changes something. */
+/** The roof's text size. The button for a closer look shows only where that changes something. */
 function roofTextPx(sections) {
   const canZoom = isTight(sections, $("roof-scroll").clientWidth, CLOSE_TEXT_PX);
   $("roof-zoom").hidden = !canZoom;
@@ -160,7 +154,7 @@ function roofTextPx(sections) {
   return canZoom && isClose ? CLOSE_TEXT_PX : TEXT_PX;
 }
 
-/** A panel at its place on the roof, with upright text. Small ones leave out the unit and have the badge beside the number. */
+/** A panel on the roof. One that is not tall has no room for the unit, and has its badge beside the number. */
 function roofPanel(panel, section, look, isTall) {
   const note = look.note ? el("span", { className: `rp-note edge-${look.noteTone}`, text: look.note }) : null;
   return panelNode(panel, `Panel ${panel.number}, ${section.name}`, "rp", look, [
@@ -179,9 +173,8 @@ const missingPanel = (sn) => el("span", { className: "rp-missing", role: "img", 
 const sectionName = (section) => el("span", {}, [el("strong", { text: section.name }), ` ${directionName(section.faces).toLowerCase()}`]);
 
 /**
- * Draw the panels, now or at a moment of a replayed day: on the roof, and as tiles those without a place on it. Also
- * draws the legend. lookOf(panel): what a panel shows. Returns a function that shows other values of the same panels on
- * this drawing.
+ * Draw the legend, the roof, and tiles for the panels without a place on it. lookOf(panel) says what a panel shows. Returns
+ * a function that shows other values of the same panels in this drawing.
  */
 function drawPanels(panels, fullScale, lookOf) {
   setChildren($("ramp-legend"), rampLegend(state.metric, fullScale));
@@ -194,10 +187,6 @@ function drawPanels(panels, fullScale, lookOf) {
   return (values) => values.forEach((panel) => showValue(nodes.get(panel.sn), lookOf(panel)));
 }
 
-/**
- * Render the Panels view: health card, summary tiles, color legend, the roof, and tiles for the panels without a place
- * on it. While the roof is being edited only the editor shows, and while a day is replayed only that day.
- */
 function render() {
   const data = state.panels;
   if (roofEditor.isOpen()) roofEditor.redraw();

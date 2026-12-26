@@ -1,9 +1,6 @@
 /**
- * The Home view: status line, energy-flow scene, warnings (one card: sensor warning, the check against PG&E's
- * warnings while that check is on, and panel health), today's totals and chart, money, lifetime. The power
- * numbers (and what follows from them: the status line, the scene's flows and the sensor warning) also move with
- * live readings between refreshes (showLive), and go back to the 5-minute numbers when live readings stop
- * (live.js decides when a reading is too old to show).
+ * The Home view. Its power numbers, and what follows from them, move with live readings between refreshes; without a live
+ * reading that is fresh enough they are the last stored ones, up to 5 minutes old.
  */
 
 import { chartLegend, columnChart, energySeries, legend, NARROW_CHART_PX } from "./charts.js";
@@ -21,7 +18,7 @@ import { drawScene, scenePhase, updateScene } from "./scene.js";
 import { getJSON, loadLatest, offlineCutoffTs, serverNow, state } from "./state.js";
 import { closePopoverIn, infoButton, scalePill, setBanner, setSiteName, wirePopover } from "./ui.js";
 
-/** Fetch and render Home. Only the first load shows as busy; later refreshes keep the last numbers on screen. */
+/** Only the first load dims the view; a refresh leaves the last numbers as they are until the new ones come. */
 export function load() {
   const view = $("view-home");
   if (!state.todayChart) view.setAttribute("aria-busy", "true");
@@ -44,29 +41,21 @@ export function load() {
   );
 }
 
-/** /api/now states that have right-now numbers a live reading may replace. */
+/** The states of /api/now in which a live reading may replace its numbers. */
 const CURRENT_STATES = new Set(["producing", "resting"]);
-/** What a live reading replaces: the power numbers and what is worded from them. */
 const LIVE_FIELDS = ["solar_kw", "home_kw", "grid_kw", "grid_direction", "state", "message", "home_below_zero"];
 
-/**
- * /api/now with the live reading's power over it while that reading is fresh and the newer one (both times
- * are the PVS's own clock), so a refresh never puts older numbers back. liveTs is set when live numbers show.
- */
+/** /api/now, with the live reading's fields and its time as liveTs while that is the newer one, by the PVS's own clock. */
 function shownNow() {
   const now = state.now;
   const live = freshReading();
-  if (!now || !live || !CURRENT_STATES.has(now.state) || !(live.ts > (now.reading_ts || 0))) return now;
+  if (!now || !live || !CURRENT_STATES.has(now.state) || live.ts <= now.reading_ts) return now;
   const shown = { ...now, liveTs: live.ts };
   for (const key of LIVE_FIELDS) shown[key] = live[key];
   return shown;
 }
 
-/**
- * The live reading changed (live.js): a newer one arrived, or there is none to show any more. Redraw what
- * follows the power numbers, so the 5-minute numbers, their "Updated" time and the stored reading's warning
- * come back when live readings stop.
- */
+/** The live reading changed or is gone: redraw what follows from the power numbers. */
 export function showLive() {
   if (state.view !== "home" || !state.now) return;
   const shown = shownNow();
@@ -77,7 +66,6 @@ export function showLive() {
 
 function render() {
   const { now, todayChart: day } = state;
-  if (!now) return;
   const shown = shownNow();
   setSiteName(now);
   renderStatus(shown);
@@ -91,7 +79,7 @@ function render() {
   renderMoney(now.money, now.now);
   $("today-scale").replaceChildren(scalePill("Today by hour", scaleInfo("day", { openHistory: showHistoryDay, hasConsumption: now.has_consumption })));
   drawToday();
-  if (day) renderEnergyTable($("today-table"), day, "Hour");
+  renderEnergyTable($("today-table"), day, "Hour");
   renderLifetime(now);
 }
 
@@ -100,13 +88,13 @@ const BELOW_ZERO_WHY = [
   "Home and Grid numbers here are off while it happens. PG&E's meter and your bill are not affected.",
 ];
 
-/** kW with a true minus sign: below-zero readings are shown as read, never made positive. */
+/** kW with a real minus sign. */
 const signedKw = (value) => fmtKw(value).replace("-", "\u2212");
 
-/** Whether home usage reads below zero right now: the live reading's flag, else the newest stored reading's. */
-const belowZeroNow = (now) => (now.liveTs ? Boolean(now.home_below_zero) : Boolean(now.home_alert && now.home_alert.now));
+/** Whether home use reads below zero in the numbers that show. */
+const belowZeroNow = (now) => (now.liveTs ? now.home_below_zero : Boolean(now.home_alert?.now));
 
-/** The sensor warning's short text, or null: below zero right now, or in the past week's stored readings. */
+/** The sensor warning's label and time, for home use below zero right now or in the past week; null without any. */
 function belowZeroText(now) {
   const alert = now.home_alert;
   if (belowZeroNow(now)) return { label: `${signedKw(now.home_kw)} kW right now`, asOf: "" };
@@ -116,7 +104,7 @@ function belowZeroText(now) {
   return { label: `${times} ${period}, lowest ${signedKw(alert.lowest_kw)} kW`, asOf: `last ${fmtRecent(alert.last_ts, serverNow())}` };
 }
 
-/** What Home says while an ESP32's SD card is not getting the readings, by /api/now's card: the row's label and what to do. */
+/** The label and the help for an ESP32's SD card that is not getting the readings, by /api/now's card. */
 const CARD_PROBLEMS = {
   missing: ["No card found", "Push the card all the way in. If it is in, check the wires of the card reader."],
   format: ["Can't be read", "Format the card as FAT32 on a computer. That deletes everything on it."],
@@ -127,10 +115,7 @@ const CARD_SAFE = "The board keeps saving your readings in its own memory. Once 
 
 let warningsKey = null;
 
-/**
- * A warning row's button: badge, name, label and time (when there is one), then the trailing icon. key goes in
- * data-warning, so a redraw can find the same row again; said is its spoken label; attrs are added as given.
- */
+/** A warning row's button. said: its label for screen readers. data-warning names the row, so focus can return to it. */
 function warningButton({ key, name, label, asOf, said, trailing, ...attrs }) {
   return el("button", { type: "button", className: "health-row", "data-warning": key, "aria-label": said, ...attrs }, [
     el("span", { className: "badge tone-serious", "aria-hidden": "true" }, [icon("exclaim")]),
@@ -143,29 +128,25 @@ function warningButton({ key, name, label, asOf, said, trailing, ...attrs }) {
   ]);
 }
 
-/** A warning row that explains itself when it is tapped. */
+/** A warning that explains itself in a popover. */
 function whyRow({ said, ...row }, lines) {
   const button = warningButton({ ...row, said: `${said}. Why?`, trailing: "info" });
   return el("li", {}, [wirePopover(button, row.name, () => lines.map((line) => el("p", { text: line })))]);
 }
 
-/** A row for one of the check against PG&E's warnings (pge-warnings.js homeRows); it opens the PG&E window. */
+/** A warning that opens the PG&E window. */
 function pgeRow(row) {
   const said = `${row.name}: ${row.label}${row.asOf ? `, ${row.asOf}` : ""}. Open Check against PG&E.`;
-  return el("li", {}, [warningButton({ ...row, said, trailing: "chevron", "aria-haspopup": "dialog", onclick: () => openPgeWindow() })]);
+  return el("li", {}, [warningButton({ ...row, said, trailing: "chevron", "aria-haspopup": "dialog", onclick: openPgeWindow })]);
 }
 
-/** After the card is redrawn, put focus on the row with the same data-warning, else on its first control, never the page. */
+/** Focus the row with this data-warning, or else the card's first control, so that the focus never leaves the card. */
 function refocus(box, key) {
   const target = (key && box.querySelector(`[data-warning="${CSS.escape(key)}"]`)) || box.querySelector("button, a[href]");
-  if (target) target.focus({ preventScroll: true });
+  target?.focus({ preventScroll: true });
 }
 
-/**
- * The one warnings card under the picture: the sensor and SD card warnings (tap for why), the check against PG&E's warnings
- * (tap to open its window; only while that check is on) and panel problems, or one calm panel line. Live
- * readings redraw it only when the sensor warning's text changes (force: always). Focus on the card stays on it.
- */
+/** The card with every warning, or one calm line. Without force it is drawn again only when the sensor warning changed. */
 function renderWarnings(now, force = false) {
   const text = belowZeroText(now);
   const key = JSON.stringify(text);
@@ -203,7 +184,7 @@ function renderLifetime(now) {
   );
 }
 
-/** The status line's headline. While home usage reads below zero the grid's direction is wrong too, so none is named. */
+/** The status line's text. While home use reads below zero the grid's direction is wrong too, so it names none. */
 function statusHeadline(now, phase) {
   if (phase === "waiting") return "Waiting for the first reading";
   if (phase === "night") return "Panels resting for the night";
@@ -249,18 +230,17 @@ function drawToday() {
   if (!day || state.view !== "home") return;
   const keys = energySeries(day);
   const nowTs = serverNow();
-  const cutoff = offlineCutoffTs();
-  legend($("today-legend"), chartLegend(day, keys, { nowTs, cutoffTs: cutoff, narrow: $("today-chart").clientWidth < NARROW_CHART_PX }));
+  const cutoffTs = offlineCutoffTs();
+  legend($("today-legend"), chartLegend(day, keys, { nowTs, cutoffTs, narrow: $("today-chart").clientWidth < NARROW_CHART_PX }));
   columnChart($("today-chart"), day.buckets, keys, {
-    fixedMax: day.scale && day.scale.max_kwh,
+    fixedMax: day.scale.max_kwh,
     nowTs,
-    cutoffTs: cutoff,
+    cutoffTs,
     tooltipExtra: energyTooltipRows,
     label: "Energy by hour today",
   });
 }
 
-/** Re-fit the scene and today's chart to a new window size. */
 export function redraw() {
   drawScene($("scene-holder"), $("readout"), shownNow(), state.panels);
   drawToday();

@@ -1,6 +1,7 @@
-/** The page as a whole: which screen the address opens, and what it asks the server for once. */
+/** The page as a whole: the address, what it asks for once, a session that ended, a new version, and no text as HTML. */
 
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 import { mock, test } from "node:test";
 import { $, request, requested, settle } from "./page.mjs";
 import { state } from "../../solar_monitor/static/js/state.js";
@@ -29,4 +30,11 @@ test("the address opens its screen, or Home when it names none", () => {
     window.dispatchEvent(new Event("hashchange"));
     assert.equal(state.view, view, hash);
   }
+});
+
+test("no module can turn text into HTML or code", () => {
+  const folder = new URL("../../solar_monitor/static/", import.meta.url);
+  const modules = readdirSync(folder, { recursive: true }).filter((name) => name.endsWith(".js"));
+  assert.ok(modules.length > 20);
+  for (const name of modules) assert.doesNotMatch(readFileSync(new URL(name, folder), "utf8"), /innerHTML|outerHTML|insertAdjacentHTML|document\.write|createContextualFragment|DOMParser|srcdoc|\beval\(|new Function/, name);
 });

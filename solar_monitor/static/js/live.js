@@ -1,34 +1,28 @@
 /**
- * Live Home numbers: while Home is shown, the page is visible and the server has a live feed
- * (/api/session "live"), ask /api/live every 5 seconds. Each newer reading goes to the Home view,
- * which updates only the Solar, Home and Grid power. A new request never starts while one is still waiting.
- *
- * A reading counts as live only while it is fresh: for STALE_MS after it arrived, by this browser's clock.
- * When the server answers "ok: false", a request fails, or no newer reading arrives in that time (a request
- * stuck waiting, or a PVS whose clock stopped), the live reading is dropped and Home goes back to the
- * 5-minute numbers and their "Updated" time, so numbers that stopped moving never show as live.
+ * Live Home numbers: asks /api/live every 5 seconds while Home is on screen. A reading that failed or got too old is
+ * dropped, and Home goes back to its 5-minute numbers: numbers that stopped moving never show as live.
  */
 
 import { getJSON, state } from "./state.js";
 
 const LIVE_MS = 5000;
-/** A live reading this old (about three missed polls) is no longer shown. */
+/** How long a reading counts as live after it arrived, by this browser's clock. */
 const STALE_MS = 4 * LIVE_MS;
 let available = false;
 let timer = null;
 let waiting = false;
 /** The newest reading time seen (the PVS's clock). Only a newer one is taken, even after a drop. */
 let newestTs = 0;
-let onChange = () => {};
+let onChange;
 
-/** onLiveChange() runs whenever the live reading to show changes: a newer one arrived, or there is none now. */
+/** onLiveChange runs when a newer reading arrived, or when there is none to show any more. */
 export function init(onLiveChange) {
   onChange = onLiveChange;
 }
 
-/** Whether the server can give live readings (from /api/session). */
+/** Say whether the server has a live feed (/api/session). */
 export function setAvailable(value) {
-  available = Boolean(value);
+  available = value;
   sync();
 }
 
@@ -42,7 +36,7 @@ export function freshReading() {
 
 const wanted = () => available && state.view === "home" && !document.hidden;
 
-/** Start or stop polling to match the view, page visibility and availability. Call after each change. */
+/** Start or stop asking. Call it when the view or the page's visibility changed. */
 export function sync() {
   if (wanted() && timer === null) {
     timer = setInterval(poll, LIVE_MS);
@@ -60,7 +54,6 @@ function take(reading) {
   onChange();
 }
 
-/** No live reading to show any more: Home goes back to the 5-minute numbers. */
 function drop() {
   if (!state.live) return;
   state.live = null;
@@ -68,9 +61,8 @@ function drop() {
 }
 
 /**
- * Ask /api/live for a newer reading. The age check runs on every tick, even while a request is still
- * waiting, because a stuck request or a stopped PVS clock sends nothing that says so. A failed request
- * only drops the live reading: the 5-minute refresh is what reports a server that stopped answering.
+ * Ask for a newer reading. The age is checked first and every time, because nothing else tells of a request that hangs or a
+ * PVS whose clock stopped. An error shows no banner: the page's own refresh reports a server that stopped answering.
  */
 async function poll() {
   if (state.live && !freshReading()) drop();
@@ -78,7 +70,7 @@ async function poll() {
   waiting = true;
   try {
     const reading = await getJSON("/api/live");
-    if (!(reading && reading.ok)) drop();
+    if (!reading.ok) drop();
     else if (wanted()) take(reading);
   } catch (error) {
     drop();

@@ -1,4 +1,4 @@
-/** The Troubleshoot window: runs the connection test on the solar computer and explains what it found. */
+/** The Troubleshoot window: runs the server's connection test and explains what it found. */
 
 import { $, el, icon, setChildren } from "./dom.js";
 import { fmtKw, fmtKwh, fmtSince, fmtWatts, isNum, plural } from "./format.js";
@@ -10,7 +10,7 @@ let checkRequest = 0;
 
 export const isOpen = () => dialog.open;
 
-/** Open the window and run a new check. The answer is dropped if the window closed or another run started. */
+/** Open the window and run a new check. Its answer is dropped when the window closed or another run started meanwhile. */
 async function runCheck() {
   const request = ++checkRequest;
   if (dialog.open && $("cd-body").contains(document.activeElement)) $("cd-close").focus();
@@ -31,7 +31,6 @@ function statusBadge(kind) {
   return el("span", { className: `badge tone-${CHECK_TONE[kind]}`, "aria-hidden": "true" }, [icon(CHECK_MARK[kind])]);
 }
 
-/** The worst of a step's results: fail, warn or ok. */
 function worst(items) {
   if (items.some((item) => item.kind === "fail")) return "fail";
   if (items.some((item) => item.kind === "warn")) return "warn";
@@ -56,17 +55,16 @@ function showLoading() {
   ]);
 }
 
-/** No answer at all (the solar computer is off or unreachable), or an error answer from it. */
 function showError(error) {
   $("cd-body").removeAttribute("aria-busy");
-  const text = error && error.status
+  const text = error.status
     ? "The solar computer answered with an error. Try again; if it keeps happening, look at its log (logs/solar.log, or docker compose logs in Docker)."
     : "The solar computer did not answer. Check that it is on and connected to the Wi-Fi, then try again.";
   setChildren($("cd-status"), [el("span", { text: "Could not run the check" })]);
-  setChildren($("cd-body"), [verdictCard("fail", "Could not run the check", text), foot(null)]);
+  setChildren($("cd-body"), [verdictCard("fail", "Could not run the check", text), foot()]);
 }
 
-/** The headline: the connection test's result, or a warning when it passed but the logger has a problem. */
+/** The headline's [kind, title, text]. A test that passed still warns when the logger has a problem. */
 function verdict(result, logger) {
   const { failures, warnings, steps } = result;
   if (failures) {
@@ -100,7 +98,7 @@ function render(result) {
       result.finished === false ? el("p", { className: "cd-stopped", text: "The test stopped here, so the remaining steps did not run." }) : null,
     ]),
     result.tips.length ? dialogSection("Still stuck?", [el("ul", { className: "cd-tips" }, result.tips.map((tip) => el("li", { text: tip })))]) : null,
-    foot(result),
+    foot(`Took ${seconds(result.seconds)}.`),
   ]);
 }
 
@@ -114,7 +112,7 @@ function stepRow(step, index, nowTs) {
   ]);
 }
 
-/** A step's results in order; neighbouring readings share one list. */
+/** A step's results in order. Readings that follow each other share one list. */
 function stepItems(items, nowTs) {
   const nodes = [];
   let list = null;
@@ -138,7 +136,6 @@ const watts = (value) => {
   return isNum(value) ? `${text.value} ${text.unit}` : "--";
 };
 
-/** Every panel the PVS listed: its serial under its number, then power, last report, temperature and lifetime. */
 function panelTable(item, nowTs) {
   const cell = (text, className = "") => el("td", { className, text });
   const rows = item.rows.map((row) =>
@@ -161,10 +158,7 @@ function panelTable(item, nowTs) {
   ]);
 }
 
-/**
- * What the logger is doing: a status (ok, warn or fail), a title, facts, an optional note, and the
- * headline [title, text] to show when the connection test passed but the logger has a problem.
- */
+/** What the logger is doing. headline: [title, text] for a test that passed while the logger has a problem, else null. */
 function loggerSummary(logger, nowTs) {
   const polls = logger.polls;
   const facts = [];
@@ -207,7 +201,7 @@ function loggerRow({ kind, title, facts, note }) {
   ]);
 }
 
-/** Home usage the logger stored below zero this past week (a current sensor reading backwards), if any. */
+/** The past week's readings with home use below zero, or null without any: a current sensor reads backwards then. */
 function belowZeroRow(found, nowTs) {
   if (!found) return null;
   const period = found.days === 7 ? "past week" : `past ${found.days} days`;
@@ -223,22 +217,19 @@ function belowZeroRow(found, nowTs) {
   });
 }
 
-function foot(result) {
-  const took = result && isNum(result.seconds) ? `Took ${result.seconds < 1 ? "under a second" : `${Math.round(result.seconds)} ${plural(Math.round(result.seconds), "second", "seconds")}`}.` : "";
+const seconds = (count) => (count < 1 ? "under a second" : `${Math.round(count)} ${plural(Math.round(count), "second", "seconds")}`);
+
+function foot(took = "") {
   return el("div", { className: "cd-foot" }, [
     el("p", { className: "cd-took", text: took }),
     el("button", { type: "button", className: "btn", onclick: runCheck }, [icon("refresh"), el("span", { text: "Run again" })]),
   ]);
 }
 
-/**
- * Wire the footer link and the window's close controls; onClose runs after it closes.
- * A click outside the box closes it only as a single click pressed and released there: the second
- * click of a double-click on Troubleshoot or Run again would otherwise land outside the box and close it.
- */
+/** onClose runs after the window closes. */
 export function init(onClose) {
   $("check-open").addEventListener("click", runCheck);
   $("cd-close").addEventListener("click", () => dialog.close());
   closeOnOutsideClick(dialog);
-  dialog.addEventListener("close", () => onClose());
+  dialog.addEventListener("close", onClose);
 }
