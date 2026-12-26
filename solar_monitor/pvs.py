@@ -194,6 +194,7 @@ def normalize_vars(payload) -> dict[str, str]:
 
     The PVS returns ``{"values": [{"name", "value"}], "count": n}`` by default and
     ``{name: value}`` with ``fmt=obj``; some firmware ignores ``fmt``, so accept both.
+    The error for anything else leaves the payload out: it can hold the serial, and errors are logged.
     """
     if isinstance(payload, dict) and isinstance(payload.get("values"), list):
         result = {}
@@ -203,7 +204,7 @@ def normalize_vars(payload) -> dict[str, str]:
         return result
     if isinstance(payload, dict):
         return {str(k): _as_text(v) for k, v in payload.items() if str(k).startswith("/")}
-    raise ValueError(f"unrecognized /vars response: {str(payload)[:200]}")
+    raise ValueError(f"expected a JSON object, got {type(payload).__name__}")
 
 
 def group_devices(values: dict[str, str], kind: str) -> list[dict[str, str]]:

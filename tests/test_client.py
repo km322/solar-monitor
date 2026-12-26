@@ -150,6 +150,15 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(info["/sys/info/serialnum"], "ZT000000000000T0001")
         self.assertEqual(self.mock.state.login_attempts, 0)
 
+    def test_an_unreadable_identity_is_reported_without_the_serial_in_it(self):
+        body = b'[{"name": "/sys/info/serialnum", "value": "ZT000000000000T0001"}]'
+        with (
+            mock.patch.object(PVSClient, "_send", return_value=Response(200, body, [])),
+            self.assertRaisesRegex(PVSHTTPError, "unreadable reply") as caught,
+        ):
+            self.client.public_info()
+        self.assertNotIn("T0001", str(caught.exception))
+
     def test_a_rejected_password_is_an_auth_error(self):
         wrong = mock.PropertyMock(return_value="WRONG")
         with mock.patch.object(MockPVSState, "password", wrong), self.assertRaises(PVSAuthError):
