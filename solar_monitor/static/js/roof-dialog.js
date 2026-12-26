@@ -1,4 +1,4 @@
-/** The roof editor's window: a question before something is lost, and what is in a roof file before it is used. */
+/** The roof editor's window: a question before something is lost, or what is in a roof file before it is used. */
 
 import { $, el, icon, setChildren } from "./dom.js";
 import { plural } from "./format.js";
@@ -10,60 +10,68 @@ import { closeOnOutsideClick, verdictCard } from "./ui.js";
 
 const dialog = $("roof-dialog");
 const MAX_FILE_BYTES = 200_000;
-/** A file that is not a roof file can have a problem in every row. */
+/** The most problems that show: a file that is not a roof file can have one in every row. */
 const MAX_PROBLEMS = 12;
 const TEXT_PX = 9;
 
-/** Open the window. actions: [label, what it does] pairs besides closing it; the last one stands out. */
+/** Open the window. actions: [label, what it does after closing the window] pairs; the last one stands out. */
 function show(title, closeLabel, content, actions) {
   $("rd-title").textContent = title;
-  const button = ([label, action], index) =>
-    el("button", { type: "button", className: index < actions.length - 1 ? "btn btn-quiet" : "btn", text: label, onclick: () => (dialog.close(), action()) });
-  setChildren($("rd-body"), [
-    ...content,
-    el("div", { className: "cd-foot rd-foot" }, [el("button", { type: "button", className: "btn btn-quiet", text: closeLabel, onclick: () => dialog.close() }), ...actions.map(button)]),
-  ]);
+  const buttons = [[closeLabel, () => {}], ...actions].map(([label, action], index) =>
+    el("button", {
+      type: "button",
+      className: index < actions.length ? "btn btn-quiet" : "btn",
+      text: label,
+      onclick: () => {
+        dialog.close();
+        action();
+      },
+    })
+  );
+  setChildren($("rd-body"), [...content, el("div", { className: "cd-foot rd-foot" }, buttons)]);
   if (!dialog.open) dialog.showModal();
 }
 
 export const ask = (title, text, closeLabel, label, action) => show(title, closeLabel, [el("p", { text })], [[label, action]]);
 
 /**
- * Read a roof file and show what the app understood of it. panels: the panels that can be in it, as {sn, number};
- * one that no longer reports has no number.
- * onUse(sections) runs when the family takes it over; chooseAgain opens the file picker.
+ * Read a roof file and show what the app understood of it. panels: the panels that can be in it, as {sn, number}; one
+ * that no longer reports has no number. onUse(sections) takes the roof over; chooseAgain opens the file picker.
  */
 export async function previewFile(file, panels, onUse, chooseAgain) {
+  const { name } = file;
   const text = file.size > MAX_FILE_BYTES ? null : await file.arrayBuffer().then(decode, () => null);
   const again = ["Choose another file", chooseAgain];
   if (text === null) {
     const help = "It has to be a CSV file. In the spreadsheet program, use Save as or Download and choose CSV.";
-    show(file.name, "Close", [verdictCard("warn", "The app can't read this file", help)], [again]);
+    show(name, "Close", [verdictCard("warn", "The app can't read this file", help)], [again]);
     return;
   }
   const read = readRoof(text, panels.map((panel) => panel.sn));
+  const count = read.problems.length;
+  const problems = (help) => [verdictCard("warn", `${count} ${plural(count, "thing", "things")} to fix`, help), problemList(read.problems)];
+  if (!read.sections.length) {
+    show(name, "Cancel", problems("Nothing in this file can be used yet."), [again]);
+    return;
+  }
   const sections = settleAll(read.sections);
   const found = new Set(serialsOf(sections));
   const left = panels.filter(({ sn, number }) => number && !found.has(sn)).length;
-  const count = read.problems.length;
-  const verdict = count
-    ? verdictCard("warn", `${count} ${plural(count, "thing", "things")} to fix`, sections.length ? "Fix the file and choose it again, or use it as it is and place the missing panels by hand." : "Nothing in this file can be used yet.")
-    : verdictCard("ok", "The app understood the whole file", `${found.size} ${plural(found.size, "panel", "panels")} in ${sections.length} ${plural(sections.length, "section", "sections")}.`);
   const canvas = el("div", { className: "roof-map" });
   const numbers = new Map(panels.map((panel) => [panel.sn, panel.number]));
   show(
-    file.name,
+    name,
     "Cancel",
     [
-      verdict,
-      count ? problemList(read.problems) : null,
-      sections.length ? el("div", { className: "roof-scroll rd-roof" }, [canvas]) : null,
-      sections.length && left ? el("p", { className: "cd-note", text: `${left} ${plural(left, "panel is", "panels are")} not in the file. You can place ${plural(left, "it", "them")} by hand.` }) : null,
-      sections.length ? el("p", { className: "cd-note", text: "Nothing is saved until you press Save in the editor." }) : null,
+      ...(count
+        ? problems("Fix the file and choose it again, or use it as it is and place the missing panels by hand.")
+        : [verdictCard("ok", "The app understood the whole file", `${found.size} ${plural(found.size, "panel", "panels")} in ${sections.length} ${plural(sections.length, "section", "sections")}.`)]),
+      el("div", { className: "roof-scroll rd-roof" }, [canvas]),
+      left ? el("p", { className: "cd-note", text: `${left} ${plural(left, "panel is", "panels are")} not in the file. You can place ${plural(left, "it", "them")} by hand.` }) : null,
+      el("p", { className: "cd-note", text: "Nothing is saved until you press Save in the editor." }),
     ],
-    sections.length ? [again, ["Use this file", () => onUse(sections)]] : [again]
+    [again, ["Use this file", () => onUse(sections)]]
   );
-  if (!sections.length) return;
   drawRoof(canvas, sections, {
     width: canvas.parentNode.clientWidth,
     textPx: TEXT_PX,

@@ -10,9 +10,10 @@
  *   half,1237,1238       "half" moves the rest of the row by half a panel
  */
 
+import { withCells } from "./roof-geometry.js";
 import { DIRECTIONS, directionName, inRows, LIMITS, newSection, shorten, USUAL_TILT } from "./roof-layout.js";
 
-/** Text that starts as a spreadsheet writes the first row of a section; what follows the word is the separator. */
+/** The first row of a section, as a spreadsheet writes it; what follows the word is the separator. */
 const SEPARATOR = /^[ "]*section[ ":]*([,;\t])/im;
 /** 1.22E+11, or 1,22E11: what a spreadsheet makes of a long number. */
 const SCIENTIFIC = /^\d+([.,]\d+)?e[+-]\d+$|^\d+[.,]\d+e\d+$/i;
@@ -25,8 +26,8 @@ const ENDING_LENGTH = 4;
 const TEMPLATE_COLUMNS = 8;
 
 /**
- * The file's text; null for a spreadsheet program's own kind of file, which starts like a zip or an old Office file.
- * The programs write CSV in UTF-8, UTF-16 or, the older ones, in Windows' own characters.
+ * The text of a CSV file, in UTF-8, UTF-16 or Windows' own characters; null for a spreadsheet program's own kind of
+ * file, which starts like a zip or an old Office file.
  */
 export function decode(bytes) {
   const [first, second] = new Uint8Array(bytes);
@@ -86,7 +87,7 @@ function readDirection(text) {
   return index < 0 ? null : index * 45;
 }
 
-/** What each row above the layout sets: its member, how to read it, and what to say when it can't be read. */
+/** The rows above the layout: how to read each one, null when it can't be read, and what to say then. */
 const SETTINGS = {
   faces: {
     read: readDirection,
@@ -102,7 +103,7 @@ const SETTINGS = {
   },
 };
 
-/** The one serial a text means, or why there is none. */
+/** The one serial that a text means as {sn}, or why there is none as {problem}. */
 function matchSerial(text, serials) {
   const wanted = text.replace(/^'/, "").toUpperCase();
   const found = serials.filter((sn) => sn.toUpperCase() === wanted);
@@ -147,11 +148,7 @@ export function readRoof(text, serials) {
     }
     for (const word of ["faces", "panels"]) if (!given.has(word)) report(startRow, `"${section.name}" has no row for ${word === "faces" ? "Faces" : "Panels"}. ${SETTINGS[word].help}`);
     if (sections.length === LIMITS.sections) report(startRow, `A roof can have ${LIMITS.sections} sections. "${section.name}" is left out.`);
-    else {
-      const top = Math.min(...section.cells.map((cell) => cell.row));
-      const left = Math.min(...section.cells.map((cell) => cell.col));
-      sections.push({ ...section, cells: section.cells.map((cell) => ({ ...cell, row: cell.row - top, col: cell.col - left })) });
-    }
+    else sections.push(withCells(section, section.cells));
   }
 
   function set(word, value, row) {
@@ -165,12 +162,9 @@ export function readRoof(text, serials) {
   function place(cells, row) {
     let col = 0;
     for (const cell of cells) {
-      if (cell.toLowerCase() === "half") {
-        col += 0.5;
-        continue;
-      }
-      if (cell) addPanel(cell, col, row);
-      col += 1;
+      const isHalf = cell.toLowerCase() === "half";
+      if (cell && !isHalf) addPanel(cell, col, row);
+      col += isHalf ? 0.5 : 1;
     }
     nextRow += 1;
   }
