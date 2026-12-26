@@ -1403,6 +1403,28 @@ class RealOpowerSignInTests(unittest.TestCase):
 
         self.assertEqual(asyncio.run(scenario()), {"Email": "k***@example.com", "Phone": "(***)***-0721"})
 
+    def test_a_reply_of_another_shape_when_choosing_where_the_code_goes_is_pg_e_s_trouble(self):
+        mfa = {"retMessage": "verifymfa :", "EmailVal": "k***@example.com"}
+        self.login_answer = {"state": "SUCCESS", "returnValue": {"returnValue": mfa}}
+        null_message = {"returnValue": {"returnValue": {"retMessage": None}}}
+
+        async def scenario(actions: list):
+            client = OpowerClient("user@example.com", "secret pw")
+            try:
+                with self.assertRaises(NeedsCode):
+                    await client.login(None)
+                with mock.patch("opower.utilities.pge._aura_apex_action_execute") as aura:
+                    aura.return_value = {"actions": actions}
+                    await client.choose("Email")
+            finally:
+                await client.close()
+
+        for actions, kind in (([], "IndexError"), ([null_message], "AttributeError")):
+            with self.subTest(kind):
+                with self.assertRaises(PgeUnavailable) as caught:
+                    asyncio.run(scenario(actions))
+                self.assertEqual(str(caught.exception), f"an unexpected reply from PG&E ({kind})")
+
     def test_opower_s_own_warnings_are_kept_out_of_the_log(self):
         """opower's warnings can carry PG&E's raw replies and name full account numbers
         ("Could not get an Opower token for billing account ..."); the app logs its own summary of

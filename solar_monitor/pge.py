@@ -278,7 +278,7 @@ async def _guarded(answer: Awaitable):
         errors = (opower.InvalidAuth, opower.CannotConnect, api_exception, aiohttp.ClientError, TimeoutError)
         if isinstance(exc, errors):
             raise PgeUnavailable(_reason(exc, http_error)) from None
-        if isinstance(exc, (KeyError, TypeError, ValueError)):
+        if isinstance(exc, (AttributeError, LookupError, TypeError, ValueError)):
             raise PgeUnavailable(f"an unexpected reply from PG&E ({type(exc).__name__})") from None
         raise
 
