@@ -166,6 +166,23 @@ void test_a_replay_outlives_the_readings() {
     EXPECT(board.copy->status().first_replay == kMonday);
 }
 
+/// The ring goes on while the card opens the file for the oldest whole day: that day gets no replay without frames.
+void test_a_day_whose_readings_go_meanwhile() {
+    Board board(64);
+    const std::vector<Poll> polls = some_days(40, 6, 300);
+    size_t next = 0;
+    while (first_whole_day(board.store) == 0) board.add(polls[next++]);
+    const Date oldest = add_days(los_angeles().date(first_whole_day(board.store)), 1);
+    board.card.on_open = [&](const std::string& name) {
+        if (name != "replay/new.json") return;
+        while (first_whole_day(board.store) <= los_angeles().midnight(oldest)) board.add(polls[next++]);
+    };
+    for (int i = 0; i < 2; ++i) EXPECT(board.step() == CardState::kSaving);
+    EXPECT(!board.copy->has_replay(oldest));
+    EXPECT(board.copy->has_replay(add_days(oldest, 1)));
+    EXPECT(board.copy->status().first_replay == add_days(oldest, 1));
+}
+
 void test_a_card_that_does_not_work() {
     Board board;
     const std::vector<Poll> polls = some_days(1);
@@ -247,6 +264,7 @@ int main() {
     test_whatever_the_card_missed_is_copied();
     test_power_cuts();
     test_a_replay_outlives_the_readings();
+    test_a_day_whose_readings_go_meanwhile();
     test_a_card_that_does_not_work();
     test_a_file_that_was_changed();
     test_readings_from_the_future_that_were_dropped();

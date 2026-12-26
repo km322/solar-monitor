@@ -239,8 +239,10 @@ bool CardCopy::copy_replay(Date date) {
     const ApiContext context{history_, zone_, polls_, "", copied_};
     Timelapse timelapse(context, date, replayed_);
     json.begin_object();
+    bool whole;
     {
         const Guard guard(lock_);
+        whole = timelapse.is_whole();
         timelapse.write_day(json);
     }
     bool more = true;
@@ -250,7 +252,9 @@ bool CardCopy::copy_replay(Date date) {
     }
     json.end_object();
     const bool written = out.finish();
-    if (!card_.close() || !written || !card_.rename(kNewReplay, replay_file(date).c_str())) return false;
+    if (!card_.close() || !written) return false;
+    if (!whole) return true;
+    if (!card_.rename(kNewReplay, replay_file(date).c_str())) return false;
     if (!first_replay_ || date < *first_replay_) first_replay_ = date;
     return true;
 }

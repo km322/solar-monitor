@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <string>
 
@@ -59,6 +60,7 @@ class FakeCard final : public solar::Card {
     bool open(const char* name, bool append) override {
         EXPECT(open_.empty());
         if (!change()) return false;
+        if (on_open) on_open(name);
         open_ = name;
         if (!append) files[name].clear();
         files[name];
@@ -85,6 +87,7 @@ class FakeCard final : public solar::Card {
     bool out = false;
     uint64_t free = 30'000'000'000;
     int changes = 0;
+    std::function<void(const std::string& name)> on_open;
     int cut_at = 0;  ///< the number of the change that the power cut hits; 0: none
 
    private:
