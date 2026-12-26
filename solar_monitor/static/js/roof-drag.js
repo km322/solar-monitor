@@ -58,7 +58,7 @@ export function initDragging(root, pick, scroller, view) {
     drag = null;
     document.removeEventListener("pointermove", onMove);
     document.removeEventListener("pointerup", onUp);
-    document.removeEventListener("pointercancel", stop);
+    document.removeEventListener("pointercancel", onCancel);
     if (isMoving) item.onEnd();
     return isMoving;
   }
@@ -68,6 +68,11 @@ export function initDragging(root, pick, scroller, view) {
     const ignore = (event) => event.stopPropagation();
     window.addEventListener("click", ignore, { capture: true });
     setTimeout(() => window.removeEventListener("click", ignore, { capture: true }));
+  }
+
+  /** The browser took the pointer over. A palm's touch beside a pen is another pointer, which changes nothing. */
+  function onCancel(event) {
+    if (event.pointerId === drag.id) stop();
   }
 
   function onUp(event) {
@@ -85,7 +90,7 @@ export function initDragging(root, pick, scroller, view) {
     drag = { item, id: event.pointerId, x: event.clientX, y: event.clientY, last: event, isMoving: false, hasLeftEdge: false };
     document.addEventListener("pointermove", onMove);
     document.addEventListener("pointerup", onUp);
-    document.addEventListener("pointercancel", stop);
+    document.addEventListener("pointercancel", onCancel);
   });
   return stop;
 }

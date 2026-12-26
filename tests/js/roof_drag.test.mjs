@@ -46,6 +46,14 @@ test("a drag that is stopped, or whose button was let go outside the window, dro
   }
 });
 
+test("a palm's touch that the browser cancels does not stop the drag of a pen", () => {
+  fire(root, "pointerdown", at(100, 300));
+  fire(root, "pointermove", at(110, 300));
+  fire(root, "pointercancel", at(400, 500, { pointerId: 2 }));
+  fire(root, "pointerup", at(110, 300));
+  assert.deepEqual(calls, ["onStart", "onMove", "onEnd", "onDrop"]);
+});
+
 test("the page scrolls near an edge, but not before a drag that began there has left it", () => {
   fire(root, "pointerdown", at(100, 580));
   fire(root, "pointermove", at(110, 580));
