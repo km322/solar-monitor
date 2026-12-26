@@ -62,6 +62,8 @@ let current = 0;
 let isAdding = false;
 /** The slope direction for the next section that is added. */
 let addFaces = 180;
+/** Takes over what was typed in a field, once the click or key that ended the typing is over; null when that is done. */
+let useTyped = null;
 /** What drawRoof returned for the drawing; null without sections. */
 let view = null;
 let drawnWidth = 0;
@@ -419,9 +421,15 @@ function directionSelect(faces, onChoose, key) {
  */
 function onTyped(node, use) {
   node.addEventListener("change", () => {
-    if (document.querySelector(":active")) window.addEventListener("click", use, { capture: true, once: true });
-    else setTimeout(use);
+    useTyped = use;
+    if (!document.querySelector(":active")) setTimeout(finishTyping);
   });
+}
+
+function finishTyping() {
+  const use = useTyped;
+  useTyped = null;
+  use?.();
 }
 
 function numberInput(value, max, key, onSet) {
@@ -617,6 +625,7 @@ function dragPanel(node) {
       node.classList.remove("is-dragged");
     },
     onDrop(event) {
+      finishTyping();
       if (spot) put(sn, spot, false);
       else if (isOverTray(event) && findPanel(sections, sn)) remove(sn);
       else say(`${panelName(sn)} stays where it was.`);
@@ -639,6 +648,7 @@ function dragSection(index, start) {
       for (const node of nodes) node.style.translate = "";
     },
     onDrop() {
+      finishTyping();
       current = index;
       isAdding = false;
       moveSection(index, to.x - from.x, to.y - from.y);
@@ -696,6 +706,7 @@ export function init(onClose) {
   roofDialog.init();
   stopDrag = initDragging(root, pick, () => parts.scroller, roofView);
   root.addEventListener("click", onSurfaceClick);
+  window.addEventListener("click", finishTyping, { capture: true });
   document.addEventListener("keydown", onKey);
   window.addEventListener("beforeunload", (event) => {
     if (isChanged()) event.preventDefault();

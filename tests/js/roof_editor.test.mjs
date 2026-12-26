@@ -97,6 +97,25 @@ test("leaving asks first only when something changed, and undo takes that back",
   assert.deepEqual([dialog.open, roofEditor.isOpen()], [false, false]);
 });
 
+test("a typed name is used when the key or click that ended the typing is over", async () => {
+  type("name", "Front");
+  assert.notEqual(message(), "The section is called Front now.");
+  await settled();
+  assert.equal(message(), "The section is called Front now.");
+  page.isPressed = true;
+  type("name", "Back");
+  tap("name-0");
+  assert.equal(message(), "Back is chosen. Drag it, or change it below.");
+});
+
+test("a typed name is not lost when the press that ended the typing drags a panel", () => {
+  page.isPressed = true;
+  type("name", "Front");
+  drag("panel-B2");
+  assert.equal(message(), "Panel 2 is off the roof.");
+  assert.equal(byKey("name").value, "Front");
+});
+
 test("the roof from a file is used after it was shown", async () => {
   const [file] = root.querySelectorAll("input").filter((input) => input.attributes.type === "file");
   file.files = [new File(["Section,Garage\nFaces,W\nPanels,Portrait\nLayout\nC3,A1\n"], "roof.csv")];
