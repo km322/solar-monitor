@@ -4,8 +4,8 @@ Behavior (see docs/research-brief.md section 5):
 
 * Polls are aligned to 45 seconds after each 5-minute mark, because panels and
   meters refresh on 5-minute boundaries.
-* Before sending the password to an address, the PVS's no-login identity must
-  report the configured serial.
+* Every poll starts with a new session, and so with the client's check that the
+  device at the address reports the configured serial.
 * On failure it retries after 1, 2, then 5 minutes. After 3 minutes of failures
   it looks for the PVS again, in case its address changed (it often does in the
   PVS's nightly reboot): first at any address the ARP cache lists for
@@ -40,7 +40,6 @@ from .pvs import (
     PVSNoData,
     _split_host,
     parse_msmt,
-    serial_matches,
     to_float,
 )
 
@@ -117,8 +116,6 @@ class Logger:
         self.arp_table = arp_table
         self.probe = probe
         self.host: str | None = settings.host
-        self.client: PVSClient | None = None
-        self._client_address: str | None = None
         self.last_poll: float | None = None
         self.failures = 0
         self.failing_since: float | None = None
@@ -156,7 +153,7 @@ class Logger:
         ts = int(self.clock())
         self.last_poll = ts
         try:
-            readings = self._connected_client(ts).read_all()
+            readings = self._read_pvs(ts)
         except PVSError as exc:
             self._on_failure(ts, exc)
             return False
@@ -178,12 +175,10 @@ class Logger:
         )
         return True
 
-    def _connected_client(self, ts: int) -> PVSClient:
-        """Return a client for the PVS, verifying its identity before any login.
+    def _read_pvs(self, ts: int) -> dict:
+        """Read the PVS with a new client, looking for the PVS first if no address is known.
 
-        The no-login serial is checked on every poll (each poll may log in again,
-        since sessions last about 5 minutes), so the password is only ever sent
-        to the configured PVS even if another device takes over its address.
+        A session would expire before the next poll anyway, and a new one makes every poll check the serial.
         """
         if not self.host:
             if discover.on_container_network():
@@ -192,16 +187,7 @@ class Logger:
                 self._rediscover(ts, reason="no PVS address known")
             if not self.host:
                 raise PVSError("no PVS found on this network")
-        if self.client is None or self._client_address != self.host:
-            self.client = self.client_factory(self.host, self.settings.serial)
-            self._client_address = self.host
-        info = self.client.public_info()
-        if not serial_matches(info.get("/sys/info/serialnum"), self.settings.serial):
-            self.client = None
-            raise PVSIdentityError(
-                f"the device at {self.host} is not the configured PVS; not sending the password"
-            )
-        return self.client
+        return self.client_factory(self.host, self.settings.serial).read_all()
 
     def _may_rediscover(self, ts: int) -> bool:
         return self.last_rediscover == 0 or ts - self.last_rediscover >= REDISCOVER_EVERY_SECONDS
@@ -224,7 +210,6 @@ class Logger:
         if self._conn is not None:
             self._conn.rollback()
         self.failures += 1
-        self.client = None
         store.record_poll(self.conn, ts, self.host, readings, error=f"{type(exc).__name__}: {exc}")
         if readings:
             self._record_gateway_changes(ts, readings["gateway"])
@@ -262,7 +247,6 @@ class Logger:
             self.conn.commit()
             log.info("PVS found at new address %s", found)
             self.host = found
-            self.client = None
 
     def _find_by_mac(self) -> str | None:
         """A new address that ``PVS_MAC`` has in the (refreshed) ARP cache and that has the serial.
@@ -426,7 +410,6 @@ class Logger:
             except Exception:
                 log.exception("could not record the failed poll")
                 self.failures += 1
-                self.client = None
 
     def stop(self) -> None:
         self.stop_event.set()

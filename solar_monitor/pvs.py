@@ -6,9 +6,9 @@ client follows (see ``docs/research-brief.md`` sections 1.1-1.5):
 * HTTPS with certificate checks disabled, because the PVS uses a self-signed cert.
 * Login is ``GET /auth?login`` with HTTP Basic credentials ``ssm_owner`` and the
   last five characters of the PVS serial; the session cookie expires after
-  roughly five minutes, so requests re-login once on 401/403/500. A caller that
-  must know which device gets the password sets ``before_login``, which runs
-  before every login, these automatic ones included.
+  roughly five minutes, so requests re-login once on 401/403/500. Every login,
+  these automatic ones included, first checks that the device reports the
+  configured serial.
 * Query strings are sent raw: the PVS rejects percent-encoded ``/`` and ``,``.
 * Only read endpoints are ever called.
 """
@@ -277,11 +277,6 @@ class PVSClient:
 
     ``host`` may include a port (``"192.168.1.50"`` or ``"127.0.0.1:8443"``).
     ``serial`` is only needed for authenticated reads.
-
-    ``before_login``, if set, is called with the client right before every login sends
-    the password, including the re-login an authenticated read does by itself when the
-    session looks expired. It can raise (for example ``PVSIdentityError``) to stop that
-    login, so a check of who is at the address can't be skipped by a later re-login.
     """
 
     def __init__(
@@ -291,12 +286,10 @@ class PVSClient:
         *,
         timeout: float = DEFAULT_TIMEOUT,
         clock=time.monotonic,
-        before_login: Callable[[PVSClient], None] | None = None,
     ):
         self.host, self.port = _split_host(host)
         self.serial = serial.strip().upper() if serial else None
         self.timeout = timeout
-        self.before_login = before_login
         self._clock = clock
         self._session: str | None = None
         self._session_at = 0.0
@@ -324,22 +317,24 @@ class PVSClient:
             raise PVSHTTPError(response.status, response.body, f"unreadable reply: {exc}") from exc
 
     def login(self) -> None:
-        """Log in and store the session cookie. Raises PVSAuthError on bad credentials.
+        """Start a session, sending the password only to a device that reports the configured serial.
 
-        ``before_login`` runs first; whatever it raises stops the login before the password is sent.
+        The check is part of every login because another device can take over the address at any time.
         """
+        self._session = None
         if not self.serial:
             raise PVSAuthError("a PVS serial number is required to log in")
         try:
             password = password_from_serial(self.serial)
         except ValueError as exc:
             raise PVSAuthError(str(exc)) from exc
-        if self.before_login is not None:
-            self.before_login(self)
+        if not serial_matches(self.public_info().get("/sys/info/serialnum"), self.serial):
+            raise PVSIdentityError(
+                f"the device at {self.host} is not the configured PVS; not sending the password"
+            )
         token = base64.b64encode(f"{USERNAME}:{password}".encode()).decode()
         response = self._request("/auth?login", headers={"Authorization": f"basic {token}"})
         if response.status == 401:
-            self._session = None
             raise PVSAuthError("the PVS rejected the login (check the serial number)")
         if response.status != 200:
             raise PVSHTTPError(response.status, response.body, f"login failed with HTTP {response.status}")

@@ -33,7 +33,7 @@ def reply(status: int, body=b"", cookies=()) -> Response:
 
 
 class FakeClient(PVSClient):
-    """A real ``PVSClient`` (logins, re-logins, ``before_login``) that asks its factory, not the network."""
+    """A real ``PVSClient`` (serial checks, logins, re-logins) that asks its factory, not the network."""
 
     def __init__(self, factory, host, serial, timeout):
         super().__init__(host, serial, timeout=timeout, clock=factory.clock)

@@ -85,7 +85,7 @@ class MockPVSState:
             self.login_attempts = 0
             self.unauth_mode = "401"
             self.vars_status: int | str | None = None
-            self.vars_queue: list[int | str] = []
+            self.vars_queue: list[int | str | None] = []
             self.requests: deque[tuple[str, str]] = deque(maxlen=1000)
             self.connections = 0
 
@@ -123,7 +123,7 @@ class MockPVSState:
         return visible
 
     def next_forced_status(self) -> int | str | None:
-        """A forced reply for the next ``/vars`` request: queued once-off, else persistent."""
+        """How to answer the next ``/vars`` request: queued once-off, else persistent (None: normally)."""
         with self.lock:
             if self.vars_queue:
                 return self.vars_queue.pop(0)

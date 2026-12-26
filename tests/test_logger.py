@@ -21,6 +21,7 @@ from tests.helpers import Clock, closed_port, readings
 NOON_UTC = int(datetime(2026, 6, 10, 19, 0, tzinfo=UTC).timestamp())
 MAC = "00:00:5e:00:53:01"
 OTHER_MAC = "00:00:5e:00:53:02"
+OTHER_SERIAL = "ZT000000000000Z9999"
 NEW_ADDRESS = "192.0.2.10"
 
 
@@ -176,6 +177,21 @@ class LoggerTests(unittest.TestCase):
         self.assertEqual(self.mock.state.login_attempts, 0)
         self.assertEqual(self.events(), ["wrong_device"])
 
+    def test_a_device_that_takes_over_the_address_during_a_poll_never_receives_the_password(self):
+        log_in = MockPVSState.new_session
+
+        def taken_over_after_the_login(state):
+            session = log_in(state)
+            state.expire_sessions()
+            state.variables["/sys/info/serialnum"] = OTHER_SERIAL
+            return session
+
+        logger = self.make_logger()
+        with mock.patch.object(MockPVSState, "new_session", taken_over_after_the_login):
+            self.assertFalse(logger.poll_once())
+        self.assertEqual(self.mock.state.login_attempts, 1)
+        self.assertEqual(self.events(), ["wrong_device"])
+
     def test_outage_records_events_and_retries_sooner(self):
         self.clock.now = NOON_UTC + 50
         logger = self.make_logger(host=f"127.0.0.1:{closed_port()}")
@@ -249,7 +265,6 @@ class LoggerTests(unittest.TestCase):
             return data
 
         client = mock.Mock()
-        client.public_info.return_value = {"/sys/info/serialnum": self.mock.state.serial}
         client.read_all.side_effect = lambda: bad_times(int(self.clock.now))
         logger = self.make_logger(client_factory=lambda host, serial: client)
         with self.assertLogs("solar_monitor.logger", level="WARNING") as logs:
@@ -444,7 +459,7 @@ class LoggerTests(unittest.TestCase):
     def test_identity_is_checked_before_every_poll(self):
         logger = self.make_logger()
         self.assertTrue(logger.poll_once())
-        self.mock.state.variables["/sys/info/serialnum"] = "ZT000000000000Z9999"
+        self.mock.state.variables["/sys/info/serialnum"] = OTHER_SERIAL
         attempts = self.mock.state.login_attempts
         self.clock.now += 400
         self.assertFalse(logger.poll_once())

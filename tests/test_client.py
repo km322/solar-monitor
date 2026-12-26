@@ -10,7 +10,7 @@ from unittest import mock
 
 from solar_monitor import pvs
 from solar_monitor.dev import mockpvs
-from solar_monitor.dev.mockpvs import MockPVS
+from solar_monitor.dev.mockpvs import MockPVS, MockPVSState
 from solar_monitor.pvs import (
     DEFAULT_TIMEOUT,
     SESSION_REFRESH_SECONDS,
@@ -25,6 +25,7 @@ from solar_monitor.pvs import (
 )
 from tests.helpers import Clock, closed_port
 
+OTHER_SERIAL = "ZT000000000000Z9999"
 ALLOWED_PATHS = (
     "/auth?login",
     "/vars?name=/sys/info/model&fmt=obj",
@@ -149,9 +150,11 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(info["/sys/info/serialnum"], "ZT000000000000T0001")
         self.assertEqual(self.mock.state.login_attempts, 0)
 
-    def test_wrong_password_is_rejected(self):
-        with self.assertRaises(PVSAuthError):
-            PVSClient(self.mock.address, "WRONG").login()
+    def test_a_rejected_password_is_an_auth_error(self):
+        wrong = mock.PropertyMock(return_value="WRONG")
+        with mock.patch.object(MockPVSState, "password", wrong), self.assertRaises(PVSAuthError):
+            self.client.login()
+        self.assertEqual(self.mock.state.login_attempts, 1)
 
     def test_too_short_serial_is_an_auth_error_not_a_crash(self):
         with self.assertRaises(PVSAuthError):
@@ -207,12 +210,18 @@ class ClientTests(unittest.TestCase):
                 self.assertEqual(self.mock.state.login_attempts, before + 1)
 
     def test_persistent_500_gives_up_after_one_relogin(self):
+        """The read, the serial check before the new login (which succeeds), and the read again."""
         self.client.livedata()
-        self.mock.state.login_attempts = 0
+        self.mock.state.vars_queue = [500, None, 500]
+        with self.assertRaises(PVSHTTPError):
+            self.client.livedata()
+        self.assertEqual(self.mock.state.login_attempts, 2)
+
+    def test_a_device_that_does_not_tell_its_serial_never_gets_the_password(self):
         self.mock.state.vars_status = 500
         with self.assertRaises(PVSHTTPError):
             self.client.livedata()
-        self.assertEqual(self.mock.state.login_attempts, 1)
+        self.assertEqual(self.mock.state.login_attempts, 0)
 
     def test_empty_200_triggers_one_relogin(self):
         self.client.livedata()
@@ -221,33 +230,27 @@ class ClientTests(unittest.TestCase):
         self.assertIn("/sys/livedata/pv_p", self.client.livedata())
         self.assertEqual(self.mock.state.login_attempts, 2)
 
-    def test_before_login_runs_before_every_login_including_the_automatic_ones(self):
-        seen = []
-        client = PVSClient(
-            self.mock.address,
-            self.mock.state.serial,
-            clock=self.clock,
-            before_login=lambda c: seen.append((c, self.mock.state.login_attempts)),
-        )
-        client.livedata()
+    def test_the_serial_is_checked_before_every_login_including_the_automatic_ones(self):
+        self.client.livedata()
         self.mock.state.expire_sessions()
-        client.livedata()
+        self.client.livedata()
         self.mock.state.vars_queue = [500]
-        client.livedata()
+        self.client.livedata()
         self.clock.now += SESSION_REFRESH_SECONDS + 1
-        client.livedata()
-        self.assertEqual(seen, [(client, n) for n in range(4)], "each runs before its login reaches the PVS")
-        self.assertEqual(self.mock.state.login_attempts, 4)
+        self.client.livedata()
+        paths = [path for _, path in self.mock.state.requests]
+        logins = [at for at, path in enumerate(paths) if path == "/auth?login"]
+        self.assertEqual(len(logins), 4)
+        for at in logins:
+            self.assertIn("/sys/info/serialnum", paths[at - 1])
 
-    def test_before_login_can_stop_a_login_before_the_password_is_sent(self):
-        def refuse(client):
-            raise PVSIdentityError("not the configured PVS")
-
-        client = PVSClient(self.mock.address, self.mock.state.serial, before_login=refuse)
-        with self.assertRaises(PVSIdentityError):
-            client.livedata()
-        self.assertNotIn(("GET", "/auth?login"), self.mock.state.requests)
-        self.assertEqual(self.mock.state.login_attempts, 0)
+    def test_a_device_that_takes_over_the_address_never_gets_the_password(self):
+        self.client.livedata()
+        self.mock.state.expire_sessions()
+        self.mock.state.variables["/sys/info/serialnum"] = OTHER_SERIAL
+        with self.assertRaisesRegex(PVSIdentityError, "not sending the password"):
+            self.client.livedata()
+        self.assertEqual(self.mock.state.login_attempts, 1)
 
     def test_devices(self):
         self.assertEqual(len(self.client.inverters()), 2)

@@ -11,11 +11,7 @@ it is open. It is built to be gentle with the PVS:
 * After a failure it answers ``{"ok": False}`` for ``LIVE_RETRY_SECONDS`` without asking
   the PVS, and failures are logged at debug level only (the logger reports real outages).
 * It has its own ``PVSClient`` (clients are not safe to share between threads), rebuilt
-  when the logger finds the PVS at a new address. The client reads the serial the device
-  at that address reports (no login needed) right before every login, including the
-  re-login it does by itself when a reply looks like an expired session, so the password
-  only goes to a device that has just reported the configured serial, even if another
-  device takes over the address while a session is open.
+  when the logger finds the PVS at a new address.
 
 Nothing here is stored: the 5-minute readings stay the record. The values are passed on as
 the PVS reports them, including home usage below zero (a sensor reading backwards), which
@@ -30,7 +26,7 @@ import time
 from collections.abc import Callable
 
 from .api.home_view import power_now
-from .pvs import PVSClient, PVSError, PVSIdentityError, livedata_time, serial_matches, to_float
+from .pvs import PVSClient, PVSError, livedata_time, to_float
 from .store import NEGATIVE_HOME_KW
 
 log = logging.getLogger("solar_monitor.live")
@@ -112,27 +108,11 @@ class LiveFeed:
         }
 
     def _connected_client(self) -> PVSClient:
-        """The client for the current address (a new one when the address changes).
-
-        Its ``before_login`` is ``_check_identity``: the client logs in by itself (when a
-        session is about to expire, and again after a reply that looks like an expired one),
-        so the serial check has to run inside every login, not on a timer of its own.
-        """
+        """The client for the current address (a new one when the address changes)."""
         host = self.host_source()
         if not host:
             raise PVSError("no PVS address known yet")
         if self._client is None or self._client_host != host:
-            client = self.client_factory(host, self.serial, timeout=LIVE_TIMEOUT)
-            client.before_login = self._check_identity
-            self._client, self._client_host = client, host
+            self._client = self.client_factory(host, self.serial, timeout=LIVE_TIMEOUT)
+            self._client_host = host
         return self._client
-
-    def _check_identity(self, client: PVSClient) -> None:
-        """Refuse to log in unless the device at the address reports the configured serial now.
-
-        The serial is read without a login, so a device that took over the address learns
-        nothing; ``PVSIdentityError`` stops the login before the password is sent.
-        """
-        info = client.public_info()
-        if not serial_matches(info.get("/sys/info/serialnum"), self.serial):
-            raise PVSIdentityError(f"the device at {client.host} is not the configured PVS")
