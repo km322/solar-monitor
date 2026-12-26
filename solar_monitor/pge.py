@@ -1,32 +1,11 @@
-"""Sign in to PG&E and download its hourly meter data, for the optional "Check against PG&E".
+"""Sign in to pge.com and download PG&E's hourly meter data, for the optional "Check against PG&E".
 
-PG&E's meter is the one on the bill, so its hourly readings are what the PVS's own grid
-readings are checked against (``api.pge_view``). PG&E has no public API for this; the
-``opower`` package (the one Home Assistant uses) signs in the way pge.com does and reads
-the hourly data PG&E shows on its website.
+PG&E has no public API for this. The third-party ``opower`` package, which Home Assistant also uses,
+signs in the way pge.com does. It is imported only when needed, so the app runs without it.
 
-``opower`` and ``aiohttp`` are third-party packages, so they are imported only inside
-``OpowerClient``: without them the app runs as before and the check reports how to
-install them (``opower_problem``). PG&E asks for a one-time code by email or text on the
-first sign-in (then about every 6 months); a client never chooses where PG&E sends it,
-``pge_sync`` asks the person.
-
-Clients raise only this module's exceptions:
-
-* ``NeedsCode``: PG&E wants a one-time sign-in code; ``options`` says where it can send it.
-* ``LoginRejected``: a wrong username or password, or a wrong or expired code.
-* ``PgeUnavailable``: network trouble, PG&E site errors or replies that cannot be read
-  (worth trying again later), or, with ``retryable`` False, a setup problem to fix first,
-  such as a Python that can't check website certificates (``CERTIFICATE_HINT``).
-
-Their messages end up in the log and in the dashboard, so they never carry more of an
-address than its host name (PG&E's sign-in redirect has a session token in its query
-string) nor a page body. For the same reason ``opower``'s own log lines, which name full
-account numbers and can include PG&E's raw replies, are limited to errors.
-
-``DemoClient`` stands in for PG&E in ``--demo`` mode, with no network at all: it makes up
-PG&E's hours from the demo database, including an afternoon of EV charging that the PVS
-counted as going out, which is what a backwards current sensor looks like.
+``OpowerClient`` and ``DemoClient``, a pretend PG&E for ``--demo``, raise only ``NeedsCode``,
+``LoginRejected`` and ``PgeUnavailable``. Those messages reach the log and the dashboard, so they never
+have a page body, nor more of an address than its host: PG&E's sign-in redirect has a session token in it.
 """
 
 from __future__ import annotations
@@ -38,7 +17,7 @@ import sqlite3
 import time
 from collections.abc import Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -50,12 +29,11 @@ from .energy import local_date
 log = logging.getLogger("solar_monitor.pge")
 
 UTILITY = "pge"
-PGE_TIMEZONE = "America/Los_Angeles"
 REQUEST_TIMEOUT_SECONDS = 60
 HOUR_SECONDS = 3600
 REASON_LENGTH = 120
 REJECTION_PREFIXES = ("Login failed:", "Invalid MFA code:")
-URL_PATTERN = re.compile(r"""https?://([^/\s'"?#)]+)[^\s'")]*""")
+ADDRESS_PATTERN = re.compile(r"""\b\w+://([^/\s'"?#)]+)[^\s'")]*|[?#]\w+=[^\s'")]*""")
 INSTALL_HINT = (
     f"The PG&E check needs the opower package, which is not installed. {system.install_hint('opower')}"
 )
@@ -76,9 +54,9 @@ DEMO_AFTERNOON = range(12, 18)
 
 
 class NeedsCode(Exception):
-    """PG&E wants a one-time sign-in code. ``options`` maps an option id to where the code goes (masked).
+    """PG&E wants a one-time sign-in code. ``options`` maps an id to where the code can go, masked.
 
-    ``options`` is empty when PG&E has already sent the code without offering a choice.
+    It is empty when PG&E has already sent the code without offering a choice.
     """
 
     def __init__(self, options: dict[str, str]):
@@ -91,7 +69,7 @@ class LoginRejected(Exception):
 
 
 class PgeUnavailable(Exception):
-    """PG&E could not be used this time. ``retryable`` is False for a setup problem to fix first."""
+    """PG&E can't be used now. ``retryable`` is False for a setup problem that has to be fixed first."""
 
     def __init__(self, message: str, retryable: bool = True):
         super().__init__(message)
@@ -100,10 +78,9 @@ class PgeUnavailable(Exception):
 
 @dataclass
 class UtilityHour:
-    """One local clock hour of PG&E's meter data (kWh; ``net_kwh`` = import - export, negative = sent out).
+    """One clock hour of PG&E's meter data, with None for what PG&E doesn't publish.
 
-    ``imported_kwh``, ``exported_kwh`` and ``cost`` (PG&E's own price for the hour) are None
-    when PG&E does not publish them.
+    ``net_kwh`` is import minus export, and ``cost`` PG&E's own price for the hour ($).
     """
 
     start: int
@@ -115,34 +92,28 @@ class UtilityHour:
 
 
 def opower_problem() -> str | None:
-    """What stops the real PG&E check from working (``opower`` missing or broken), or None.
-
-    Any error while importing counts, not only ``ImportError``: a dependency of opower can
-    fail to load in other ways.
-    """
+    """What keeps the real PG&E check from working (``opower`` missing or broken), or None."""
     try:
-        import aiohttp  # noqa: F401
-        import opower  # noqa: F401
-    except Exception:
-        return INSTALL_HINT
+        _modules()
+    except PgeUnavailable as problem:
+        return str(problem)
     return None
 
 
 def mask_account(account_id: str) -> str:
-    """How an account number is shown: only its last 4 characters."""
+    """An account number as it may be shown: only its last 4 characters."""
     return f"account ending {account_id[-4:]}"
 
 
 def _account_key(text: str) -> str:
-    """An account number as letters and digits only, so ``1234-5678 9`` matches ``123456789``."""
+    """An account number without its spaces and dashes, so ``1234-5678 9`` matches ``123456789``."""
     return re.sub(r"[^0-9a-z]", "", text.lower())
 
 
 def pick_account(accounts: list, wanted: str | None):
-    """The electric account to check: the one ``PGE_ACCOUNT`` names (all of it or its last digits).
+    """The electric account that ``wanted`` (``PGE_ACCOUNT``) names in full or by its last digits.
 
-    Without ``PGE_ACCOUNT`` it is the only one, or the first one with a warning when the login
-    has several. Raises ``PgeUnavailable`` (not retryable) when none fits.
+    Without ``wanted`` it is the first one, with a warning when there are more.
     """
     if not accounts:
         raise PgeUnavailable("PG&E shows no electric account for this pge.com login.", retryable=False)
@@ -171,33 +142,24 @@ def pick_account(accounts: list, wanted: str | None):
 
 
 def _total(values: Iterable[float | None]) -> float | None:
-    """The sum, or None when any part is unknown (a partial sum would look like a real one)."""
+    """The sum, or None when any part is unknown: part of a sum would look like a real one."""
     values = list(values)
-    if any(value is None for value in values):
-        return None
-    return sum(values)
-
-
-def _aware(moment: datetime) -> datetime:
-    """A read's time with its zone; opower gives zone-aware times, a bare one is PG&E's local time."""
-    return moment if moment.tzinfo is not None else moment.replace(tzinfo=ZoneInfo(PGE_TIMEZONE))
+    return None if None in values else sum(values)
 
 
 def aggregate_reads(reads: Iterable[Any]) -> list[UtilityHour]:
-    """opower ``CostRead``s added up into clock hours, oldest first.
+    """opower's ``CostRead``s (an hour or 15 minutes each) added up into clock hours, oldest first.
 
-    Each read goes to the hour its start falls in, in the read's own local time, so
-    15-minute reads or odd intervals still add up to hours. An hour whose reads cover less
-    than the whole hour is left out: PG&E is still publishing it, and the next pull fills it.
+    An hour whose reads don't cover all of it is left out: PG&E is still publishing it, and the next pull
+    brings it.
     """
     groups: dict[int, list[Any]] = {}
     for read in reads:
-        start = _aware(read.start_time)
-        hour = int(start.replace(minute=0, second=0, microsecond=0).timestamp())
+        hour = int(read.start_time.timestamp()) // HOUR_SECONDS * HOUR_SECONDS
         groups.setdefault(hour, []).append(read)
     hours = []
     for start, group in sorted(groups.items()):
-        covered = sum((_aware(r.end_time) - _aware(r.start_time)).total_seconds() for r in group)
+        covered = sum(read.end_time.timestamp() - read.start_time.timestamp() for read in group)
         if covered < HOUR_SECONDS:
             log.debug("PG&E: skipping the hour at %s, only %d s of it are published", start, covered)
             continue
@@ -205,74 +167,65 @@ def aggregate_reads(reads: Iterable[Any]) -> list[UtilityHour]:
             UtilityHour(
                 start=start,
                 end=start + HOUR_SECONDS,
-                net_kwh=_total(r.consumption for r in group),
-                imported_kwh=_total(r.imported for r in group),
-                exported_kwh=_total(r.exported for r in group),
-                cost=_total(r.provided_cost for r in group),
+                net_kwh=_total(read.consumption for read in group),
+                imported_kwh=_total(read.imported for read in group),
+                exported_kwh=_total(read.exported for read in group),
+                cost=_total(read.provided_cost for read in group),
             )
         )
     return hours
 
 
-def _chain(error: BaseException | str) -> Iterator[BaseException]:
-    """``error`` and the errors behind it: their causes and the errors they wrap.
+def _chain(error: BaseException) -> Iterator[BaseException]:
+    """``error`` and every error behind it.
 
-    opower wraps aiohttp's errors in its own (``CannotConnect(err) from err``), and aiohttp
-    wraps the ``ssl`` module's the same way, so the error that says what went wrong can be a
-    few levels down.
+    opower wraps aiohttp's errors in its own, and aiohttp the ``ssl`` module's, as a cause or an argument.
     """
     pending, seen = [error], set()
     while pending:
         item = pending.pop()
-        if not isinstance(item, BaseException) or id(item) in seen:
-            continue
-        seen.add(id(item))
-        yield item
-        pending.extend([item.__cause__, *item.args])
+        if isinstance(item, BaseException) and id(item) not in seen:
+            seen.add(id(item))
+            yield item
+            pending.extend([item.__cause__, *item.args])
 
 
-def _http_answer(error: BaseException | str, http_error: type) -> BaseException | None:
-    """The ``http_error`` (aiohttp's error answer) behind ``error``: opower wraps it in its own errors."""
+def _http_answer(error: BaseException, http_error: type) -> BaseException | None:
+    """The web server's error answer (``http_error``) behind ``error``, or None."""
     return next((item for item in _chain(error) if isinstance(item, http_error)), None)
 
 
 def _certificate_failure(error: BaseException) -> bool:
-    """Whether ``error`` comes from this Python failing to verify a website's certificate.
+    """Whether this Python failed to verify a website's certificate.
 
-    That is the ``ssl`` module's ``SSLCertVerificationError`` anywhere in the chain; aiohttp's
-    ``ClientConnectorCertificateError`` is a subclass of it. It is recognized by name because
-    the dashboard's code may not import network modules such as ``ssl`` (``tests/test_web.py``
-    checks).
+    The error is known by its name, because the dashboard's code may not import network modules such as
+    ``ssl``, which a test checks.
     """
     return any(
-        any((kind.__module__, kind.__name__) == SSL_CERTIFICATE_ERROR for kind in type(item).__mro__)
+        (kind.__module__, kind.__name__) == SSL_CERTIFICATE_ERROR
         for item in _chain(error)
+        for kind in type(item).__mro__
     )
 
 
-def _reason(error: BaseException | str, http_error: type) -> str:
-    """A short, one-line reason for an error message: no page body, no address beyond its host name.
+def _reason(error: BaseException, http_error: type) -> str:
+    """A short reason for ``error`` that is safe to log and show.
 
-    An error answer from a web server (``http_error``, wherever opower wrapped it) becomes
-    "<host> answered with error <status>"; its own text would repeat the whole address.
-    One without an error status, such as a page where JSON was expected, becomes
-    "an unexpected reply from <host>". Any other error gives its first line, with addresses
-    cut to their host names: an opower ``ApiException`` has its message there and the
-    address and PG&E's reply on the lines after it.
+    Only the first line, with addresses cut to their host, or without their query when they have none: opower
+    puts the address and PG&E's reply on the lines after it. An ``http_error`` is told by its host and status,
+    as its own text has the address.
     """
     answer = _http_answer(error, http_error)
     if answer is not None:
-        url = getattr(getattr(answer, "request_info", None), "real_url", None)
-        host = getattr(url, "host", None) or "PG&E's website"
-        status = getattr(answer, "status", None)
-        if isinstance(status, int) and status >= 400:
-            text = f"{host} answered with error {status}"
+        host = answer.request_info.real_url.host
+        if answer.status >= 400:
+            text = f"{host} answered with error {answer.status}"
         else:
             text = f"an unexpected reply from {host}"
     else:
-        text = str(error).strip().splitlines()[0] if str(error).strip() else ""
-        text = URL_PATTERN.sub(r"\1", text)
-    if not text and isinstance(error, BaseException):
+        first_line = (str(error).strip().splitlines() or [""])[0]
+        text = ADDRESS_PATTERN.sub(r"\1", first_line)
+    if not text:
         text = "no answer in time" if isinstance(error, TimeoutError) else type(error).__name__
     return text if len(text) <= REASON_LENGTH else text[: REASON_LENGTH - 3] + "..."
 
@@ -280,25 +233,25 @@ def _reason(error: BaseException | str, http_error: type) -> str:
 def _turned_down(error: BaseException, http_error: type) -> bool:
     """Whether opower's ``InvalidAuth`` is PG&E's own answer to the password or the code.
 
-    When PG&E turns either down, opower's message starts with one of ``REJECTION_PREFIXES``.
-    opower also raises ``InvalidAuth`` when pge.com fails after taking the password: an
-    HTTP 401 or 403 while loading a page, or a token missing from a page. That is PG&E's
-    trouble, worth trying again, and no reason to say the password is wrong.
+    opower also raises it when pge.com fails after taking the password. That is worth trying again, and no
+    reason to say that the password is wrong.
     """
     return str(error).startswith(REJECTION_PREFIXES) and _http_answer(error, http_error) is None
 
 
 def _option_labels(options: dict | None) -> dict[str, str]:
-    """PG&E's places to send a code, as shown on the buttons: labels without stray spaces.
+    """PG&E's places to send a code, without the stray spaces it puts around some labels.
 
-    PG&E's labels can come with spaces around them (`` (***)***-0721``). The ids go back to
-    PG&E as they came; a label that is only spaces shows its id ("Phone") instead.
+    A blank label shows its id ("Phone") instead.
     """
     return {str(key): str(label).strip() or str(key) for key, label in (options or {}).items()}
 
 
 def _modules():
-    """``(aiohttp, opower, ApiException)``, or ``PgeUnavailable`` naming the install command."""
+    """``(aiohttp, opower, ApiException)``, or ``PgeUnavailable`` with the install command.
+
+    Every error counts, not only ``ImportError``: a dependency of opower can fail to load in other ways.
+    """
     try:
         import aiohttp
         import opower
@@ -308,11 +261,33 @@ def _modules():
     return aiohttp, opower, ApiException
 
 
-class OpowerClient:
-    """One sign-in to pge.com through ``opower``. It owns one aiohttp session: ``close`` it when done.
+async def _guarded(answer: Awaitable):
+    """Await one of opower's answers, turning its and aiohttp's errors into this module's exceptions.
 
-    The password is kept only in this object and handed to ``opower``; it is never logged
-    (``repr`` leaves it out).
+    They are raised ``from None``: a traceback would print the original error, with the session token in it.
+    """
+    aiohttp, opower, api_exception = _modules()
+    http_error = aiohttp.ClientResponseError
+    try:
+        return await answer
+    except Exception as exc:
+        if _certificate_failure(exc):
+            raise PgeUnavailable(CERTIFICATE_HINT, retryable=False) from None
+        if isinstance(exc, opower.InvalidAuth) and _turned_down(exc, http_error):
+            raise LoginRejected(_reason(exc, http_error)) from None
+        errors = (opower.InvalidAuth, opower.CannotConnect, api_exception, aiohttp.ClientError, TimeoutError)
+        if isinstance(exc, errors):
+            raise PgeUnavailable(_reason(exc, http_error)) from None
+        if isinstance(exc, (AttributeError, LookupError, TypeError, ValueError)):
+            raise PgeUnavailable(f"an unexpected reply from PG&E ({type(exc).__name__})") from None
+        raise
+
+
+class OpowerClient:
+    """One sign-in to pge.com through ``opower``, with a web session to ``close``.
+
+    The password is only handed to ``opower``: never logged, and not in the ``repr``. opower's own log
+    lines are limited to errors, because the others name account numbers and can have PG&E's raw replies.
     """
 
     def __init__(self, username: str, password: str, account: str | None = None):
@@ -328,69 +303,35 @@ class OpowerClient:
     def __repr__(self) -> str:
         return f"OpowerClient(account_label={self.account_label!r})"
 
-    def _get_session(self):
+    async def login(self, login_data: dict | None) -> None:
+        """Sign in; ``login_data`` from an earlier ``submit_code`` skips the one-time code."""
         aiohttp, opower, _ = _modules()
         if self._session is None:
             self._session = aiohttp.ClientSession(
                 cookie_jar=opower.create_cookie_jar(),
                 timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_SECONDS),
             )
-        return self._session
-
-    async def _guarded(self, call: Callable[[], Awaitable]):
-        """Await ``call()``, turning opower's and aiohttp's errors into this module's exceptions.
-
-        A certificate that can't be checked is a setup problem on this computer, not PG&E being
-        down, so it is not retryable and says how to fix it, whatever opower wrapped it in.
-        A python.org Python for macOS has no list of certificate authorities to trust until
-        its "Install Certificates.command" is run; until then every secure connection fails.
-        """
-        aiohttp, opower, api_exception = _modules()
-        http_error = aiohttp.ClientResponseError
+        client = opower.Opower(self._session, UTILITY, self._username, self._password, None, login_data)
         try:
-            return await call()
-        except Exception as exc:
-            if _certificate_failure(exc):
-                raise PgeUnavailable(CERTIFICATE_HINT, retryable=False) from exc
-            if isinstance(exc, opower.InvalidAuth):
-                if _turned_down(exc, http_error):
-                    raise LoginRejected(_reason(exc, http_error)) from exc
-                raise PgeUnavailable(_reason(exc, http_error)) from exc
-            if isinstance(exc, (api_exception, opower.CannotConnect, aiohttp.ClientError, TimeoutError)):
-                raise PgeUnavailable(_reason(exc, http_error)) from exc
-            if isinstance(exc, (KeyError, TypeError, ValueError)):
-                raise PgeUnavailable(f"an unexpected reply from PG&E ({type(exc).__name__})") from exc
-            raise
-
-    async def login(self, login_data: dict | None) -> None:
-        """Sign in; ``login_data`` from an earlier ``submit_code`` skips the one-time code."""
-        _, opower, _ = _modules()
-        session = self._get_session()
-        client = opower.Opower(session, UTILITY, self._username, self._password, None, login_data)
-        try:
-            await self._guarded(client.async_login)
+            await _guarded(client.async_login())
         except opower.MfaChallenge as challenge:
             self._handler = challenge.handler
-            options = await self._guarded(self._handler.async_get_mfa_options)
+            options = await _guarded(self._handler.async_get_mfa_options())
             raise NeedsCode(_option_labels(options)) from None
         self._opower = client
 
     async def choose(self, option_id: str) -> None:
         """Ask PG&E to send the code to one of the ``NeedsCode`` options."""
-        handler = self._handler
-        await self._guarded(lambda: handler.async_select_mfa_option(option_id))
+        await _guarded(self._handler.async_select_mfa_option(option_id))
 
     async def submit_code(self, code: str) -> dict:
         """Give PG&E the code. Returns the login data to save; then ``login`` again with it."""
-        handler = self._handler
-        login_data = await self._guarded(lambda: handler.async_submit_mfa_code(code))
-        return dict(login_data or {})
+        return dict(await _guarded(self._handler.async_submit_mfa_code(code)) or {})
 
     async def hours(self, start: datetime, end: datetime) -> list[UtilityHour]:
         """The electric account's hourly meter data from ``start``'s day to ``end``'s day."""
         _, opower, _ = _modules()
-        client = self._opower
-        accounts = await self._guarded(client.async_get_accounts)
+        accounts = await _guarded(self._opower.async_get_accounts())
         electric = [account for account in accounts if account.meter_type == opower.MeterType.ELEC]
         account = pick_account(electric, self._wanted)
         self.account_label = mask_account(account.utility_account_id)
@@ -401,10 +342,8 @@ class OpowerClient:
                 "not hourly ones, so there is nothing to check each hour against.",
                 retryable=False,
             )
-        reads = await self._guarded(
-            lambda: client.async_get_cost_reads(account, opower.AggregateType.HOUR, start, end)
-        )
-        return aggregate_reads(reads)
+        reads = self._opower.async_get_cost_reads(account, opower.AggregateType.HOUR, start, end)
+        return aggregate_reads(await _guarded(reads))
 
     async def close(self) -> None:
         session, self._session = self._session, None
@@ -413,7 +352,7 @@ class OpowerClient:
 
 
 def _exporting_run(starts: list[int], hours: dict[int, dict]) -> list[int]:
-    """The first 2 or 3 hours in a row (of ``starts``) that each sent out at least 1 kWh, or []."""
+    """The first 2 or 3 hours in a row that each sent out at least 1 kWh, or []."""
     run: list[int] = []
     for start in starts:
         exporting = hours[start]["net"] <= -1.0
@@ -429,12 +368,10 @@ def _exporting_run(starts: list[int], hours: dict[int, dict]) -> list[int]:
 
 
 class DemoClient:
-    """A pretend PG&E for ``--demo``: a one-time code (``DEMO_CODE``) and hours made from the demo database.
+    """A pretend PG&E for ``--demo``, whose hours follow the demo database's with a little noise.
 
-    PG&E's hours follow the PVS's own with a little noise and lag ``DEMO_LAG_SECONDS``
-    behind, like the real data, priced like the demo's own money estimates (E-TOU-C, NEM 2.0).
-    On the newest afternoon that exported, an EV charger adds ``DEMO_CHARGER_KWH`` an hour that
-    PG&E sees coming in while the PVS does not, so those hours show up as "reversed".
+    They lag ``DEMO_LAG_SECONDS`` behind, like the real ones. On the newest afternoon that exported, an EV
+    charger takes ``DEMO_CHARGER_KWH`` an hour that the PVS doesn't see, as with a backwards sensor.
     """
 
     def __init__(self, db_path: Path, tz: ZoneInfo, clock: Callable[[], float] = time.time):
@@ -470,8 +407,8 @@ class DemoClient:
         return [self._pge_hour(s, hour, s in charger, tariff) for s, hour in sorted(hours.items())]
 
     def _charger_hours(self, hours: dict[int, dict]) -> set[int]:
-        """2 or 3 hours in a row on the newest afternoon that sent power out (else its 2-5 PM)."""
-        afternoons: dict[object, list[int]] = {}
+        """2 or 3 hours in a row on the newest afternoon that sent power out, else 2-5 PM of the newest."""
+        afternoons: dict[date, list[int]] = {}
         for start, hour in sorted(hours.items()):
             local = datetime.fromtimestamp(start, self.tz)
             if local.hour in DEMO_AFTERNOON and not hour["estimated"]:

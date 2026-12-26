@@ -1,17 +1,15 @@
-"""Fill logger outages with PG&E's hourly meter data, as an estimate marked "filled".
+"""Share a logger outage's energy over PG&E's hourly meter data, as an estimate marked "filled".
 
-The PVS keeps counting while the logger is offline, so an outage's totals are exact; only when
-the energy flowed is lost. ``fill_outage`` shares it over PG&E's hours (``utility_hours``):
+The PVS keeps counting while the logger is offline, so an outage's totals are exact; only when the
+energy flowed is lost. PG&E's hours (``utility_hours``) decide the shape and never change a total:
 
-* Totals never change; PG&E's hours only decide the shape.
-* Grid: each hour gets PG&E's import and export, each direction scaled to the PVS's total.
-* Solar: at least what the hour sent out, at most what the panels made then on the
-  ``SOLAR_CAP_DAYS`` days either side (``_solar_caps``); between those, daytime home use is even.
-* Only whole clock hours the outage covers are filled; partly covered hours stay estimated.
-* None (not filled) unless PG&E has every hour with sane numbers that fit the PVS's.
+* Grid: PG&E's import and export, each scaled to the PVS's total.
+* Solar: at least what the hour sent out, at most what the panels made at that time of day on the
+  ``SOLAR_CAP_DAYS`` days either side. Between those, home use is even over the outage.
+* Only clock hours the outage covers whole are filled, and only when PG&E has every hour of it with
+  numbers that fit the PVS's.
 
-Nothing is written to the database, so the check against PG&E (``api.pge_view``) never
-compares PG&E with itself.
+Nothing is written to the database, so the check against PG&E never compares PG&E with itself.
 """
 
 from __future__ import annotations
@@ -35,10 +33,7 @@ SOLVE_STEPS = 100
 
 @dataclass(frozen=True)
 class Piece:
-    """The part ``start``-``end`` of one PG&E hour that an outage covers, with its energy share (kWh).
-
-    ``whole`` is True when the outage covers all of that hour, the only pieces shown as filled.
-    """
+    """The part of one PG&E hour that an outage covers, all of it when ``whole``, with its energy (kWh)."""
 
     start: int
     end: int
@@ -49,17 +44,19 @@ class Piece:
 
     @property
     def net(self) -> float:
-        """Grid energy: bought minus sent out."""
+        """Bought minus sent out."""
         return self.imported - self.exported
 
     @property
     def home(self) -> float:
-        """Home use: solar plus grid energy."""
+        """What the home used."""
         return self.solar + self.net
 
 
 @dataclass
 class _Slice:
+    """The ``fraction`` of one PG&E hour that an outage covers, with that share of PG&E's energy (kWh)."""
+
     start: int
     end: int
     fraction: float
@@ -76,20 +73,17 @@ def fill_outage(
     exported: float | None = None,
     net: float | None = None,
 ) -> list[Piece] | None:
-    """Share an outage's energy from ``t0`` to ``t1`` over PG&E's hours, or None when it can't be filled.
+    """An outage's energy from ``t0`` to ``t1`` shared over PG&E's hours, or None when it can't be filled.
 
-    ``solar`` is the solar energy across the outage. The grid side is either ``imported`` and
-    ``exported`` (the consumption meter's gross counters, for money) or only ``net`` (for the
-    energy charts); with only ``net`` the difference from PG&E's own net is shared between the
-    two directions in proportion to what PG&E saw of each, so a direction PG&E saw none of
-    stays at none. None also when the outage covers no whole hour.
+    The grid's total is either ``imported`` and ``exported`` or only ``net``.
     """
     slices = _pge_slices(conn, t0, t1)
     if slices is None or not any(s.fraction == 1 for s in slices):
         return None
     slack = _slack(t0, t1)
-    targets = _grid_targets(slices, imported, exported, net)
-    if not (_scale(slices, "imported", targets[0], slack) and _scale(slices, "exported", targets[1], slack)):
+    if net is not None:
+        imported, exported = _split_net(slices, net)
+    if not (_scale(slices, "imported", imported, slack) and _scale(slices, "exported", exported, slack)):
         return None
     shares = _share_solar(slices, solar, _solar_caps(conn, slices, t0, t1), slack)
     if shares is None:
@@ -105,9 +99,9 @@ def fill_outage(
 def fill_outages(
     conn: sqlite3.Connection, solar: list[tuple[int, int, float]], *grid: list[tuple[int, int, float]]
 ) -> dict[tuple[int, int], list[Piece]]:
-    """The outages (intervals over ``GAP_SECONDS`` in every series) that PG&E's hours can fill, with pieces.
+    """The pieces of every outage (a gap in all the series) that PG&E's hours can fill, by its interval.
 
-    ``grid`` is either home use (the grid's net is home use minus solar) or the gross import and export.
+    ``grid`` is either home use, or gross import and export.
     """
     gaps = [{(t0, t1): kwh for t0, t1, kwh in deltas if t1 - t0 > GAP_SECONDS} for deltas in (solar, *grid)]
     filled = {}
@@ -130,10 +124,10 @@ def add_pieces(
     covered: list[int] | None = None,
     spread_gaps: bool = False,
 ) -> None:
-    """Add filled outages to the buckets: whole hours as filled, hours they cover only partly as estimated.
+    """Add filled outages to the buckets: whole hours as filled, partly covered ones as estimated.
 
     ``values`` maps a bucket series to the ``Piece`` property it takes (``{"production": "solar"}``).
-    A whole hour's share also goes in ``Bucket.filled``, and its seconds in ``covered``.
+    ``covered`` counts each bucket's filled seconds.
     """
     starts = [b.start for b in buckets]
     for pieces in filled.values():
@@ -161,17 +155,15 @@ def add_pieces(
 
 
 def _slack(t0: int, t1: int) -> float:
-    """How much energy (kWh) over an outage may be counter noise: the PVS's counters creep at night."""
+    """The energy (kWh) that may be counter noise over an outage: the PVS's counters creep at night."""
     return max(SLACK_KWH, SLACK_KWH_PER_HOUR * (t1 - t0) / 3600)
 
 
 def _pge_slices(conn: sqlite3.Connection, t0: int, t1: int) -> list[_Slice] | None:
-    """PG&E's hours that overlap ``t0``-``t1``, cut to it, or None unless they cover all of it without a hole.
+    """PG&E's hours cut to ``t0``-``t1``, or None unless they cover all of it with sound numbers.
 
-    An hour without PG&E's import/export split gets it from its net (bought when positive, sent
-    out when negative). An hour with a number that is not finite, or below zero, makes it None.
-    Only hours starting less than ``HOUR_LOOKBACK_SECONDS`` before ``t0`` are read, so the
-    primary key bounds the lookup on both sides.
+    An hour without PG&E's import and export gets them from its net. ``HOUR_LOOKBACK_SECONDS`` lets the
+    primary key bound the lookup on both sides.
     """
     rows = conn.execute(
         'SELECT start, "end", net_kwh, imported_kwh, exported_kwh FROM utility_hours'
@@ -197,31 +189,28 @@ def _pge_slices(conn: sqlite3.Connection, t0: int, t1: int) -> list[_Slice] | No
     return slices
 
 
-def _grid_targets(
-    slices: list[_Slice], imported: float | None, exported: float | None, net: float | None
-) -> tuple[float, float]:
-    """The import and export totals the slices must add up to."""
-    if imported is not None and exported is not None:
-        return imported, exported
+def _split_net(slices: list[_Slice], net: float) -> tuple[float, float]:
+    """The import and export (kWh) that make up ``net``, each close to what PG&E saw.
+
+    The difference from PG&E's own net is shared by how much PG&E saw of each, so a direction it saw
+    none of stays at none.
+    """
     pge_in = sum(s.imported for s in slices)
     pge_out = sum(s.exported for s in slices)
     seen = pge_in + pge_out
     if seen <= 0:
-        return (max(net, 0.0), max(-net, 0.0))
+        return max(net, 0.0), max(-net, 0.0)
     gap = net - (pge_in - pge_out)
     bought, sent = pge_in + gap * pge_in / seen, pge_out - gap * pge_out / seen
     if bought < 0:
-        bought, sent = 0.0, -net
-    elif sent < 0:
-        bought, sent = net, 0.0
+        return 0.0, -net
+    if sent < 0:
+        return net, 0.0
     return bought, sent
 
 
 def _scale(slices: list[_Slice], name: str, target: float, slack: float) -> bool:
-    """Scale one direction of the slices to add up to ``target``.
-
-    False when PG&E saw none of that direction but the PVS saw more than ``slack``.
-    """
+    """Scale one direction to add up to ``target``; False when only the PVS saw any, over ``slack``."""
     total = sum(getattr(s, name) for s in slices)
     if total <= 0:
         if target > slack:
@@ -236,16 +225,12 @@ def _scale(slices: list[_Slice], name: str, target: float, slack: float) -> bool
     return True
 
 
-def _solar_caps(conn: sqlite3.Connection, slices: list[_Slice], t0: int, t1: int) -> list[float | None]:
-    """The most solar (kWh) the PVS made in each slice's time of day, ``SOLAR_CAP_DAYS`` days either side.
-
-    A day's energy for a slice is the mean of its ``pv_p`` readings in that window times the
-    slice's length. Under ``CAP_NOISE_KWH`` counts as none. None when no day around has a reading.
-    """
+def _solar_caps(conn: sqlite3.Connection, slices: list[_Slice], t0: int, t1: int) -> list[float]:
+    """The most solar (kWh) the panels made at each slice's time of day, on the days around the outage."""
     reach = SOLAR_CAP_DAYS * DAY_SECONDS
-    lo, hi = t0 - reach, t1 + reach
     rows = conn.execute(
-        "SELECT ts, pv_p FROM site WHERE ts >= ? AND ts < ? AND pv_p IS NOT NULL ORDER BY ts", (lo, hi)
+        "SELECT ts, pv_p FROM site WHERE ts >= ? AND ts < ? AND pv_p IS NOT NULL ORDER BY ts",
+        (t0 - reach, t1 + reach),
     ).fetchall()
     times = [ts for ts, _ in rows]
     power = [0.0]
@@ -254,54 +239,52 @@ def _solar_caps(conn: sqlite3.Connection, slices: list[_Slice], t0: int, t1: int
     return [_slice_cap(s, times, power) for s in slices]
 
 
-def _slice_cap(s: _Slice, times: list[int], power: list[float]) -> float | None:
-    """One slice's cap from sorted reading ``times`` and ``power``, the running sum of their power.
+def _slice_cap(s: _Slice, times: list[int], power: list[float]) -> float:
+    """One slice's cap (kWh), 0 without readings or under ``CAP_NOISE_KWH``.
 
-    With ``CAP_ROBUST_DAYS`` days or more it takes the second-best, so one spurious reading can't lift it.
+    ``power`` is the running sum of the readings (kW) at ``times``. From ``CAP_ROBUST_DAYS`` days on, the
+    second-best day counts, so one spurious reading can't lift the cap.
     """
     length = s.end - s.start
     days = []
     for day in range(-SOLAR_CAP_DAYS, SOLAR_CAP_DAYS + 1):
-        if day == 0:
-            continue
         a = bisect.bisect_left(times, s.start + day * DAY_SECONDS)
         b = bisect.bisect_left(times, s.end + day * DAY_SECONDS)
-        if b <= a:
-            continue
-        days.append((power[b] - power[a]) / (b - a) * length / 3600)
+        if day != 0 and b > a:
+            days.append((power[b] - power[a]) / (b - a) * length / 3600)
     if not days:
-        return None
+        return 0.0
     days.sort(reverse=True)
     best = days[1] if len(days) >= CAP_ROBUST_DAYS else days[0]
     return best if best >= CAP_NOISE_KWH * length / 3600 else 0.0
 
 
-def _share_solar(
-    slices: list[_Slice], solar: float, caps: list[float | None], slack: float
-) -> list[float] | None:
-    """Each slice's solar, adding up to ``solar``, between what it sent out and its cap (see the module).
+def _share_solar(slices: list[_Slice], solar: float, caps: list[float], slack: float) -> list[float] | None:
+    """Each slice's solar, adding up to ``solar``, between what it sent out and its cap.
 
-    Less solar than was sent out, by more than ``slack``, is a contradiction. Solar beyond what
-    the slices can hold goes on top of them in proportion to their caps, or else to what was sent
-    out; at night, up to ``slack`` of it is counter noise, spread by time, and more is None.
+    None when it can't be: less solar than was sent out, or solar at night, by more than ``slack``.
+    Solar beyond the caps goes on top of them in proportion, or by what was sent out without any.
     """
     floors = [s.exported for s in slices]
-    tops = [max(cap if cap is not None else 0.0, floor) for cap, floor in zip(caps, floors, strict=True)]
+    tops = [max(cap, floor) for cap, floor in zip(caps, floors, strict=True)]
     sent = sum(floors)
     if solar < sent:
         return [floor * solar / sent for floor in floors] if sent - solar <= slack else None
     room = sum(tops)
     if solar >= room:
-        sun = [max(cap, 0.0) if cap is not None else 0.0 for cap in caps]
-        weights = sun if sum(sun) > 0 else floors if sent > slack else None
-        if weights is None:
-            if solar - room > slack:
-                return None
+        if sum(caps) > 0:
+            weights = caps
+        elif sent > slack:
+            weights = floors
+        elif solar - room <= slack:
             weights = [s.end - s.start for s in slices]
+        else:
+            return None
         total = sum(weights)
         return [top + (solar - room) * w / total for top, w in zip(tops, weights, strict=True)]
 
     def amounts(level: float) -> list[float]:
+        """Each slice's solar when the home uses ``level`` kWh an hour."""
         return [
             min(top, floor + max(level * s.fraction - s.imported, 0.0))
             for s, floor, top in zip(slices, floors, tops, strict=True)

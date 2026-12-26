@@ -217,10 +217,10 @@ class FillOutageTests(DatabaseTestCase):
         for name, sun, cap in (
             ("the mean of the day before", {at(10, 10, before): 0.2, at(10, 40, before): 1.0}, 0.6),
             ("a week after", {at(10, 30, NOV_11 + 7 * DAY): 0.6}, 0.6),
-            ("eight days before", {at(10, 30, NOV_11 - 8 * DAY): 0.6}, None),
-            ("another time of day", {at(14, 30, before): 0.6}, None),
-            ("the outage's own day", {at(10, 30): 0.6}, None),
-            ("under the noise", {at(10, 30, before): CAP_NOISE_KWH * 0.99}, 0.0),
+            ("eight days before", {at(10, 30, NOV_11 - 8 * DAY): 0.6}, 0),
+            ("another time of day", {at(14, 30, before): 0.6}, 0),
+            ("the outage's own day", {at(10, 30): 0.6}, 0),
+            ("under the noise", {at(10, 30, before): CAP_NOISE_KWH * 0.99}, 0),
             ("a spike", {at(10, 30, before): 1000.0}, SITE_MAX_KW),
             (
                 "second best of three",
@@ -233,7 +233,7 @@ class FillOutageTests(DatabaseTestCase):
                 for ts, kw in sun.items():
                     self.sun(ts, kw)
                 found = outage_fill._solar_caps(self.conn, slices, at(10), at(11))[0]
-                self.assertEqual(found if found is None else round(found, 9), cap)
+                self.assertEqual(round(found, 9), cap)
 
     def test_the_sun_keeps_its_time_of_day_across_the_clock_change(self):
         """10:30 AM on Oct 31 (daylight time) and 9:30 AM on Nov 2 (standard time) share one UTC time."""

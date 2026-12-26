@@ -122,6 +122,11 @@ class TariffTests(unittest.TestCase):
         unposted = add_months(date(year, month, 1), 1).strftime("%Y-%m")
         self.assertEqual(self.tariff.nsc_rate(unposted), (latest["rate"], True))
 
+    def test_the_nsc_months_have_no_hole_so_the_last_is_the_latest(self):
+        months = [entry["true_up_month"] for entry in self.tariff.program["nsc"]["rates"]]
+        first = date.fromisoformat(f"{months[0]}-01")
+        self.assertEqual(months, [f"{add_months(first, i):%Y-%m}" for i in range(len(months))])
+
     def test_price_now(self):
         def at(hour):
             return billing.price_now(self.tariff, LA, local_ts(2026, 11, 27, hour, 30))
@@ -130,7 +135,13 @@ class TariffTests(unittest.TestCase):
         self.assertEqual(at(15)["until"], local_ts(2026, 11, 27, 16))
         self.assertEqual(at(17)["period"], "peak")
         self.assertEqual(at(17)["until"], local_ts(2026, 11, 27, 21))
+        self.assertEqual(at(21)["until"], local_ts(2026, 11, 28, 16))
         self.assertEqual(at(22)["until"], local_ts(2026, 11, 28, 16))
+
+    def test_the_price_holds_until_4_pm_across_the_clock_change(self):
+        for now in (local_ts(2026, 10, 31, 22), local_ts(2026, 11, 1, 0, 30) + 2 * 3600):
+            price = billing.price_now(self.tariff, LA, now)
+            self.assertEqual((price["period"], price["until"]), ("off_peak", local_ts(2026, 11, 1, 16)))
 
     def test_periods_today_follow_the_peak_hours(self):
         self.assertEqual(
@@ -451,6 +462,23 @@ class OutageTests(DatabaseTestCase):
         flagged = [hour for hour, dollars in enumerate(per_bucket) if dollars and dollars["money_estimated"]]
         self.assertEqual(flagged, list(range(10, 17)))
         self.assertFalse(per_bucket[9]["money_estimated"])
+
+
+class NegativeZeroTests(DatabaseTestCase):
+    def test_an_amount_under_half_a_cent_is_never_a_negative_zero(self):
+        """The page would print -0.0 as "-$0.00"."""
+        write_meter_days(self.conn, LEDGER_DAY, [(0.005, 0.005)])
+        self.conn.execute("DELETE FROM meter_readings WHERE msmt > ?", (local_ts(2026, 11, 10, 13),))
+        household = billing.Household(
+            true_up_month="2027-01", seed={"period_end": date(2026, 11, 9), "ytd_nem_before_taxes": 0.0}
+        )
+        for kind in ("day", "month"):
+            buckets = make_buckets(kind, LEDGER_DAY, LA)
+            per_bucket, totals = billing.bucket_money(self.conn, household, LA, buckets)
+            for dollars in (totals, *filter(None, per_bucket)):
+                self.assertNotIn("-0.0", [str(value) for value in dollars.values()], (kind, dollars))
+        money = billing.money(self.conn, household, LA, local_ts(2026, 11, 10, 13))
+        self.assertEqual((str(money["net_cost_today"]), str(money["true_up"]["balance"])), ("0.0", "0.0"))
 
 
 class MoneyScaleTests(unittest.TestCase):

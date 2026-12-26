@@ -1,24 +1,17 @@
 """Pull PG&E's hourly meter data for the "Check against PG&E": when asked, and once a day.
 
-One ``PgeSync`` serves the dashboard's request threads and the daily thread. The PG&E
-client is asynchronous (aiohttp), so all of its work runs on one dedicated thread with its
-own event loop, and callers wait for it for at most ``OPERATION_TIMEOUT`` seconds. Only one
-PG&E operation runs at a time; a pull asked for while one runs waits for it and shares it.
+The PG&E client is asynchronous, so its work runs on one thread with its own event loop, and the callers'
+threads wait for it. Only one operation runs at a time; a pull asked for meanwhile shares its result.
 
-Signing in can need a one-time code (PG&E asks again about every 6 months). The sign-in
-then waits, with its client kept open, for the person to choose where PG&E sends the code
-(state ``choose``) and to type it in (state ``code``), for up to ``CODE_WAIT_SECONDS``. The
-daily pull never asks for a code, because that would send texts or emails nobody expects:
-it stops and sets ``needs_code`` instead. Once PG&E has rejected the username or password
-``AUTH_PAUSE_AFTER`` times in a row it also stops pulling by itself (``auth_failed``), so it
-cannot get the pge.com account locked; one rejection alone may be a fault on PG&E's side.
-The pause ends when a pull from the dashboard works or the service restarts (after the
-password in ``.env`` is fixed, as the message says).
+PG&E sometimes wants a one-time code. The sign-in then stays open while the person chooses where PG&E
+sends it (state ``choose``) and types it in (state ``code``). What PG&E hands back for the code, the login
+data, skips it for months. It is saved next to the database in a file only this user can read. The
+password and the code are never logged or saved.
 
-What PG&E hands back for the code (its "login data") is saved next to the database in a
-file only this user can read (``<database name>.pge-login.json``, so the demo and the
-real database never share one), and the next sign-in skips the code. The password and
-the code are never logged or saved.
+The daily pull never asks for a code, which would send texts nobody expects: it stops and sets
+``needs_code``. After ``AUTH_PAUSE_AFTER`` rejections of the password in a row it stops too
+(``auth_failed``), so that the pge.com account doesn't get locked; a single one may be PG&E's fault. It
+starts again when a pull from the dashboard works or the service restarts.
 """
 
 from __future__ import annotations
@@ -31,8 +24,8 @@ import re
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Coroutine
-from concurrent.futures import Future
+from collections.abc import Callable, Coroutine, Iterator
+from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -76,16 +69,14 @@ NOT_WAITING = {
 
 
 class Conflict(Exception):
-    """A sign-in step that does not fit what PG&E is waiting for right now (the dashboard answers 409)."""
+    """A sign-in step that doesn't fit what PG&E is waiting for."""
 
 
 class PgeSync:
     """PG&E pulls and their sign-in steps, safe to call from any thread.
 
-    ``make_client`` makes a new client (``pge.OpowerClient`` or ``pge.DemoClient``) for each
-    sign-in. ``auto`` turns on the daily pull (``due``); ``problem`` (opower missing) turns
-    every pull off and is shown in the status. ``clock`` is wall time (timestamps and the
-    code's 10 minutes); the overall timeout uses the monotonic clock.
+    ``make_client`` makes a client for each sign-in. ``auto`` turns on the daily pull, and ``problem``
+    (opower missing) turns every pull off. ``timeout`` is in seconds for a whole operation.
     """
 
     def __init__(
@@ -111,7 +102,7 @@ class PgeSync:
         self._status_lock = threading.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
-        self._current: Future | None = None
+        self._current: threading.Event | None = None
         self._state = "idle"
         self._client = None
         self._options: dict[str, str] = {}
@@ -119,7 +110,7 @@ class PgeSync:
         self._resume_after_restart()
 
     def status(self) -> dict:
-        """Where the pulls stand, for ``/api/pge``: never the password, the code or the login data."""
+        """Where the pulls stand, without the password, the code or the login data."""
         self.expire()
         with self._lock:
             state = "running" if self._current is not None else self._state
@@ -137,8 +128,7 @@ class PgeSync:
     def sync(self, auto: bool = False) -> dict:
         """Sign in and pull, or wait for the pull already running. Returns the status afterwards.
 
-        A pull asked for while a code is awaited starts the sign-in again (PG&E then sends a new
-        code). The daily pull (``auto``) leaves a sign-in that waits for a code alone.
+        While PG&E waits for a code this starts the sign-in again, except for the daily pull (``auto``).
         """
         if self.problem is None:
             self._sync(auto)
@@ -146,17 +136,18 @@ class PgeSync:
 
     def choose(self, option_id: str) -> dict:
         """Have PG&E send the code to one of the offered places (``ValueError`` for another one)."""
-        self.expire()
-        with self._lock:
-            self._check_waiting_for("choose")
+        with self._step("choose") as client:
             if option_id not in self._options:
                 raise ValueError("Choose one of the ways PG&E offered to send the code.")
-            current = self._current = Future()
-            client = self._client
-        try:
-            self._choose(client, option_id, time.monotonic() + self.timeout)
-        finally:
-            self._finish(current)
+            try:
+                self._run(client.choose(option_id), time.monotonic() + self.timeout)
+            except Exception as exc:
+                self._give_up(client, exc)
+            else:
+                with self._lock:
+                    self._state, self._options, self._waiting_since = "code", {}, self.clock()
+                self._record(last_error=None)
+                log.info("PG&E: asked PG&E to send the sign-in code")
         return self.status()
 
     def submit_code(self, code: str) -> dict:
@@ -164,19 +155,25 @@ class PgeSync:
         digits = re.sub(r"\s", "", code)
         if not CODE_PATTERN.fullmatch(digits):
             raise ValueError("Enter the code PG&E sent: 4 to 10 digits.")
-        self.expire()
-        with self._lock:
-            self._check_waiting_for("code")
-            current = self._current = Future()
-            client = self._client
-        try:
-            self._submit(client, digits, time.monotonic() + self.timeout)
-        finally:
-            self._finish(current)
+        with self._step("code") as client:
+            deadline = time.monotonic() + self.timeout
+            try:
+                login_data = self._run(client.submit_code(digits), deadline)
+            except LoginRejected:
+                log.warning("PG&E did not accept the sign-in code")
+                self._record(last_error=WRONG_CODE)
+            except Exception as exc:
+                self._give_up(client, exc)
+            else:
+                with self._lock:
+                    self._take_pending()
+                log.info("PG&E accepted the sign-in code")
+                self._save_login_data(login_data)
+                self._pull(client, False, login_data, deadline)
         return self.status()
 
     def due(self) -> bool:
-        """Whether the daily pull should run now: on, idle, nothing to fix, after 6 AM, none for 20 hours."""
+        """Whether the daily pull should run now: nothing to fix first, past 6 AM, and none for 20 hours."""
         self.expire()
         if not self.auto or self.problem:
             return False
@@ -205,7 +202,7 @@ class PgeSync:
         self._record(last_error=CODE_TIMED_OUT)
 
     def close(self) -> None:
-        """Close a sign-in that waits for a code and stop the PG&E thread (at shutdown)."""
+        """Close a sign-in that waits for a code, and stop the PG&E thread."""
         with self._lock:
             client = self._take_pending() if self._current is None else None
         self._close(client)
@@ -221,17 +218,15 @@ class PgeSync:
 
     def _sync(self, auto: bool) -> None:
         self.expire()
-        pending = None
         with self._lock:
-            current, owner = self._current, False
-            if current is None:
+            running = self._current
+            if running is None:
                 if auto and self._state != "idle":
                     return
-                current, owner = Future(), True
-                self._current = current
+                current = self._current = threading.Event()
                 pending = self._take_pending()
-        if not owner:
-            current.result()
+        if running is not None:
+            running.wait()
             return
         try:
             self._close(pending)
@@ -239,12 +234,21 @@ class PgeSync:
         finally:
             self._finish(current)
 
-    def _check_waiting_for(self, state: str) -> None:
-        """Raise ``Conflict`` unless PG&E waits for ``state`` and nothing else runs (lock held)."""
-        if self._current is not None:
-            raise Conflict(BUSY)
-        if self._state != state:
-            raise Conflict(NOT_WAITING[self._state])
+    @contextmanager
+    def _step(self, state: str) -> Iterator[Any]:
+        """The client that waits for this step, for one caller at a time; ``Conflict`` when none does."""
+        self.expire()
+        with self._lock:
+            if self._current is not None:
+                raise Conflict(BUSY)
+            if self._state != state:
+                raise Conflict(NOT_WAITING[self._state])
+            current = self._current = threading.Event()
+            client = self._client
+        try:
+            yield client
+        finally:
+            self._finish(current)
 
     def _take_pending(self):
         """Forget the sign-in that waits for a code and return its client (lock held)."""
@@ -260,20 +264,27 @@ class PgeSync:
         self._record(last_error=None, auth_failed=False, auth_rejections=0)
         log.info("PG&E wants a sign-in code; waiting for it on the dashboard")
 
-    def _finish(self, current: Future) -> None:
+    def _finish(self, current: threading.Event) -> None:
         with self._lock:
             self._current = None
-        current.set_result(None)
+        current.set()
+
+    def _give_up(self, client, exc: Exception) -> None:
+        """End the sign-in after a step that failed."""
+        with self._lock:
+            self._take_pending()
+        self._close(client)
+        self._failed(exc)
 
     def _pull(self, client, auto: bool, login_data: dict | None, deadline: float) -> None:
-        """Sign in and store PG&E's hours; every outcome ends up in the saved status, nothing raises."""
+        """Sign in and store PG&E's hours. Every outcome goes to the saved status; nothing raises."""
         now = self.clock()
         waiting = False
         try:
             self._record(last_attempt=int(now))
             client = client or self.make_client()
             start, end = self._window(now)
-            hours = self._run(lambda: _sign_in_and_fetch(client, login_data, start, end), deadline)
+            hours = self._run(_sign_in_and_fetch(client, login_data, start, end), deadline)
             self._store(hours, now)
             self._record(
                 last_sync=int(now),
@@ -296,43 +307,10 @@ class PgeSync:
             if not waiting:
                 self._close(client)
 
-    def _choose(self, client, option_id: str, deadline: float) -> None:
-        try:
-            self._run(lambda: client.choose(option_id), deadline)
-        except Exception as exc:
-            with self._lock:
-                self._take_pending()
-            self._close(client)
-            self._failed(exc)
-            return
-        with self._lock:
-            self._state, self._options, self._waiting_since = "code", {}, self.clock()
-        self._record(last_error=None)
-        log.info("PG&E: asked PG&E to send the sign-in code")
-
-    def _submit(self, client, digits: str, deadline: float) -> None:
-        try:
-            login_data = self._run(lambda: client.submit_code(digits), deadline)
-        except LoginRejected:
-            log.warning("PG&E did not accept the sign-in code")
-            self._record(last_error=WRONG_CODE)
-            return
-        except Exception as exc:
-            with self._lock:
-                self._take_pending()
-            self._close(client)
-            self._failed(exc)
-            return
-        with self._lock:
-            self._take_pending()
-        log.info("PG&E accepted the sign-in code")
-        self._save_login_data(login_data)
-        self._pull(client, False, login_data, deadline)
-
     def _failed(self, exc: Exception) -> None:
-        """Save a failed step's plain-English message (and ``auth_failed``) and log it."""
+        """Log a failure and save what the dashboard says about it."""
         if isinstance(exc, LoginRejected):
-            rejections = _count(self._saved().get("auth_rejections")) + 1
+            rejections = self._saved().get("auth_rejections", 0) + 1
             paused = rejections >= AUTH_PAUSE_AFTER
             after = "daily pulls are paused" if paused else "the daily pull tries once more before it pauses"
             log.warning("PG&E did not accept the username or password (%s); %s", exc, after)
@@ -346,7 +324,7 @@ class PgeSync:
             self._record(last_error=UNEXPECTED)
 
     def _resume_after_restart(self) -> None:
-        """Lift a pause after rejected sign-ins: the message asks for a restart once .env is fixed."""
+        """Lift a pause after rejected sign-ins: ``AUTH_FAILED`` asks for a restart once .env is fixed."""
         try:
             saved = self._saved()
         except (OSError, sqlite3.Error) as exc:
@@ -366,9 +344,9 @@ class PgeSync:
                 self._loop, self._thread = loop, thread
             return self._loop
 
-    def _run(self, make: Callable[[], Coroutine], deadline: float):
-        """Run a coroutine on the PG&E thread; give up (``PgeUnavailable``) at ``deadline``."""
-        future = asyncio.run_coroutine_threadsafe(make(), self._event_loop())
+    def _run(self, work: Coroutine, deadline: float):
+        """Run ``work`` on the PG&E thread and wait for it, until ``deadline`` on the monotonic clock."""
+        future = asyncio.run_coroutine_threadsafe(work, self._event_loop())
         try:
             return future.result(max(deadline - time.monotonic(), 0.0))
         except TimeoutError:
@@ -386,38 +364,27 @@ class PgeSync:
             log.debug("closing the PG&E connection failed", exc_info=True)
 
     def _window(self, now: float) -> tuple[datetime, datetime]:
-        """From ``WINDOW_DAYS`` ago (or the day the PVS's grid readings start, if later) to now."""
+        """From ``WINDOW_DAYS`` ago, or the day the PVS's grid readings start if later, to now."""
         start = now - WINDOW_DAYS * 86400
-        conn = store.connect(self.db_path)
-        try:
+        with closing(store.connect(self.db_path)) as conn:
             first, _ = grid_reading_span(conn)
-        finally:
-            conn.close()
         if first is not None:
             start = max(start, midnight(local_date(first, self.tz), self.tz))
         return datetime.fromtimestamp(start, self.tz), datetime.fromtimestamp(now, self.tz)
 
     def _store(self, hours: list, now: float) -> None:
-        conn = store.connect(self.db_path)
-        try:
+        with closing(store.connect(self.db_path)) as conn:
             store.upsert_utility_hours(conn, [dataclasses.asdict(hour) for hour in hours], int(now))
-        finally:
-            conn.close()
         if hours:
-            first, last = (self._local(hour.start) for hour in (hours[0], hours[-1]))
+            ends = (datetime.fromtimestamp(hour.start, self.tz) for hour in (hours[0], hours[-1]))
+            first, last = (f"{moment:%Y-%m-%d %H:%M}" for moment in ends)
             log.info("PG&E: stored %d hours (%s .. %s)", len(hours), first, last)
         else:
             log.info("PG&E: no hourly data published for these days yet")
 
-    def _local(self, ts: int) -> str:
-        return f"{datetime.fromtimestamp(ts, self.tz):%Y-%m-%d %H:%M}"
-
     def _saved(self) -> dict:
-        conn = store.connect(self.db_path)
-        try:
+        with closing(store.connect(self.db_path)) as conn:
             text = store.get_meta(conn, STATUS_KEY)
-        finally:
-            conn.close()
         try:
             saved = json.loads(text) if text else {}
         except ValueError:
@@ -425,21 +392,18 @@ class PgeSync:
         return saved if isinstance(saved, dict) else {}
 
     def _record(self, **changes) -> None:
-        """Merge ``changes`` into the saved status (meta ``pge_status``)."""
+        """Merge ``changes`` into the saved status."""
         with self._status_lock:
             try:
                 saved = {**self._saved(), **changes}
-                conn = store.connect(self.db_path)
-                try:
+                with closing(store.connect(self.db_path)) as conn:
                     store.set_meta(conn, STATUS_KEY, json.dumps(saved))
                     conn.commit()
-                finally:
-                    conn.close()
             except (OSError, sqlite3.Error) as exc:
                 log.warning("PG&E: could not save the pull status (%s)", exc)
 
     def _load_login_data(self) -> dict | None:
-        """The saved login data, or None (PG&E then asks for a code) when missing or unreadable."""
+        """The saved login data, or None when missing or unreadable: PG&E then asks for a code."""
         try:
             data = json.loads(self.login_file.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -450,7 +414,7 @@ class PgeSync:
         return data if isinstance(data, dict) else None
 
     def _save_login_data(self, data: dict) -> None:
-        """Keep the login data where only this user can read it (it skips the code for months)."""
+        """Keep the login data where only this user can read it."""
         try:
             write_private(self.login_file, json.dumps(data).encode())
         except OSError as exc:
@@ -459,11 +423,6 @@ class PgeSync:
                 self.login_file.name,
                 exc.strerror or exc,
             )
-
-
-def _count(value) -> int:
-    """A count saved in the status (0 for anything else, e.g. a hand-edited value)."""
-    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 
 async def _sign_in_and_fetch(client, login_data: dict | None, start: datetime, end: datetime) -> list:

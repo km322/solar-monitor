@@ -4,7 +4,9 @@ Nothing here reaches the network: the real client runs against a stand-in for ``
 """
 
 import asyncio
+import contextlib
 import dataclasses
+import errno
 import importlib.util
 import json
 import sqlite3
@@ -13,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import types
 import unittest
 from datetime import date, datetime, timedelta, timezone
@@ -351,6 +354,14 @@ class ReportTests(DatabaseTestCase):
         self.assertEqual(report["days"][0]["app_cost"], expected)
         self.assertGreater(expected, 0)
 
+    def test_a_cost_under_half_a_cent_is_never_a_negative_zero(self):
+        start = local_ts(2026, 11, 10, 8)
+        write_grid(self.conn, start, [(0.0, 0.005)])
+        write_pge(self.conn, start, [-0.005], cost=-0.002)
+        report = self.report(billing.Household())
+        for group in (report["summary"], report["days"][0]):
+            self.assertEqual((str(group["pge_cost"]), str(group["app_cost"])), ("0.0", "0.0"))
+
     def test_without_a_grid_meter_there_is_nothing_to_compare(self):
         start = local_ts(2026, 11, 10, 8)
         write_pge(self.conn, start, [1.0, 2.0], cost=0.3)
@@ -546,11 +557,11 @@ class AggregateReadsTests(unittest.TestCase):
         hours = aggregate_reads(quarter_hours(start, 6, consumption=0.5))
         self.assertEqual([hour.start for hour in hours], [local_ts(2026, 11, 10, 8)])
 
-    def test_hourly_reads_with_a_fixed_offset_or_no_zone(self):
+    def test_hourly_reads_with_a_fixed_offset_or_a_named_zone(self):
         fixed = timezone(timedelta(hours=-8))
         reads = [
             Read(datetime(2026, 11, 10, 8, tzinfo=fixed), datetime(2026, 11, 10, 9, tzinfo=fixed), 1.5),
-            Read(datetime(2026, 11, 10, 9), datetime(2026, 11, 10, 10), -0.5),
+            Read(datetime(2026, 11, 10, 9, tzinfo=LA), datetime(2026, 11, 10, 10, tzinfo=LA), -0.5),
         ]
         hours = aggregate_reads(reads)
         expected = [(local_ts(2026, 11, 10, 8), 1.5), (local_ts(2026, 11, 10, 9), -0.5)]
@@ -573,6 +584,7 @@ class Script:
         self.options = {"Email": "k***@example.com", "Phone": "(***) ***-0123"}
         self.code = "123456"
         self.login_error = None
+        self.step_error = None
         self.hours_error = None
         start = local_ts(2026, 11, 10, 8)
         self.hours = [UtilityHour(start, start + 3600, 1.5, 2.0, 0.5, 0.6)]
@@ -604,9 +616,13 @@ class FakeClient:
 
     async def choose(self, option_id):
         self.script.calls.append(("choose", option_id))
+        if self.script.step_error:
+            raise self.script.step_error
 
     async def submit_code(self, code):
         self.script.calls.append(("code", code))
+        if self.script.step_error:
+            raise self.script.step_error
         if code != self.script.code:
             raise LoginRejected("Invalid MFA code")
         return {"token": "t1"}
@@ -643,11 +659,12 @@ class PgeSyncTests(unittest.TestCase):
         return sync.due()
 
     def stored(self) -> list[tuple]:
-        conn = store.connect(self.db)
-        try:
+        with contextlib.closing(store.connect(self.db)) as conn:
             return [tuple(row) for row in conn.execute("SELECT start, net_kwh, cost FROM utility_hours")]
-        finally:
-            conn.close()
+
+    def save_login_data(self) -> None:
+        """Leave a sign-in that PG&E takes without a code."""
+        (self.dir / "solar.pge-login.json").write_text('{"token": "t1"}')
 
     def sign_in(self, sync: PgeSync) -> dict:
         sync.sync()
@@ -726,6 +743,52 @@ class PgeSyncTests(unittest.TestCase):
         self.assertEqual(sync.submit_code("123456")["state"], "idle")
         self.assertNotIn("choose", [call[0] for call in self.script.calls])
 
+    def test_a_step_that_fails_ends_the_sign_in(self):
+        steps = {"choose": lambda sync: sync.choose("Email"), "code": lambda sync: sync.submit_code("123456")}
+        for state, step in steps.items():
+            with self.subTest(state):
+                self.script.step_error = None
+                sync = self.make()
+                sync.sync()
+                if state == "code":
+                    sync.choose("Email")
+                self.script.step_error = PgeUnavailable("HTTP Error: 503")
+                status = step(sync)
+                self.assertEqual(status["state"], "idle")
+                self.assertEqual(
+                    status["last_error"], "Could not reach PG&E (HTTP Error: 503). Try again later."
+                )
+                self.assertTrue(self.script.clients[-1].closed)
+                with self.assertRaises(Conflict):
+                    step(sync)
+
+    def test_login_data_that_cannot_be_saved_does_not_stop_the_pull(self):
+        full = OSError(errno.ENOSPC, "No space left on device")
+        with (
+            mock.patch.object(pge_sync, "write_private", side_effect=full),
+            self.assertLogs("solar_monitor.pge", "WARNING") as logs,
+        ):
+            status = self.sign_in(self.make())
+        self.assertIn("(No space left on device); PG&E will ask for a code next time", logs.output[0])
+        self.assertEqual((status["last_error"], len(self.stored())), (None, 1))
+
+    def test_a_damaged_status_in_the_database_counts_as_none(self):
+        self.save_login_data()
+        for text in ("{not json", "[1]"):
+            with self.subTest(text), contextlib.closing(store.connect(self.db)) as conn:
+                store.set_meta(conn, pge_sync.STATUS_KEY, text)
+                conn.commit()
+                sync = self.make()
+                self.assertIsNone(sync.status()["last_attempt"])
+                self.assertEqual(sync.sync()["last_sync"], int(self.clock.now))
+
+    def test_a_pull_before_pg_e_has_published_anything_is_a_success(self):
+        self.save_login_data()
+        self.script.hours = []
+        status = self.make().sync()
+        self.assertEqual((status["last_sync"], status["last_error"]), (int(self.clock.now), None))
+        self.assertEqual(self.stored(), [])
+
     def test_steps_that_do_not_fit_are_conflicts_or_bad_input(self):
         sync = self.make()
         with self.assertRaises(Conflict):
@@ -785,7 +848,7 @@ class PgeSyncTests(unittest.TestCase):
         self.assertTrue(status["auth_failed"])
         self.assertFalse(self.due(sync, self.clock.now + 3 * 86400))
         self.script.login_error = None
-        (self.dir / "solar.pge-login.json").write_text('{"token": "t1"}')
+        self.save_login_data()
         status = sync.sync()
         self.assertFalse(status["auth_failed"])
         self.assertIsNone(status["last_error"])
@@ -793,7 +856,7 @@ class PgeSyncTests(unittest.TestCase):
 
     def test_a_success_in_between_starts_the_count_of_rejections_again(self):
         sync = self.make(auto=True)
-        (self.dir / "solar.pge-login.json").write_text('{"token": "t1"}')
+        self.save_login_data()
         for error in (LoginRejected("Login failed: x"), None, LoginRejected("Login failed: x")):
             self.script.login_error = error
             status = sync.sync(auto=True)
@@ -818,7 +881,7 @@ class PgeSyncTests(unittest.TestCase):
         self.assertFalse(restarted.sync(auto=True)["auth_failed"], "the count starts again too")
 
     def test_pg_e_being_unreachable_is_reported_in_plain_english(self):
-        (self.dir / "solar.pge-login.json").write_text('{"token": "t1"}')
+        self.save_login_data()
         self.script.hours_error = PgeUnavailable("HTTP Error: 503")
         status = self.make().sync()
         self.assertEqual(status["last_error"], "Could not reach PG&E (HTTP Error: 503). Try again later.")
@@ -828,14 +891,14 @@ class PgeSyncTests(unittest.TestCase):
         self.assertEqual(self.make().sync()["last_error"], "Fix PGE_ACCOUNT in .env.")
 
     def test_a_bug_in_a_pull_is_logged_and_reported_without_raising(self):
-        (self.dir / "solar.pge-login.json").write_text('{"token": "t1"}')
+        self.save_login_data()
         self.script.hours_error = RuntimeError("boom")
         with self.assertLogs("solar_monitor.pge", "ERROR"):
             status = self.make().sync()
         self.assertEqual((status["state"], status["last_error"]), ("idle", pge_sync.UNEXPECTED))
 
     def test_a_pull_that_takes_too_long_is_given_up(self):
-        (self.dir / "solar.pge-login.json").write_text('{"token": "t1"}')
+        self.save_login_data()
         self.script.gate = threading.Event()
         self.addCleanup(self.script.gate.set)
         status = self.make(timeout=0.2).sync()
@@ -845,7 +908,7 @@ class PgeSyncTests(unittest.TestCase):
         self.assertTrue(self.script.clients[0].closed)
 
     def test_pulls_asked_for_at_once_share_one_sign_in(self):
-        (self.dir / "solar.pge-login.json").write_text('{"token": "t1"}')
+        self.save_login_data()
         self.script.gate = threading.Event()
         self.addCleanup(self.script.gate.set)
         sync = self.make()
@@ -893,7 +956,7 @@ class PgeSyncTests(unittest.TestCase):
         morning = local_ts(2026, 11, 20, 6)
         self.assertTrue(self.due(sync, morning))
         self.assertFalse(self.due(sync, morning - 1), "not before 6 AM")
-        (self.dir / "solar.pge-login.json").write_text('{"token": "t1"}')
+        self.save_login_data()
         self.clock.now = local_ts(2026, 11, 20, 12)
         sync.sync(auto=True)
         self.assertFalse(
@@ -911,21 +974,20 @@ class PgeSyncTests(unittest.TestCase):
         self.assertEqual(self.script.clients, [])
 
     def test_the_window_starts_45_days_back_or_at_the_pvs_s_first_reading(self):
-        (self.dir / "solar.pge-login.json").write_text('{"token": "t1"}')
+        self.save_login_data()
         sync = self.make()
         sync.sync()
         _, start, end = self.script.calls[-1]
         self.assertEqual(end.timestamp(), self.clock.now)
         self.assertEqual(start.timestamp(), self.clock.now - 45 * 86400)
-        conn = store.connect(self.db)
-        write_grid(conn, local_ts(2026, 11, 12, 15), [(1.0, 0.0)])
-        conn.close()
+        with contextlib.closing(store.connect(self.db)) as conn:
+            write_grid(conn, local_ts(2026, 11, 12, 15), [(1.0, 0.0)])
         sync.sync()
         _, start, _ = self.script.calls[-1]
         self.assertEqual(start, datetime(2026, 11, 12, tzinfo=LA))
 
     def test_a_new_pull_replaces_revised_hours(self):
-        (self.dir / "solar.pge-login.json").write_text('{"token": "t1"}')
+        self.save_login_data()
         sync = self.make()
         sync.sync()
         self.script.hours = [dataclasses.replace(self.script.hours[0], net_kwh=-0.5, cost=None)]
@@ -1001,6 +1063,19 @@ class OpowerClientTests(unittest.TestCase):
 
         return asyncio.run(scenario())
 
+    def sign_in(self) -> None:
+        """Sign in with saved login data, which skips the code."""
+        self.run_client(lambda client: client.login({"saved": True}))
+
+    def pull(self, account=None, window=(datetime(2026, 11, 1, tzinfo=LA), datetime(2026, 11, 2, tzinfo=LA))):
+        """Sign in and pull ``window``: the hours, and how the account is shown."""
+
+        async def steps(client):
+            await client.login({"saved": True})
+            return await client.hours(*window), client.account_label
+
+        return self.run_client(steps, account)
+
     def test_a_code_challenge_becomes_needs_code_and_the_code_returns_login_data(self):
         async def steps(client):
             with self.assertRaises(NeedsCode) as caught:
@@ -1048,12 +1123,8 @@ class OpowerClientTests(unittest.TestCase):
         for error, expected, message in cases:
             with self.subTest(error=repr(error)):
                 self.login_error = error
-
-                async def steps(client):
-                    await client.login({"saved": True})
-
                 with self.assertRaises(expected) as caught:
-                    self.run_client(steps)
+                    self.sign_in()
                 self.assertEqual(str(caught.exception), message)
 
     def test_a_certificate_python_cannot_check_is_a_setup_problem_that_says_what_to_run(self):
@@ -1078,24 +1149,16 @@ class OpowerClientTests(unittest.TestCase):
         for name, error in chains.items():
             with self.subTest(name):
                 self.login_error = error
-
-                async def steps(client):
-                    await client.login({"saved": True})
-
                 with self.assertRaises(PgeUnavailable) as caught:
-                    self.run_client(steps)
+                    self.sign_in()
                 self.assertFalse(caught.exception.retryable)
                 self.assertEqual(str(caught.exception), pge.CERTIFICATE_HINT)
         key = types.SimpleNamespace(host="myaccount.pge.com", port=443, is_ssl=True, ssl=True)
         handshake = ssl.SSLError(1, "[SSL: SSLV3_ALERT_HANDSHAKE_FAILURE] handshake failure")
         refused = aiohttp.ClientConnectorSSLError(key, handshake)
         self.login_error = through_opower(self.opower.CannotConnect, refused)
-
-        async def steps(client):
-            await client.login({"saved": True})
-
         with self.assertRaises(PgeUnavailable) as caught:
-            self.run_client(steps)
+            self.sign_in()
         self.assertTrue(caught.exception.retryable, "other secure-connection trouble is worth trying again")
         self.assertNotEqual(str(caught.exception), pge.CERTIFICATE_HINT)
 
@@ -1119,12 +1182,7 @@ class OpowerClientTests(unittest.TestCase):
         cost_read = self.opower.CostRead
         self.reads = [cost_read(start + quarter * i, start + quarter * (i + 1), 0.5, 0.1) for i in range(4)]
         window = (datetime(2026, 10, 1, tzinfo=LA), datetime(2026, 11, 20, tzinfo=LA))
-
-        async def steps(client):
-            await client.login({"saved": True})
-            return await client.hours(*window), client.account_label
-
-        hours, label = self.run_client(steps)
+        hours, label = self.pull(window=window)
         self.assertEqual(label, "account ending 2233")
         self.assertEqual(
             [(h.start, h.net_kwh, h.imported_kwh, h.cost) for h in hours],
@@ -1145,31 +1203,20 @@ class OpowerClientTests(unittest.TestCase):
         )
         for wanted, label in cases:
             with self.subTest(wanted=wanted):
-
-                async def steps(client):
-                    await client.login({"saved": True})
-                    await client.hours(datetime(2026, 11, 1, tzinfo=LA), datetime(2026, 11, 2, tzinfo=LA))
-                    return client.account_label
-
                 if wanted is None:
                     with self.assertLogs("solar_monitor.pge", "WARNING") as logs:
-                        self.assertEqual(self.run_client(steps, wanted), label)
+                        self.assertEqual(self.pull(wanted)[1], label)
                     self.assertIn("2 electric accounts", logs.output[0])
                     self.assertNotIn("1111222233", logs.output[0])
                 else:
-                    self.assertEqual(self.run_client(steps, wanted), label)
+                    self.assertEqual(self.pull(wanted)[1], label)
 
     def test_an_account_that_does_not_match_is_a_setup_problem(self):
         self.accounts = [self.account("1111222233", "ELEC"), self.account("4444555533", "ELEC")]
         for wanted in ("7777", "33"):
             with self.subTest(wanted=wanted):
-
-                async def steps(client):
-                    await client.login({"saved": True})
-                    await client.hours(datetime(2026, 11, 1, tzinfo=LA), datetime(2026, 11, 2, tzinfo=LA))
-
                 with self.assertRaises(PgeUnavailable) as caught:
-                    self.run_client(steps, wanted)
+                    self.pull(wanted)
                 self.assertFalse(caught.exception.retryable)
                 message = str(caught.exception)
                 self.assertIn("PGE_ACCOUNT", message)
@@ -1183,13 +1230,8 @@ class OpowerClientTests(unittest.TestCase):
         ):
             with self.subTest(expected=expected):
                 self.accounts = accounts
-
-                async def steps(client):
-                    await client.login({"saved": True})
-                    await client.hours(datetime(2026, 11, 1, tzinfo=LA), datetime(2026, 11, 2, tzinfo=LA))
-
                 with self.assertRaises(PgeUnavailable) as caught:
-                    self.run_client(steps)
+                    self.pull()
                 self.assertFalse(caught.exception.retryable)
                 self.assertIn(expected, str(caught.exception))
 
@@ -1269,6 +1311,18 @@ class RealOpowerSignInTests(unittest.TestCase):
             self.sign_in()
         return caught.exception
 
+    def pull(self) -> tuple[dict, str]:
+        """The status after a pull through ``PgeSync``, and everything that was logged meanwhile."""
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "solar.db"
+            store.connect(db).close()
+            sync = PgeSync(db, LA, lambda: OpowerClient("user@example.com", "secret pw"), timeout=20)
+            try:
+                with self.assertLogs(level="DEBUG") as logs:
+                    return sync.sync(), "\n".join(logs.output)
+            finally:
+                sync.close()
+
     def test_pg_e_turning_down_the_password_is_a_rejection(self):
         self.login_answer = self.answer("Invalid login")
         error = self.outcome()
@@ -1304,33 +1358,34 @@ class RealOpowerSignInTests(unittest.TestCase):
 
     def test_the_session_token_of_pg_e_s_redirect_never_reaches_the_status_or_the_log(self):
         self.page_status = 503
-        with tempfile.TemporaryDirectory() as tmp:
-            db = Path(tmp) / "solar.db"
-            store.connect(db).close()
-            sync = PgeSync(db, LA, lambda: OpowerClient("user@example.com", "secret pw"), timeout=20)
-            try:
-                with self.assertLogs(level="DEBUG") as logs:
-                    status = sync.sync()
-            finally:
-                sync.close()
+        status, log = self.pull()
         expected = "Could not reach PG&E (myaccount.pge.com answered with error 503). Try again later."
         self.assertEqual(status["last_error"], expected)
-        self.assertNotIn(SECRET_SID, "\n".join(logs.output) + json.dumps(status))
+        self.assertNotIn(SECRET_SID, log + json.dumps(status))
+
+    def test_the_session_token_is_cut_from_every_form_of_address(self):
+        redirect = self.aiohttp.NonHttpUrlRedirectClientError(f"pge://open?sid={SECRET_SID}")
+        cases = {
+            "a redirect to another app": dict(connect_error=redirect),
+            "an address without its host": dict(
+                login_answer=self.answer(f"/secur/frontdoor.jsp?sid={SECRET_SID}")
+            ),
+        }
+        for name, change in cases.items():
+            with self.subTest(name), mock.patch.multiple(self, **change):
+                status, log = self.pull()
+                self.assertNotIn(SECRET_SID, log + json.dumps(status))
+
+    def test_a_traceback_of_a_failed_sign_in_has_no_session_token(self):
+        self.page_status = 503
+        self.assertNotIn(SECRET_SID, "".join(traceback.format_exception(self.outcome())))
 
     def test_a_python_without_certificates_is_told_how_to_install_them(self):
         self.connect_error = certificate_error()
-        with tempfile.TemporaryDirectory() as tmp:
-            db = Path(tmp) / "solar.db"
-            store.connect(db).close()
-            sync = PgeSync(db, LA, lambda: OpowerClient("user@example.com", "secret pw"), timeout=20)
-            try:
-                with self.assertLogs("solar_monitor.pge", "WARNING") as logs:
-                    status = sync.sync()
-            finally:
-                sync.close()
+        status, log = self.pull()
         self.assertEqual(status["last_error"], pge.CERTIFICATE_HINT)
-        self.assertNotIn("CERTIFICATE_VERIFY_FAILED", "\n".join(logs.output) + json.dumps(status))
-        self.assertIn(pge.CERTIFICATE_HINT, logs.output[-1])
+        self.assertNotIn("CERTIFICATE_VERIFY_FAILED", log + json.dumps(status))
+        self.assertIn(pge.CERTIFICATE_HINT, log)
 
     def test_pg_e_s_places_to_send_a_code_come_without_stray_spaces(self):
         """As seen on pge.com: the phone number came with a space in front of it."""
@@ -1347,6 +1402,28 @@ class RealOpowerSignInTests(unittest.TestCase):
                 await client.close()
 
         self.assertEqual(asyncio.run(scenario()), {"Email": "k***@example.com", "Phone": "(***)***-0721"})
+
+    def test_a_reply_of_another_shape_when_choosing_where_the_code_goes_is_pg_e_s_trouble(self):
+        mfa = {"retMessage": "verifymfa :", "EmailVal": "k***@example.com"}
+        self.login_answer = {"state": "SUCCESS", "returnValue": {"returnValue": mfa}}
+        null_message = {"returnValue": {"returnValue": {"retMessage": None}}}
+
+        async def scenario(actions: list):
+            client = OpowerClient("user@example.com", "secret pw")
+            try:
+                with self.assertRaises(NeedsCode):
+                    await client.login(None)
+                with mock.patch("opower.utilities.pge._aura_apex_action_execute") as aura:
+                    aura.return_value = {"actions": actions}
+                    await client.choose("Email")
+            finally:
+                await client.close()
+
+        for actions, kind in (([], "IndexError"), ([null_message], "AttributeError")):
+            with self.subTest(kind):
+                with self.assertRaises(PgeUnavailable) as caught:
+                    asyncio.run(scenario(actions))
+                self.assertEqual(str(caught.exception), f"an unexpected reply from PG&E ({kind})")
 
     def test_opower_s_own_warnings_are_kept_out_of_the_log(self):
         """opower's warnings can carry PG&E's raw replies and name full account numbers
@@ -1366,7 +1443,7 @@ class ReasonTests(unittest.TestCase):
     def test_addresses_are_cut_to_their_host(self):
         text = f"Client Error: 200, message='Attempt to decode JSON', url='{FRONTDOOR}'"
         self.assertEqual(
-            pge._reason(text, LookupError),
+            pge._reason(ValueError(text), LookupError),
             "Client Error: 200, message='Attempt to decode JSON', url='myaccount.pge.com'",
         )
 
@@ -1420,6 +1497,13 @@ class MissingOpowerTests(unittest.TestCase):
                 asyncio.run(steps())
         self.assertFalse(caught.exception.retryable)
         self.assertIn("-m pip install opower", str(caught.exception))
+
+    def test_a_dependency_of_opower_that_fails_while_loading_is_a_problem_too(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "aiohttp.py").write_text("raise RuntimeError('built for another Python')\n")
+            with mock.patch.dict(sys.modules), mock.patch.object(sys, "path", [tmp, *sys.path]):
+                sys.modules.pop("aiohttp", None)
+                self.assertEqual(pge.opower_problem(), pge.INSTALL_HINT)
 
     @unittest.skipUnless(HAS_OPOWER, "the opower package is not installed")
     def test_with_opower_there_is_no_problem(self):
