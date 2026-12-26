@@ -255,6 +255,19 @@ class LoggerTests(unittest.TestCase):
         self.assertEqual(self.rows("SELECT COUNT(*) FROM meter_readings")[0][0], 0)
         self.assertEqual(self.events(), ["local_error"])
 
+    def test_a_failed_poll_that_cannot_be_recorded_counts_once(self):
+        logger = self.make_logger()
+        full = sqlite3.OperationalError("database or disk is full")
+        for failures, reachable in ((1, True), (2, False)):
+            self.mock.state.vars_status = None if reachable else 500
+            with (
+                self.subTest(reachable=reachable),
+                mock.patch.object(store, "record_poll", side_effect=full),
+                self.assertLogs("solar_monitor.logger", level="ERROR"),
+            ):
+                logger._safe_poll()
+                self.assertEqual(logger.failures, failures)
+
     def test_unreadable_device_times_are_reported_once(self):
         def bad_times(ts):
             data = readings(

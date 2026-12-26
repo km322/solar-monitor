@@ -204,19 +204,21 @@ class Logger:
         """Record a failed poll, rolling back the writes not yet committed.
 
         ``store.record_poll`` commits a poll's readings itself, so a failure after it undoes only the
-        later meta and event writes. ``readings`` the PVS did send are kept with it (raw replies,
+        later meta and event writes. It is counted only once recorded, because ``_safe_poll`` counts
+        a failure that can't be. ``readings`` the PVS did send are kept with it (raw replies,
         firmware and uptime), so the data can be re-processed and firmware changes are noticed.
         """
         if self._conn is not None:
             self._conn.rollback()
-        self.failures += 1
         store.record_poll(self.conn, ts, self.host, readings, error=f"{type(exc).__name__}: {exc}")
         if readings:
             self._record_gateway_changes(ts, readings["gateway"])
         if self.failing_since is None:
-            self.failing_since = ts
             store.add_event(self.conn, ts, _failure_kind(exc), str(exc))
         self.conn.commit()
+        self.failures += 1
+        if self.failing_since is None:
+            self.failing_since = ts
         log.warning("poll failed (%s in a row): %s", self.failures, exc)
         self._maybe_rediscover(ts, exc)
 
