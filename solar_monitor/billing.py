@@ -1,28 +1,16 @@
-"""Estimate PG&E NEM 2.0 money: savings, solar credit, and the running true-up balance.
+"""Estimate PG&E NEM 2.0 money: savings, solar credit and the true-up balance.
 
-Implements the bundled NEM2 rules researched in docs/pge-billing-spec.md (sections 1.3 and 2):
+The rules and their sources are in docs/pge-billing-spec.md:
 
-* Energy is netted per clock hour: ``N = import - export``. Hourly net imports cost
-  the hour's time-of-use rate; hourly net exports are credited at that rate minus the
-  non-bypassable charge (NBC), which solar credits cannot cancel.
-* Savings per hour (before monthly and annual effects) is
-  ``solar_kWh * rate - nbc * net_export_kWh``: what solar took off a bill on the same
-  plan with no solar. Daily figures stop there (spec 2.7's display rule), so days,
-  weeks and months always add up.
-* Charges and credits accrue all year and settle at the annual true-up:
-  ``due = max(year-to-date net charges, year-to-date NBCs)``; leftover credit is
-  erased and a net annual surplus earns Net Surplus Compensation (NSC).
-* The E-TOU-C baseline credit is applied per calendar month to net usage up to the
-  allowance (default "clamp_symmetric" treatment in net-export months, unverified).
-  It appears only in whole-month totals and in the true-up balance; whole-month
-  "Without solar" and "Saved" totals also take off the credit the same home would
-  get with no solar (spec 2.7's ``dbase_m``).
+* Import and export are netted per clock hour. A net import costs the hour's rate; a net export
+  earns that rate minus the non-bypassable charge (NBC), which solar credit can't pay.
+* The baseline credit is worked out per calendar month, so it counts only in whole-month totals and
+  the true-up, never in a day or a week, and the days always add up. Charging it on a month of net
+  export is not verified against a bill.
+* Charges and credits add up all year and settle at the true-up: at least the year's NBCs are due,
+  leftover credit is erased, and a surplus of kWh earns Net Surplus Compensation (NSC).
 
-Energy comes from the meters' cumulative counters (gross import/export from the
-consumption meter, production from the production meter), so every figure is an
-estimate that PG&E's own meter and bill override. A logger outage is shared over its
-hours by PG&E's hourly data once PG&E has published them (``outage_fill``), and evenly
-by time until then.
+Energy comes from the PVS's own meters, so every figure is an estimate that PG&E's bill overrides.
 """
 
 from __future__ import annotations
@@ -72,14 +60,14 @@ def _load(path: Path) -> dict:
         return tomllib.load(handle)
 
 
-def _month_start(month: str) -> date:
-    year, number = (int(part) for part in month.split("-"))
-    return date(year, number, 1)
+def _in_effect(entries: list[dict], day: date) -> dict | None:
+    """The newest of ``entries`` (sorted by ``start``) that had started by ``day``."""
+    return next((entry for entry in reversed(entries) if entry["start"] <= day), None)
 
 
 @dataclass
 class Household:
-    """Billing facts from the PG&E bill (``BILLING_*`` in ``.env``, parsed by ``config.billing_from_env``)."""
+    """The plan details from the PG&E bill: ``BILLING_*`` in ``.env``."""
 
     utility: str = "pge"
     schedule: str = "e-tou-c"
@@ -88,34 +76,22 @@ class Household:
     true_up_month: str | None = None
     baseline_territory: str | None = None
     heat_source: str | None = None
-    income_tier: int = 3
+    income_tier: int = STANDARD_INCOME_TIER
     medical_baseline: bool = False
     utility_users_tax_pct: float = 0.0
     seed: dict = field(default_factory=dict)
 
     @classmethod
     def from_config(cls, data: dict) -> Household:
-        """The household from ``config.billing_from_env``, which has already checked and spelled every value.
-
-        Its caveats are logged once, here at startup.
-        """
+        """The household from ``config.billing_from_env``, with its caveats logged once."""
         household = cls(**data)
         for caveat in household.caveats:
             log.warning("money estimates: %s", caveat)
         return household
 
     @property
-    def defaults_used(self) -> list[str]:
-        missing = []
-        if not self.baseline_territory:
-            missing.append("baseline territory")
-        if not self.heat_source:
-            missing.append("heat source")
-        return missing
-
-    @property
     def caveats(self) -> list[str]:
-        """Plain-language limits of the estimates for this household, shown on the money card."""
+        """What limits the estimates for this household, as shown on the money card."""
         notes = []
         if self.provider != "bundled":
             notes.append("These estimates assume PG&E supplies your power, so your real bill can differ.")
@@ -123,13 +99,14 @@ class Household:
             notes.append(
                 "These estimates use standard prices, without your CARE, FERA or Medical Baseline discount."
             )
-        if self.defaults_used:
-            notes.append(f"Some settings use defaults ({', '.join(self.defaults_used)}).")
+        settings = {"baseline territory": self.baseline_territory, "heat source": self.heat_source}
+        if defaults := [name for name, value in settings.items() if not value]:
+            notes.append(f"Some settings use defaults ({', '.join(defaults)}).")
         return notes
 
 
 class Tariff:
-    """Rates for one utility schedule and NEM program, loaded from TOML files."""
+    """The rates for a household's schedule and NEM program, from the TOML files in ``tariffs/``."""
 
     def __init__(self, household: Household, directory: Path = TARIFF_DIR):
         folder = directory / household.utility
@@ -143,17 +120,13 @@ class Tariff:
         self.nbcs = sorted(
             (e for e in self.common["nbc"] if e.get("status") != "provisional"), key=lambda e: e["start"]
         )
-        summer = self.schedule["schedule"]["summer"]
-        self.summer = (summer[0], summer[1])
+        self.summer_start, self.summer_end = self.schedule["schedule"]["summer"]
         self.peak_start, self.peak_end = self.schedule["schedule"]["peak_hours"]
         self.label = self.schedule["schedule"].get("label", household.schedule.upper())
 
     @property
     def review_by(self) -> date:
-        """When to check the rates again (spec 7.4): the earlier of the common and schedule files.
-
-        The program file is left out: a missing NSC month is flagged as an estimated rate.
-        """
+        """When to check the rates again. A late NSC rate doesn't count: it is shown as estimated."""
         return min(self.common["review_by"], self.schedule["review_by"])
 
     @property
@@ -161,33 +134,23 @@ class Tariff:
         return self.epochs[-1]["start"]
 
     def epoch(self, day: date) -> dict | None:
-        current = None
-        for epoch in self.epochs:
-            if epoch["start"] <= day:
-                current = epoch
-        return current
+        return _in_effect(self.epochs, day)
 
     def nbc(self, day: date) -> float:
-        """Non-bypassable charge ($/kWh) on ``day``, from the latest ``[[nbc]]`` entry in common.toml.
-
-        ``total_medical_baseline`` there is derived: ``total_non_care`` minus the Wildfire Fund Charge,
-        which Medical Baseline customers do not pay.
-        """
-        value = 0.0
+        """Non-bypassable charge ($/kWh); Medical Baseline leaves out the Wildfire Fund part."""
+        entry = _in_effect(self.nbcs, day)
         key = "total_medical_baseline" if self.household.medical_baseline else "total_non_care"
-        for entry in self.nbcs:
-            if entry["start"] <= day:
-                value = entry[key]
-        return value
+        return entry[key] if entry else 0.0
 
     def season(self, day: date) -> str:
-        return "summer" if self.summer[0] <= day.strftime("%m-%d") <= self.summer[1] else "winter"
+        return "summer" if self.summer_start <= day.strftime("%m-%d") <= self.summer_end else "winter"
 
     def period(self, hour: int) -> str:
-        """``peak`` or ``off_peak`` for a local hour; peak applies every day, weekends and holidays too."""
+        """``peak`` or ``off_peak`` for a local hour, the same on weekends and holidays."""
         return "peak" if self.peak_start <= hour < self.peak_end else "off_peak"
 
     def rate(self, moment: datetime) -> float | None:
+        """The price ($/kWh) at a local time, or None before the first known rates."""
         epoch = self.epoch(moment.date())
         if epoch is None:
             return None
@@ -196,8 +159,7 @@ class Tariff:
     def baseline_daily_kwh(self, day: date) -> float:
         """Baseline allowance (kWh) for one day.
 
-        Each territory row in the schedule's ``baseline_quantities`` is [summer basic, winter basic,
-        summer all-electric, winter all-electric].
+        A territory's row is [summer basic, winter basic, summer all-electric, winter all-electric].
         """
         table = self.schedule.get("baseline_quantities", {})
         row = table.get((self.household.baseline_territory or "X").upper())
@@ -207,10 +169,7 @@ class Tariff:
         return row[heat + (0 if self.season(day) == "summer" else 1)]
 
     def fixed_per_day(self, day: date) -> float:
-        """Base Services Charge for one day (income tier from the bill), including city tax.
-
-        PG&E bills it every month whatever the usage; solar credits cannot reduce it.
-        """
+        """Base Services Charge ($) for one day, with city tax. Solar credit can't reduce it."""
         epoch = self.epoch(day)
         if epoch is None:
             return 0.0
@@ -218,7 +177,7 @@ class Tariff:
         return charge * (1 + self.household.utility_users_tax_pct / 100)
 
     def nsc_rate(self, month: str | None) -> tuple[float | None, bool]:
-        """NSC rate for a true-up month, or the latest posted rate (flagged as estimated)."""
+        """The NSC rate ($/kWh) for a true-up month, or the latest posted one, and whether it is that one."""
         rates = self.program.get("nsc", {}).get("rates", [])
         if not rates:
             return None, True
@@ -230,13 +189,10 @@ class Tariff:
 
 @dataclass
 class Hour:
-    """One local clock hour of energy and money (spec 2.7: before monthly and annual effects).
+    """One local clock hour of energy (kWh) and money ($), before monthly and annual effects (spec 2.7).
 
-    ``baseline`` is this hour's share of its month's baseline credit ($, positive =
-    credit; see ``apply_baseline``). It is kept apart from the hour's money and
-    counts only in whole-month totals and the true-up. ``filled`` is True when the
-    hour's energy came from filling a logger outage with PG&E's hourly data
-    (``outage_fill``).
+    ``baseline`` is the hour's share of its month's baseline credit; the hour's money leaves it out.
+    ``filled`` means that PG&E's hourly data gave the hour its share of a logger outage.
     """
 
     start: int
@@ -267,7 +223,7 @@ class Hour:
 
     @property
     def without_solar(self) -> float:
-        """What the home's usage would have cost with no panels."""
+        """What the home's use would have cost with no panels."""
         return self.home * self.rate
 
     @property
@@ -289,7 +245,7 @@ class Hour:
 
 
 def has_grid_meter(conn: sqlite3.Connection) -> bool:
-    """Money needs gross import/export, which only the consumption (net) meter provides."""
+    """Whether the consumption meter reports gross import and export, which money needs."""
     row = conn.execute(
         "SELECT 1 FROM meter_readings WHERE role = 'consumption' AND pos_kwh IS NOT NULL LIMIT 1"
     ).fetchone()
@@ -299,11 +255,10 @@ def has_grid_meter(conn: sqlite3.Connection) -> bool:
 def hours(
     conn: sqlite3.Connection, tariff: Tariff, tz: ZoneInfo, first_day: date, last_day: date
 ) -> list[Hour]:
-    """Priced local clock hours with data between two local dates (inclusive).
+    """The priced clock hours that have data between two local dates (inclusive).
 
-    A logger outage that PG&E's hourly data covers is shared over its hours by that data
-    (``outage_fill``): its whole clock hours are filled, the hours it covers only partly keep
-    their share as an estimate, and any other outage is spread evenly by time and estimated.
+    A logger outage is shared over its hours by PG&E's hourly data (``outage_fill``), or evenly by time
+    and marked estimated while PG&E has none for it.
     """
     buckets = span_buckets("day", first_day, last_day, tz)
     if not buckets:
@@ -330,7 +285,7 @@ def hours(
                 start=bucket.start,
                 rate=rate,
                 nbc=tariff.nbc(moment.date()),
-                solar=max(bucket.values.get("solar", 0.0), 0.0),
+                solar=bucket.values.get("solar", 0.0),
                 imported=bucket.values.get("imported", 0.0),
                 exported=bucket.values.get("exported", 0.0),
                 estimated=bucket.estimated,
@@ -344,9 +299,9 @@ def hours(
 def baseline_periods(
     tariff: Tariff, tz: ZoneInfo, items: list[Hour]
 ) -> list[tuple[list[Hour], float, float]]:
-    """The hours of each baseline sub-period (month, rate epoch and season) with its allowance and credit.
+    """The hours of each month, split where rates or season change, with their allowance and credit.
 
-    The allowance (kWh) counts the days that have data; the credit is $/kWh.
+    The allowance (kWh) counts only days that have data; the credit is in $/kWh.
     """
     groups: dict[tuple, list[Hour]] = {}
     for hour in items:
@@ -363,10 +318,7 @@ def baseline_periods(
 
 
 def counterfactual_baseline(tariff: Tariff, tz: ZoneInfo, items: list[Hour]) -> float:
-    """The baseline credit the same home would get with no solar, ``c * min(L, A)`` per sub-period.
-
-    Spec 2.6: ``L`` is the sub-period's home use and ``A`` its allowance.
-    """
+    """The baseline credit ($) the same home would get with no solar (spec 2.6)."""
     return sum(
         credit * min(sum(h.home for h in group), allowance)
         for group, allowance, credit in baseline_periods(tariff, tz, items)
@@ -374,13 +326,9 @@ def counterfactual_baseline(tariff: Tariff, tz: ZoneInfo, items: list[Hour]) -> 
 
 
 def apply_baseline(tariff: Tariff, tz: ZoneInfo, items: list[Hour]) -> None:
-    """Share the baseline credit out over the hours (``Hour.baseline``).
+    """Set each hour's share of the baseline credit (``Hour.baseline``), in proportion to its net use.
 
-    PG&E credits ``baseline_credit`` $/kWh on net usage up to the baseline
-    allowance of each billing sub-period (``baseline_periods``), symmetrically:
-    net exports inside the allowance are charged that amount. Each hour gets the credit in
-    proportion to its share of the sub-period's net usage, so hour shares add up
-    to the sub-period credit exactly.
+    Net use earns the credit up to the allowance, and net export is charged it up to the allowance.
     """
     for group, allowance, credit in baseline_periods(tariff, tz, items):
         total = sum(h.net for h in group)
@@ -391,16 +339,9 @@ def apply_baseline(tariff: Tariff, tz: ZoneInfo, items: list[Hour]) -> None:
             hour.baseline = share * hour.net
 
 
-def summarize(items: list[Hour]) -> dict:
-    """Dollar totals for a set of hours (energy only; the fixed charge is separate)."""
-    return {
-        "savings": round(sum(h.savings for h in items), 2),
-        "solar_credit": round(sum(h.solar_credit for h in items), 2),
-        "bought": round(sum(h.bought for h in items), 2),
-        "baseline_credit": round(sum(h.baseline for h in items), 2),
-        "net_cost": round(sum(h.net_cost for h in items), 2),
-        "without_solar": round(sum(h.without_solar for h in items), 2),
-    }
+def _dollars(items: list[Hour], keys: tuple[str, ...]) -> dict[str, float]:
+    """The hours' totals for these ``Hour`` properties, in dollars and cents."""
+    return {key: round(sum(getattr(hour, key) for hour in items), 2) for key in keys}
 
 
 def fixed_charge(tariff: Tariff, tz: ZoneInfo, items: list[Hour]) -> float:
@@ -413,18 +354,11 @@ def price_now(tariff: Tariff, tz: ZoneInfo, now_ts: int) -> dict:
     """The current price period, its rate, and when it ends."""
     moment = datetime.fromtimestamp(now_ts, tz)
     period = tariff.period(moment.hour)
-    if period == "peak":
-        until = moment.replace(hour=tariff.peak_end, minute=0, second=0, microsecond=0)
-    elif moment.hour < tariff.peak_start:
-        until = moment.replace(hour=tariff.peak_start, minute=0, second=0, microsecond=0)
-    else:
-        tomorrow = moment.date() + timedelta(days=1)
-        until = datetime(tomorrow.year, tomorrow.month, tomorrow.day, tariff.peak_start, tzinfo=tz)
-    return {
-        "period": period,
-        "rate": tariff.rate(moment),
-        "until": int(until.timestamp()),
-    }
+    change_hour = tariff.peak_end if period == "peak" else tariff.peak_start
+    until = moment.replace(hour=change_hour, minute=0, second=0, microsecond=0)
+    if moment.hour >= tariff.peak_end:
+        until += timedelta(days=1)
+    return {"period": period, "rate": tariff.rate(moment), "until": int(until.timestamp())}
 
 
 def periods_today(tariff: Tariff) -> list[dict]:
@@ -438,75 +372,64 @@ def periods_today(tariff: Tariff) -> list[dict]:
 
 
 def true_up(conn: sqlite3.Connection, tariff: Tariff, tz: ZoneInfo, now_ts: int) -> dict | None:
-    """The NEM2 position "if the true-up were today" for the current Relevant Period.
+    """Where the solar year stands if the true-up were today (spec 2.9).
 
-    None without the true-up month or a seed from the bill (spec 2.12: a balance of
-    logged days only would look definitive). A seed from an earlier Relevant
-    Period is ignored once the true-up has passed.
-
-    The NSC first pays the fees in ``estimated_due``; ``nsc_paid_out`` is what is
-    left of it for PG&E to pay out (spec 2.9). ``partial`` means the days from
-    ``logger_from`` (the day after the seed's statement, as a timestamp) to
-    ``since`` (the first logged hour) are missing.
+    None without the true-up month and a bill to start from: a balance of only the logged days would
+    look definitive. A bill from before the last true-up no longer counts. The NSC pays the fees in
+    ``estimated_due`` first, and ``nsc_paid_out`` is what is left of it. ``partial`` means that days
+    between ``logger_from`` (the day after the bill) and ``since`` (the first logged hour) are missing.
     """
     household = tariff.household
     if not household.true_up_month or not household.seed:
         return None
-    end_month = _month_start(household.true_up_month)
+    end_month = date.fromisoformat(f"{household.true_up_month}-01")
     today = local_date(now_ts, tz)
     while add_months(end_month, 1) <= today:
         end_month = add_months(end_month, 12)
     period_start = add_months(end_month, -11)
     seed = household.seed
-    seed_end = seed.get("period_end")
-    if seed_end and seed_end < period_start:
-        seed, seed_end = {}, None
-    logger_from = max(period_start, seed_end + timedelta(days=1)) if seed_end else period_start
+    logger_from = seed["period_end"] + timedelta(days=1)
+    if logger_from <= period_start:
+        seed, logger_from = {}, period_start
     priced = hours(conn, tariff, tz, logger_from, today)
 
     tax_rate = household.utility_users_tax_pct / 100
     surcharge = tariff.common["state_surcharge"]["rate_per_kwh"]
-    logged_nem = sum(h.net_cost - h.baseline for h in priced)
-    ytd_nem = seed.get("ytd_nem_before_taxes", 0.0) + logged_nem
+    ytd_nem = seed.get("ytd_nem_before_taxes", 0.0) + sum(h.net_cost - h.baseline for h in priced)
     ytd_nbc = seed.get("ytd_nbc", 0.0) + sum(h.net_import * h.nbc for h in priced)
     ytd_mdc = seed.get("ytd_mdc", 0.0)
     ytd_kwh = seed.get("ytd_net_kwh", 0.0) + sum(h.net for h in priced)
     floor = max(ytd_nbc, ytd_mdc)
     due_pretax = max(ytd_nem, floor) - ytd_mdc
-    forfeited = max(0.0, floor - ytd_nem)
     due_taxed = due_pretax * (1 + tax_rate) + surcharge * sum(h.net_import for h in priced)
-    month_label = end_month.strftime("%Y-%m")
-    nsc_rate, nsc_estimated = tariff.nsc_rate(month_label)
+    nsc_rate, nsc_estimated = tariff.nsc_rate(f"{end_month:%Y-%m}")
     nsc = max(0.0, -ytd_kwh) * nsc_rate if nsc_rate and household.provider == "bundled" else 0.0
-    missing = not priced or priced[0].start > midnight(logger_from, tz) + 86400
     return {
-        "month": end_month.strftime("%B %Y"),
+        "month": f"{end_month:%B %Y}",
         "logger_from": midnight(logger_from, tz),
         "since": priced[0].start if priced else None,
         "balance": round(ytd_nem, 2),
         "estimated_due": round(max(0.0, due_taxed - nsc), 2),
-        "credit_may_expire": round(forfeited, 2),
+        "credit_may_expire": round(max(0.0, floor - ytd_nem), 2),
         "nsc_paid_out": round(max(0.0, nsc - due_taxed), 2),
         "surplus_rate_estimated": nsc_estimated,
-        "partial": missing,
+        "partial": not priced or priced[0].start > midnight(logger_from, tz) + 86400,
     }
 
 
 def money(conn: sqlite3.Connection, household: Household, tz: ZoneInfo, now_ts: int) -> dict | None:
-    """Everything the dashboard's money section needs, or None if it cannot be estimated.
+    """Everything Home's money card shows, or None without a grid meter.
 
     Today's amounts are None (unknown, not $0) while today has no readings.
-    ``caveats`` are short limits of the estimates that the card shows in plain view.
     """
     if not has_grid_meter(conn):
         return None
     tariff = Tariff(household)
     today = local_date(now_ts, tz)
     today_hours = [h for h in hours(conn, tariff, tz, today, today) if h.start <= now_ts]
-    totals = summarize(today_hours) if today_hours else {}
+    totals = _dollars(today_hours, BUCKET_DOLLAR_KEYS) if today_hours else {}
     since = long_date(tariff.rates_as_of)
-    note = f"Estimate using {tariff.label} (NEM 2.0) rates in effect since {since}."
-    caveats = list(household.caveats)
+    caveats = household.caveats
     if today > tariff.review_by:
         caveats.insert(0, "Prices may be out of date; PG&E usually changes them in January.")
     return {
@@ -518,7 +441,7 @@ def money(conn: sqlite3.Connection, household: Household, tz: ZoneInfo, now_ts: 
         "price_now": price_now(tariff, tz, now_ts),
         "periods_today": periods_today(tariff),
         "true_up": true_up(conn, tariff, tz, now_ts),
-        "note": note,
+        "note": f"Estimate using {tariff.label} (NEM 2.0) rates in effect since {since}.",
         "caveats": caveats,
     }
 
@@ -526,22 +449,16 @@ def money(conn: sqlite3.Connection, household: Household, tz: ZoneInfo, now_ts: 
 def bucket_money(
     conn: sqlite3.Connection, household: Household, tz: ZoneInfo, buckets: list[Bucket]
 ) -> tuple[list[dict | None], dict] | None:
-    """Dollars for each history bucket plus totals, or None without a grid meter.
+    """Dollars for each history bucket, and their totals, or None without a grid meter.
 
-    Each bucket gets ``BUCKET_DOLLAR_KEYS`` (energy only, before the baseline
-    credit), ``money_estimated`` (some of its hours share out energy from a
-    logger outage evenly) and ``money_filled`` (the part of the charted
-    ``FILLED_MONEY_KEYS`` dollars from hours filled with PG&E's hourly data, or None), or
-    None when it has no priced hours. Totals
-    (``HISTORY_TOTAL_KEYS``, in that order) are those dollars summed over the
-    unrounded hours, so they can differ by a few cents from the sum of the
-    rounded buckets. When the buckets cover whole calendar months, spec 2.7's
-    baseline correction is added: ``baseline_credit`` is the actual credit (else
-    None), ``without_solar`` drops the credit the home would get with no solar,
-    and ``savings`` is ``without_solar`` minus ``net_cost`` after
-    ``baseline_credit``. ``fixed`` is the Base Services Charge for days with data
-    and ``total_cost`` is energy after the baseline credit plus the fixed charge.
-    With no priced hours at all every total is None (unknown, not $0).
+    A bucket has ``BUCKET_MONEY_KEYS``, or is None without priced hours: ``money_estimated`` marks a logger
+    outage shared out evenly, and ``money_filled`` is the part of its dollars that PG&E's hourly data
+    shared out. The totals (``HISTORY_TOTAL_KEYS``) add up the unrounded hours, so they can differ from the
+    buckets by a few cents, and are None (unknown, not $0) without priced hours.
+
+    Only whole calendar months get the baseline correction (spec 2.7): ``baseline_credit``, taken off
+    ``total_cost``, and ``without_solar`` less the credit a home with no solar would get. Otherwise
+    ``baseline_credit`` is None.
     """
     if not buckets or not has_grid_meter(conn):
         return None
@@ -555,43 +472,30 @@ def bucket_money(
         if not inside:
             per_bucket.append(None)
             continue
-        totals = summarize(inside)
+        filled = [h for h in inside if h.filled]
         per_bucket.append(
             {
-                **{key: totals[key] for key in BUCKET_DOLLAR_KEYS},
+                **_dollars(inside, BUCKET_DOLLAR_KEYS),
                 "money_estimated": any(h.estimated for h in inside),
-                "money_filled": _filled_money(inside),
+                "money_filled": _dollars(filled, FILLED_MONEY_KEYS) if filled else None,
             }
         )
     if not priced:
         return per_bucket, dict.fromkeys(HISTORY_TOTAL_KEYS)
-    totals = summarize(priced)
+    totals = {**_dollars(priced, BUCKET_DOLLAR_KEYS), "baseline_credit": None}
     if first.day == 1 and (last + timedelta(days=1)).day == 1:
         without_solar = sum(h.without_solar for h in priced) - counterfactual_baseline(tariff, tz, priced)
         with_solar = sum(h.net_cost - h.baseline for h in priced)
         totals["without_solar"] = round(without_solar, 2)
         totals["savings"] = round(without_solar - with_solar, 2)
-    else:
-        totals["baseline_credit"] = None
+        totals["baseline_credit"] = round(sum(h.baseline for h in priced), 2)
     totals["fixed"] = fixed_charge(tariff, tz, priced)
     totals["total_cost"] = round(totals["net_cost"] - (totals["baseline_credit"] or 0.0) + totals["fixed"], 2)
     return per_bucket, {key: totals[key] for key in HISTORY_TOTAL_KEYS}
 
 
-def _filled_money(items: list[Hour]) -> dict | None:
-    """The dollars (``FILLED_MONEY_KEYS``) of the filled hours among these, or None without one."""
-    filled = [h for h in items if h.filled]
-    if not filled:
-        return None
-    return {key: round(sum(getattr(h, key) for h in filled), 2) for key in FILLED_MONEY_KEYS}
-
-
 def money_scale(per_bucket: list[dict | None]) -> dict | None:
-    """Dollar axis for a history chart, fitted to this period's buckets with ``MONEY_HEADROOM`` to spare.
-
-    The top is the dearest bucket without solar; the bottom is the biggest credit
-    (a negative cost), or zero. None when no bucket has dollars.
-    """
+    """The dollar axis that fits every bucket's bars, with ``MONEY_HEADROOM``, or None without dollars."""
     priced = [b for b in per_bucket if b]
     if not priced:
         return None
