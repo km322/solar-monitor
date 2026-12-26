@@ -53,7 +53,7 @@ let parts = null;
 /** The sections being edited, and the ones before each change. */
 let sections = [];
 let history = [];
-/** The layout the server had when the editor opened, to notice one that somebody else saved since. */
+/** The layout the server has, as far as the editor knows, to notice one that somebody else saved since. */
 let known = null;
 /** What was tapped: a panel as {sn}, or an empty place as {section, row, col}. */
 let chosen = null;
@@ -131,16 +131,18 @@ function finish() {
   }
 }
 
+/** Save the roof and close the editor, which stays open for what was changed while the server was saving. */
 async function save() {
-  const layout = toLayout(sections);
+  const saving = sections;
+  const layout = toLayout(saving);
   parts.save.disabled = true;
   try {
     const { layout: newest } = await getJSON("/api/roof");
     if (!isOpen()) return;
     if ([known, layout].every((expected) => JSON.stringify(expected) !== JSON.stringify(newest))) askToReplace(newest);
     else {
-      state.roof = (await saveJSON("/api/roof", { layout })).layout;
-      if (isOpen()) close();
+      state.roof = known = (await saveJSON("/api/roof", { layout })).layout;
+      if (isOpen() && sections === saving) close();
     }
   } catch (error) {
     console.warn(error);

@@ -166,6 +166,19 @@ test("a roof that somebody else saved is replaced only after asking", async () =
   assert.deepEqual([sent.map(onRoof), roofEditor.isOpen()], [[["C3", "B2", "A1"]], false]);
 });
 
+test("what changes while the server saves stays in the editor for the next save", async () => {
+  tap("panel-A1");
+  tap("panel-C3");
+  press("Save");
+  tap("panel-A1");
+  tap("panel-B2");
+  await settled();
+  assert.deepEqual([sent.map(onRoof), roofEditor.isOpen()], [[["C3", "B2", "A1"]], true]);
+  press("Save");
+  await settled();
+  assert.deepEqual([onRoof(onServer), roofEditor.isOpen()], [["C3", "A1", "B2"], false]);
+});
+
 test("a roof that could not be saved stays open and says why", async (t) => {
   t.mock.method(console, "warn", () => {});
   for (const [failure, text] of [
