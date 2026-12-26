@@ -569,14 +569,16 @@ function removeRoof() {
   roofDialog.ask("Remove the whole roof?", "All sections go, and every panel waits to be placed again. The Panels screen changes when you press Save.", "Keep it", "Remove", clear);
 }
 
-function readFile(file) {
+async function readFile(file) {
+  const text = await roofDialog.readText(file);
+  if (!isShown()) return;
   const use = (read) => {
     chosen = null;
     current = 0;
     isAdding = false;
     change(read, "This is the roof from the file. Drag its sections to where they belong, then press Save.");
   };
-  roofDialog.previewFile(file, knownPanels(), use, () => parts.file.click());
+  roofDialog.previewFile(file.name, text, knownPanels(), use, () => parts.file.click());
 }
 
 /** The spot nearest to the pointer where this panel can go; undefined when none is near. */

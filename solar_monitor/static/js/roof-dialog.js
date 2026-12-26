@@ -34,13 +34,14 @@ function show(title, closeLabel, content, actions) {
 
 export const ask = (title, text, closeLabel, label, action) => show(title, closeLabel, [el("p", { text })], [[label, action]]);
 
+/** The text of a roof file; null when the app can't read it. */
+export const readText = async (file) => (file.size > MAX_FILE_BYTES ? null : file.arrayBuffer().then(decode, () => null));
+
 /**
- * Read a roof file and show what the app understood of it. panels: the panels that can be in it, as {sn, number}; one
- * that no longer reports has no number. onUse(sections) takes the roof over; chooseAgain opens the file picker.
+ * Show what the app understood of a roof file's text. panels: the panels that can be in it, as {sn, number}; one that no
+ * longer reports has no number. onUse(sections) takes the roof over; chooseAgain opens the file picker.
  */
-export async function previewFile(file, panels, onUse, chooseAgain) {
-  const { name } = file;
-  const text = file.size > MAX_FILE_BYTES ? null : await file.arrayBuffer().then(decode, () => null);
+export function previewFile(name, text, panels, onUse, chooseAgain) {
   const again = ["Choose another file", chooseAgain];
   if (text === null) {
     const help = "It has to be a CSV file. In the spreadsheet program, use Save as or Download and choose CSV.";

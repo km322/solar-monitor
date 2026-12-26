@@ -145,6 +145,15 @@ test("the roof from a file is used after it was shown", async () => {
   assert.deepEqual(sent.map(onRoof), [["C3", "A1"]]);
 });
 
+test("a file that is read only after the editor closed is not shown", async () => {
+  const [file] = root.querySelectorAll("input").filter((input) => input.attributes.type === "file");
+  file.files = [new File(["Section,Garage\nLayout\nA1\n"], "roof.csv")];
+  fire(file, "change");
+  press("Cancel");
+  await settled();
+  assert.equal(dialog.open, false);
+});
+
 test("a roof that somebody else saved is replaced only after asking", async () => {
   tap("panel-A1");
   tap("panel-C3");
