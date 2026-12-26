@@ -3,7 +3,7 @@
 Importing it on a Python older than 3.11 stops with a message that says what to do.
 """
 
-__version__ = "0.9.1"
+__version__ = "0.9.2"
 
 import sys
 

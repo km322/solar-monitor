@@ -12,6 +12,8 @@ Run the commands in the project folder. On Windows, use **Terminal (Admin)** and
 
 Dashboards that are open reload themselves. The version is at the bottom of the page.
 
+If `git pull` stops because `config.toml` would be overwritten, run `git pull --autostash`: it keeps your settings.
+
 **After you upgrade Python**, run `service install` again with the new one. On Windows, run `python -m pip install tzdata` first. If you use the PG&E check, [install `opower`](pge-check.md#turn-it-on) again too.
 
 ## Back up

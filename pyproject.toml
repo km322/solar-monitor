@@ -1,6 +1,6 @@
 [project]
 name = "solar-monitor"
-version = "0.9.1"
+version = "0.9.2"
 description = "Local logger and dashboard for a SunPower PVS solar system"
 requires-python = ">=3.11"
 license = "MIT"
