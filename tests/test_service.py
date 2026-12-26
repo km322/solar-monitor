@@ -17,7 +17,14 @@ from solar_monitor.config import Settings
 from solar_monitor.service_state import State
 
 NOW = 1_800_000_000
-LAUNCHCTL_PRINT = "\tstate = running\n\tpid = 4242\n\tlast exit code = (never exited)\n\tprogram = x\n"
+LAUNCHCTL_PRINT = (
+    "gui/501/com.solar-monitor = {\n\tstate = running\n\tprogram = x\n\tpid = 4242\n"
+    "\tlast exit code = (never exited)\n\tresource coalition = {\n\t\tstate = active\n\t}\n}\n"
+)
+LAUNCHCTL_PRINT_CRASHED = (
+    "gui/501/com.solar-monitor = {\n\tstate = not running\n\tprogram = x\n"
+    "\tlast exit code = 1\n\tresource coalition = {\n\t\tstate = active\n\t}\n}\n"
+)
 
 
 class LaunchdTests(unittest.TestCase):
@@ -88,9 +95,9 @@ class StatusTests(unittest.TestCase):
         with self.plist.open("wb") as handle:
             plistlib.dump(service_macos.plist_contents(python, self.dir), handle)
 
-    def status(self, launchctl_code=0) -> tuple[int, str]:
+    def status(self, launchctl_code=0, launchctl_print=LAUNCHCTL_PRINT) -> tuple[int, str]:
         output = StringIO()
-        result = CompletedProcess([], launchctl_code, LAUNCHCTL_PRINT, "")
+        result = CompletedProcess([], launchctl_code, launchctl_print, "")
         with mock.patch.object(service_macos, "_launchctl", return_value=result), redirect_stdout(output):
             code = service.status()
         return code, output.getvalue()
@@ -102,6 +109,7 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("state = running", output)
         self.assertIn("pid = 4242", output)
+        self.assertNotIn("active", output)
         self.assertIn("Last poll: OK", output)
         self.assertIn("(3 min ago)", output)
         self.assertNotIn("no longer exists", output)
@@ -172,10 +180,18 @@ class StatusTests(unittest.TestCase):
     def test_installed_but_not_running_still_shows_the_last_poll(self):
         self.install_plist(sys.executable)
         self.record((NOW - 60, None))
-        code, output = self.status(launchctl_code=113)
+        code, output = self.status(launchctl_code=113, launchctl_print="")
         self.assertEqual(code, 1)
         self.assertIn("Installed but not running.", output)
         self.assertIn("Last poll: OK", output)
+
+    def test_a_crashed_app_that_waits_for_its_restart_is_not_running(self):
+        self.install_plist(sys.executable)
+        code, output = self.status(launchctl_print=LAUNCHCTL_PRINT_CRASHED)
+        self.assertEqual(code, 1)
+        lines = output.splitlines()
+        self.assertEqual(lines[:2], ["state = not running", "last exit code = 1"])
+        self.assertEqual(lines[2], "Installed but not running.")
 
     def test_not_installed(self):
         code, output = self.status()

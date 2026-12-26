@@ -109,11 +109,12 @@ def _plist_python() -> str | None:
 
 
 def state() -> State | None:
-    """What launchd says about the service, or None when it is not installed."""
+    """What launchd says about the service, or None when it is not installed.
+
+    One tab starts a line about the service itself; the groups below it have ``state`` lines too.
+    """
     if not PLIST_PATH.exists():
         return None
-    result = _launchctl("print", f"{_domain()}/{LABEL}")
-    running = result.returncode == 0
-    lines = [line.strip() for line in result.stdout.splitlines()] if running else []
-    facts = [line for line in lines if line.startswith(("state =", "pid =", "last exit code"))]
-    return State(running, facts, _plist_python())
+    lines = _launchctl("print", f"{_domain()}/{LABEL}").stdout.splitlines()
+    facts = [line.strip() for line in lines if line.startswith(("\tstate =", "\tpid =", "\tlast exit code"))]
+    return State("state = running" in facts, facts, _plist_python())
