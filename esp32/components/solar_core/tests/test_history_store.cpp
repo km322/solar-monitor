@@ -201,6 +201,16 @@ void test_hosts() {
     EXPECT(store->pvs_host().empty() && open(flash)->pvs_host().empty());
 }
 
+/// The PVS names the model of a new panel only later, when other panels already have the same one.
+void test_a_model_that_comes_later() {
+    SimFlash flash(24);
+    std::vector<Poll> polls = MadeHouse(2).polls(day_time(0, 12), day_time(0, 13));
+    polls[0].readings.panel_count = 1;
+    polls[1].readings.panels[1].model = {};
+    add(*open(flash), polls);
+    EXPECT(open(flash)->panel(1).model == "AC_Module_Type_H");
+}
+
 void set_serial(Readings& readings, int panel, int number) {
     char serial[kSerialBytes];
     std::snprintf(serial, sizeof serial, "E%014d", number);
@@ -482,6 +492,7 @@ int main() {
     test_visit_readings();
     test_below_zero();
     test_hosts();
+    test_a_model_that_comes_later();
     test_an_id_is_used_again();
     test_a_silent_panel_that_is_still_listed();
     test_a_panel_replaced_during_an_outage();

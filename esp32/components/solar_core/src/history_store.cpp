@@ -177,7 +177,9 @@ void HistoryStore::gather(Time polled, const Readings& readings) {
     for (int id = 0; id < panel_count_; ++id) {
         if (!by_id[id]) continue;
         const PanelReading& panel = *by_id[id];
-        panels_[id].model = model_index(panel.model);
+        const uint8_t model = model_index(panel.model);
+        if (model != panels_[id].model) state_changed_ = true;
+        panels_[id].model = model;
         reading_.panels[reading_.panel_count++] = {static_cast<uint8_t>(id), static_cast<uint32_t>(*panel.measured),
                                                    panel.power_kw,           panel.lifetime_kwh,
                                                    panel.temp_c10,           panel.dc_volts10};
