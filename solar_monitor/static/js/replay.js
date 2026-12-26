@@ -59,6 +59,7 @@ export async function load() {
 }
 
 async function open() {
+  wanted = null;
   await load();
   $("panels-shown").scrollIntoView();
   $(steps.length ? "replay-play" : "replay-close").focus({ preventScroll: true });
@@ -67,7 +68,7 @@ async function open() {
 function close() {
   pause();
   lastRequest++;
-  day = wanted = null;
+  day = null;
   $("view-panels").removeAttribute("aria-busy");
   $("panels-shown").classList.remove("is-replay");
   onClosed();

@@ -51,6 +51,16 @@ test("before today's first reading it opens on the last day that has some", asyn
   assert.equal($("replay-date").value, YESTERDAY);
 });
 
+test("it opens on today again after an earlier try on another day failed", async (t) => {
+  t.mock.method(console, "error", () => {});
+  serve({ [TODAY]: day(TODAY, 0), [YESTERDAY]: { status: 503 } });
+  await click("replay-open");
+  assert.equal(replay.isOpen(), false);
+  serve({ [TODAY]: day(TODAY, 5), [YESTERDAY]: day(YESTERDAY, 3) });
+  await click("replay-open");
+  assert.equal($("replay-date").value, TODAY);
+});
+
 test("while it plays the knob glides on every frame, the panels change on every step, and it stops at the end", async () => {
   serve({ [TODAY]: day(TODAY, 5) });
   await click("replay-open");
