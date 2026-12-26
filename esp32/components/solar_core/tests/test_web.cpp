@@ -1,10 +1,12 @@
 #include "solar/web.hpp"
 
+#include "fake_card.hpp"
 #include "fake_history.hpp"
 #include "fake_pvs.hpp"
 #include "fake_response.hpp"
 #include "fake_roof.hpp"
 #include "fake_store.hpp"
+#include "sim_flash.hpp"
 
 using solar::Dashboard;
 using solar::Method;
@@ -12,6 +14,8 @@ using solar::Method;
 namespace {
 
 constexpr char kPage[] = "text/html; charset=utf-8";
+
+bool has(const std::string& text, std::string_view part) { return text.find(part) != std::string::npos; }
 
 /// A dashboard with sign-in off until `sessions` begins.
 struct Site {
@@ -30,6 +34,10 @@ struct Site {
                                       "http://solar-monitor.local"};
     FakeRoof roof;
     Dashboard dashboard{history, logger, live, clock, lock, sessions, settings, roof};
+    std::string cookies;
+
+    /// The browser sends it back from now on.
+    void keep(const solar::CookieText& cookie) { cookies = cookie.view().substr(0, cookie.view().find(';')); }
 
     Dashboard::Next ask(FakeResponse& response, Method method, std::string_view target, std::string_view body = {}) {
         solar::Request request;
@@ -37,6 +45,7 @@ struct Site {
         request.target = target;
         request.host = "solar-monitor.local";
         request.client = "192.168.1.20";
+        request.cookies = cookies;
         request.body = body;
         const Dashboard::Next next = dashboard.answer(request, response);
         EXPECT(lock.taken == 0);
@@ -45,6 +54,11 @@ struct Site {
     FakeResponse get(std::string_view target) {
         FakeResponse response;
         EXPECT(ask(response, Method::kGet, target) == Dashboard::Next::kDone);
+        return response;
+    }
+    FakeResponse sign_in(std::string_view form) {
+        FakeResponse response;
+        EXPECT(ask(response, Method::kPost, "/login", form) == Dashboard::Next::kDone);
         return response;
     }
 };
@@ -95,47 +109,48 @@ void test_signed_in_page() {
     EXPECT(site.get("/").body == "index.html");
     site.sessions.begin("family", "sun shine 42", {1});
     EXPECT(site.get("/").status == 303);
-    FakeResponse response;
-    site.ask(response, Method::kPost, "/login", "username=family&password=sun+shine+42");
-    EXPECT(response.status == 303);
-
-    solar::Request request;
     const solar::CookieText cookie = site.sessions.cookie(false, site.clock.now());
-    request.target = "/";
-    request.cookies = cookie.view().substr(0, cookie.view().find(';'));
-    site.dashboard.answer(request, response);
-    EXPECT(response.body == "index.html (signed in)");
+    const FakeResponse signed_in = site.sign_in("username=family&password=sun+shine+42");
+    EXPECT(signed_in.status == 303);
+    EXPECT(signed_in.headers == "Location: /\r\nSet-Cookie: " + std::string(cookie.view()) + "\r\n");
+    site.keep(cookie);
+    EXPECT(site.get("/").body == "index.html (signed in)");
+}
+
+void test_wrong_passwords_lock_the_browser_out() {
+    constexpr char kWrong[] = "username=family&password=x";
+    constexpr char kRight[] = "username=family&password=sun+shine+42";
+    Site site;
+    site.sessions.begin("family", "sun shine 42", {1});
+    for (int i = 0; i < 4; ++i) EXPECT(site.sign_in(kWrong).status == 200);
+    const FakeResponse fifth = site.sign_in(kWrong);
+    EXPECT(fifth.status == 429);
+    EXPECT(has(fifth.body, "Wrong username or password. Too many wrong tries. Try again in 15 minutes."));
+    EXPECT(site.sign_in(kRight).status == 429);
+    site.clock.pass(15 * 60);
+    EXPECT(site.sign_in(kRight).status == 303);
 }
 
 /// After a power cut the board thinks it is 1970, when no old cookie seems to have ended.
 void test_old_cookies_while_the_clock_is_not_set() {
     Site site;
     site.sessions.begin("family", "sun shine 42", {1});
-    const auto status = [&site](const solar::CookieText& cookie, std::string_view target) {
-        solar::Request request;
-        request.target = target;
-        request.host = "solar-monitor.local";
-        request.cookies = cookie.view().substr(0, cookie.view().find(';'));
-        FakeResponse response;
-        site.dashboard.answer(request, response);
-        return response.status;
-    };
-    const solar::CookieText old = site.sessions.cookie(true, site.clock.now());
-    EXPECT(status(old, "/export/hours.csv") == 200);
+    site.keep(site.sessions.cookie(true, site.clock.now()));
+    EXPECT(site.get("/export/hours.csv").status == 200);
     site.clock.set_ = false;
     site.clock.time = 12;
-    EXPECT(status(old, "/export/hours.csv") == 303 && status(old, "/") == 303);
-    EXPECT(status(old, "/api/now") == 503);
-    EXPECT(status(site.sessions.cookie(false, 12), "/") == 200);
+    EXPECT(site.get("/export/hours.csv").status == 303 && site.get("/").status == 303);
+    EXPECT(site.get("/api/now").status == 503);
+    site.keep(site.sessions.cookie(false, 12));
+    EXPECT(site.get("/").status == 200);
 }
 
 void test_sign_in_form_that_is_too_long() {
     Site site;
     site.sessions.begin("family", "sun shine 42", {1});
-    FakeResponse response;
-    site.ask(response, Method::kPost, "/login", "username=family&password=" + std::string(200, 'x'));
+    const FakeResponse response = site.sign_in("username=family&password=" + std::string(200, 'x'));
     EXPECT(response.status == 200 && response.type == kPage);
-    EXPECT(response.body.find("Wrong username or password.") != std::string::npos);
+    EXPECT(has(response.body, "Wrong username or password."));
 }
 
 void test_csv() {
@@ -170,12 +185,31 @@ void test_timelapse() {
     }
     const FakeResponse whole = site.get("/api/timelapse?date=2999-01-01");
     EXPECT(whole.status == 200 && whole.type == "application/json" && whole.cache_control == "no-store");
-    EXPECT(whole.body.find("{\"t\": " + std::to_string(midnight + 99 * 300)) != std::string::npos);
+    EXPECT(has(whole.body, "{\"t\": " + std::to_string(midnight + 99 * 300)));
     EXPECT(site.get("/api/timelapse?date=1999-12-31").status == 400);
 
     LeavingBrowser browser(site.lock);
     site.ask(browser, Method::kGet, "/api/timelapse");
     EXPECT(browser.parts > 0 && browser.parts < 50);
+}
+
+/// The flash no longer has the readings of that day.
+void test_timelapse_from_the_card() {
+    Site site;
+    SimFlash flash(20);
+    const solar::HistoryStore store(flash, *site.settings.zone);
+    const solar::PollStatus polls;
+    FakeCard card;
+    const solar::CardCopy copy(card, store, polls, site.clock, *site.settings.zone, site.lock, "1.2.3");
+    site.settings.card = &copy;
+    site.history.gone_before = site.clock.now();
+    card.mount();
+    card.files["replay/2026/2026-11-10.json"] = R"({"panels": [], "frames": [{"t": 1}]})";
+    const std::string kept = site.get("/api/timelapse?date=2026-11-10").body;
+    EXPECT(kept.rfind(R"({"date": "2026-11-10", )", 0) == 0);
+    EXPECT(has(kept, R"("next": null, "scale": {"power_w_max": null, "today_kwh_max": null}, "panels": [], )"
+                     R"("frames": [{"t": 1}]})"));
+    EXPECT(has(site.get("/api/timelapse?date=2026-11-09").body, R"("panels": [], "frames": [], "scale": )"));
 }
 
 void test_roof() {
@@ -220,9 +254,11 @@ int main() {
     test_unset_clock();
     test_connection_test_is_left_to_the_caller();
     test_signed_in_page();
+    test_wrong_passwords_lock_the_browser_out();
     test_old_cookies_while_the_clock_is_not_set();
     test_sign_in_form_that_is_too_long();
     test_csv();
     test_timelapse();
+    test_timelapse_from_the_card();
     test_roof();
 }

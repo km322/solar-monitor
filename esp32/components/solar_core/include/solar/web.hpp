@@ -21,7 +21,7 @@ struct DashboardSettings {
     const CardCopy* card = nullptr;
 };
 
-/// Runs on the web server's one task.
+/// Answers every request, on the web server's one task.
 class Dashboard {
    public:
     Dashboard(const HistoryReader& history, const Logger& logger, LiveFeed& live, const Clock& clock, Lock& lock,
@@ -35,7 +35,7 @@ class Dashboard {
           settings_(settings),
           roof_(roof) {}
 
-    /// kRunCheck: nothing has been sent yet, and the caller must have the connection test answer the request.
+    /// kRunCheck: nothing has been sent yet, and the caller must have run_check() answer.
     enum class Next : uint8_t { kDone, kRunCheck };
     Next answer(const Request& request, Response& response);
 

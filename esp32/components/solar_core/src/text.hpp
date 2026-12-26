@@ -29,6 +29,13 @@ inline std::string_view trimmed(std::string_view text) {
     return text.substr(first, text.find_last_not_of(kSpaces) - first + 1);
 }
 
+/// Takes the text up to the first `separator` off `text`, or all of it, and the separator too.
+inline std::string_view take_part(std::string_view& text, char separator) {
+    const std::string_view part = text.substr(0, text.find(separator));
+    text.remove_prefix(std::min(part.size() + 1, text.size()));
+    return part;
+}
+
 /// Up to 9 digits and nothing else.
 inline std::optional<int> parse_digits(std::string_view text) {
     if (text.empty() || text.size() > 9) return std::nullopt;
@@ -47,7 +54,7 @@ inline int hex_digit(char c) {
     return c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
 }
 
-/// What a backslash and `c` stand for in JSON, or nothing. The caller handles `u`.
+/// What a backslash and `c` stand for in JSON. Nothing for `u`, which needs the digits after it.
 inline std::optional<char> unescaped(char c) {
     constexpr std::string_view kEscapes = "\"\\/bfnrt";
     constexpr std::string_view kMeanings = "\"\\/\b\f\n\r\t";
@@ -56,7 +63,7 @@ inline std::optional<char> unescaped(char c) {
     return kMeanings[index];
 }
 
-/// Takes the first character off UTF-8 text, or the first wrong bytes, which give nothing.
+/// Takes the first character off UTF-8 text that is not empty, or the first wrong bytes, which give nothing.
 inline std::optional<uint32_t> next_code_point(std::string_view& text) {
     const uint8_t first = static_cast<uint8_t>(text[0]);
     const size_t length = first < 0x80 ? 1 : first >> 5 == 6 ? 2 : first >> 4 == 14 ? 3 : first >> 3 == 30 ? 4 : 0;

@@ -3,8 +3,7 @@ FLAGS := -std=c++17 -fno-exceptions -fno-rtti -Wall -Wextra -Wshadow -Werror -Ii
 SANITIZE := -fsanitize=address,undefined -fno-sanitize-recover=all
 BUILD := build
 
-HEADERS := $(wildcard include/solar/*.hpp)
-PRIVATE_HEADERS := $(wildcard src/*.hpp)
+HEADERS := $(wildcard include/solar/*.hpp src/*.hpp)
 OBJECTS := $(patsubst src/%.cpp,$(BUILD)/%.o,$(wildcard src/*.cpp))
 TESTS := $(patsubst tests/%.cpp,$(BUILD)/%,$(wildcard tests/test_*.cpp))
 SUPPORT := $(wildcard tests/*.hpp)
@@ -25,7 +24,7 @@ headers: $(HEADER_CHECKS)
 $(HEADER_CHECKS): %.check: %
 	$(CXX) $(FLAGS) -fsyntax-only -include $< -x c++ /dev/null
 
-$(BUILD)/%.o: src/%.cpp $(HEADERS) $(PRIVATE_HEADERS) | $(BUILD)
+$(BUILD)/%.o: src/%.cpp $(HEADERS) | $(BUILD)
 	$(CXX) $(FLAGS) $(CXXFLAGS) $(SANITIZE) -c $< -o $@
 
 $(BUILD)/libsolar_core.a: $(OBJECTS)

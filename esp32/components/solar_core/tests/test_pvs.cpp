@@ -150,8 +150,8 @@ void test_serials() {
     EXPECT(!serial_matches("ZT000000000000T0001", "0001"));
     EXPECT(!serial_matches("Z9999", "ZT01234567890Z9999"));
     EXPECT(!serial_matches("", "Z9999") && !serial_matches("ZT000000000000T0001", ""));
-    EXPECT(masked_serial("ZT000000000000T0001").view() == "ZT000000000000*****");
-    EXPECT(masked_serial("T0001").view() == "*****" && masked_serial("T01").view() == "*****");
+    EXPECT(masked_serial(Serial("ZT000000000000T0001")).view() == "ZT000000000000*****");
+    EXPECT(masked_serial(Serial("T0001")).view() == "*****" && masked_serial(Serial("T01")).view() == "*****");
 }
 
 void test_builds() {

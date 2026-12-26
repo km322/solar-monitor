@@ -85,8 +85,7 @@ bool decode_url(std::string_view text, bool plus_is_space, char* out, size_t roo
 
 Field read_field(std::string_view form, std::string_view name, char* out, size_t room) {
     while (!form.empty()) {
-        const std::string_view field = form.substr(0, form.find('&'));
-        form.remove_prefix(field.size() < form.size() ? field.size() + 1 : field.size());
+        const std::string_view field = take_part(form, '&');
         const size_t equals = field.find('=');
         if (equals == std::string_view::npos || field.substr(0, equals) != name) continue;
         size_t length = 0;

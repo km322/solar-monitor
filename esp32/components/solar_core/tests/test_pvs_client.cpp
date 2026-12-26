@@ -64,6 +64,20 @@ void test_session_from_the_body() {
     EXPECT(world.read(kLivePath) == PvsResult::kOk && world.client.found() == 12);
 }
 
+/// It goes back to the PVS in a header, where it must not end the line or the cookie.
+void test_a_session_that_is_no_cookie_is_refused() {
+    for (const std::string& name : {std::string("s\r\nX: "), std::string("s; other="), std::string("s "),
+                                    std::string("s\x7f"), std::string(99, 's')}) {
+        for (const bool in_body : {false, true}) {
+            World world;
+            world.device().session_name = name;
+            world.device().cookie_in_body = in_body;
+            EXPECT(world.read_paths(kLivePath, PvsResult::kHttpError) == kSignIn);
+            EXPECT(std::string(world.client.error()) == "PVSHTTPError: login reply had no session");
+        }
+    }
+}
+
 void test_signs_in_again_when_the_session_ended() {
     const std::vector<std::string> twice =
         std::vector<std::string>{kLivePath} + kSignIn + std::vector<std::string>{kLivePath};
@@ -130,6 +144,27 @@ void test_failures() {
     EXPECT(world.pvs.requests.size() == before);
 }
 
+void test_replies_that_do_not_arrive() {
+    const struct {
+        Reply::Outcome outcome;
+        PvsResult result;
+        const char* error;
+    } kCases[] = {
+        {Reply::Outcome::kUnreachable, PvsResult::kUnreachable,
+         "PVSUnreachable: could not talk to the PVS at 192.168.1.50"},
+        {Reply::Outcome::kTlsFailed, PvsResult::kUnreachable,
+         "PVSUnreachable: secure connection to 192.168.1.50 failed"},
+        {Reply::Outcome::kTooSlow, PvsResult::kUnreachable, "PVSUnreachable: the reply from 192.168.1.50 took too long"},
+        {Reply::Outcome::kBadReply, PvsResult::kHttpError, "PVSHTTPError: unreadable reply"},
+    };
+    for (const auto& [outcome, result, error] : kCases) {
+        World world;
+        world.device().outcome = outcome;
+        EXPECT(world.read_paths(kLivePath, result) == std::vector<std::string>{kIdentityPath});
+        EXPECT(std::string(world.client.error()) == error);
+    }
+}
+
 void test_search_asks_for_serials_only() {
     World world;
     Device other = fixture_device();
@@ -156,9 +191,11 @@ void test_search_asks_for_serials_only() {
 int main() {
     test_session_is_used_until_it_is_old();
     test_session_from_the_body();
+    test_a_session_that_is_no_cookie_is_refused();
     test_signs_in_again_when_the_session_ended();
     test_nothing_matching();
     test_no_password_for_another_device();
     test_failures();
+    test_replies_that_do_not_arrive();
     test_search_asks_for_serials_only();
 }

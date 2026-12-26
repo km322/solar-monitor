@@ -9,12 +9,12 @@ namespace solar {
 
 class Clock {
    public:
-    /// Only meaningful once is_set(), by internet time or set().
+    /// Means nothing before is_set().
     virtual Time now() const = 0;
     virtual bool is_set() const = 0;
     /// Never jumps.
     virtual uint64_t uptime_ms() const = 0;
-    /// How long ago internet time last came; nothing if it hasn't since the start.
+    /// Since internet time last came; nothing if it hasn't since the start.
     virtual std::optional<uint64_t> internet_age_ms() const = 0;
     /// When the firmware was made: no real time is earlier.
     virtual Time built() const = 0;
@@ -26,7 +26,7 @@ class Clock {
 
 class BodySink {
    public:
-    /// The next piece of a reply's body, of any size. False stops the request.
+    /// Takes the next piece, of any size. False stops the request.
     virtual bool on_body(std::string_view piece) = 0;
 
    protected:
@@ -37,15 +37,14 @@ struct Reply {
     enum class Outcome : uint8_t { kOk, kUnreachable, kTlsFailed, kTooSlow, kBadReply, kStopped };
     Outcome outcome = Outcome::kUnreachable;
     int status = 0;
-    /// The "session" cookie, if the reply set one.
+    /// The "session" cookie, or "".
     char session[100] = "";
 };
 
 class Transport {
    public:
-    /// One HTTPS GET. A path that request_allowed() refuses ends in kStopped before a connection is opened.
-    /// `header` is one whole header line ending in "\r\n", or "". Each network step may take `step_ms`, the
-    /// whole reply twice that.
+    /// One HTTPS GET. A path that request_allowed() refuses ends in kStopped before a connection is opened. `header` is
+    /// a whole line ending in "\r\n", or "". Each network step may take `step_ms`, and all of it twice that.
     virtual Reply get(const Host& host, const char* path, const char* header, uint32_t step_ms, BodySink& body) = 0;
 
    protected:
@@ -64,9 +63,7 @@ enum class PvsResult : uint8_t {
     kNothingFound,
 };
 
-/// One client for polls, live readings and the connection test, so there is one login and never
-/// more than one connection. login() itself makes sure, right before it sends the password, that the
-/// device at the address reports the configured serial.
+/// The one client for everything that asks the PVS, so there is one login and never more than one connection.
 class PvsClient {
    public:
     static constexpr uint32_t kPollStepMs = 15'000;
@@ -76,7 +73,7 @@ class PvsClient {
 
     PvsClient(Transport& transport, const Clock& clock) : transport_(transport), clock_(clock) {}
 
-    /// Forgets the session. `serial` is the full serial or at least its last 5 characters.
+    /// `serial` is the full serial or at least its last 5 characters. Forgets the session.
     void use(const Host& host, const Serial& serial);
     const Host& host() const { return host_; }
     void set_step_ms(uint32_t step_ms) { step_ms_ = step_ms; }
@@ -84,12 +81,12 @@ class PvsClient {
 
     /// Needs no login.
     PvsResult read_identity(Identity& identity);
+    /// Sends the password only right after the device at the address reported the configured serial.
     PvsResult login();
 
-    /// Asks for `path` with a session, logging in first if there is none, and once more when the
-    /// reply looks like an ended session (401, 403, 500, unreadable, or empty on an unproven one).
-    /// `retry` runs before the second try, to clear what the first one filed. Nothing matching
-    /// (HTTP 400) is kOk with found() == 0.
+    /// Asks for `path`, after a login if there is no session, and a second time after a login when the session seems to
+    /// have ended: 401, 403, 500, an unreadable reply, or an empty one if the session has not worked lately. `retry` runs
+    /// before that, to clear what was filed. HTTP 400 says that nothing matches: kOk, and found() is 0.
     PvsResult read(const char* path, VarSink& sink, void (*retry)(void* context), void* context);
     int found() const { return found_; }
 
@@ -131,8 +128,8 @@ class Scanner {
     ~Scanner() = default;
 };
 
-/// Looks for the PVS with this serial by asking every address found for its identity: a password is
-/// never sent. `other` is a PVS with another serial, if there is one, or empty. May take minutes.
+/// Looks for the PVS with this serial, which may take minutes. It asks for identities only and never sends a password.
+/// `other` is a PVS with another serial, or empty.
 bool find_pvs(Transport& transport, const Clock& clock, Scanner& scanner, const Serial& serial, Host& found,
               Host& other);
 

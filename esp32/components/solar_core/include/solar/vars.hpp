@@ -8,24 +8,24 @@ namespace solar {
 
 class VarSink {
    public:
-    /// One variable. A value that isn't text comes as its JSON text, null as "". Both views end with the call.
+    /// A value that isn't text comes as its JSON text, null as "". Both views end with the call.
     virtual void on_var(std::string_view name, std::string_view value) = 0;
 
    protected:
     ~VarSink() = default;
 };
 
-/// Takes a /vars reply apart as it arrives, in pieces cut anywhere. Accepts both shapes the PVS sends:
+/// Takes a /vars reply apart as it arrives, in pieces cut anywhere. The PVS sends two shapes:
 /// {"<name>": "<value>", ...}, where only names starting with "/" count, and
 /// {"values": [{"name": "...", "value": "..."}, ...], "count": n}.
-/// A name or value longer than kFieldBytes is skipped as a whole, never cut short.
+/// A variable with a name or value longer than kFieldBytes is left out, never cut short.
 class VarsParser {
    public:
     static constexpr size_t kFieldBytes = 96;
 
     explicit VarsParser(VarSink& sink) : sink_(sink) {}
 
-    /// False once the reply can't be JSON of either shape. The digits of numbers are not checked.
+    /// False once the reply can't be JSON of either shape. Numbers are not checked.
     bool feed(std::string_view piece);
     /// True if a whole reply arrived.
     bool finish() const;

@@ -140,7 +140,7 @@ PvsResult PvsClient::read(const char* path, VarSink& sink, void (*retry)(void* c
     if (fresh) {
         if (const PvsResult result = login(); result != PvsResult::kOk) return result;
     }
-    Attempt first = attempt(path, sink);
+    const Attempt first = attempt(path, sink);
     const bool trusted = fresh || (verified_ms_ && clock_.uptime_ms() - *verified_ms_ <= kSessionTrustMs);
     if (first == Attempt::kFailed) return failure_;
     if (first == Attempt::kOk || (first == Attempt::kEmpty && trusted)) return PvsResult::kOk;

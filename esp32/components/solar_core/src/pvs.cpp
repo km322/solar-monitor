@@ -149,12 +149,11 @@ bool serial_matches(std::string_view reported, std::string_view configured) {
     return same_ignoring_case(reported.substr(reported.size() - configured.size()), configured);
 }
 
-Serial masked_serial(std::string_view serial) {
-    char text[kSerialBytes] = {};
-    const size_t shown = serial.size() > kPasswordLength ? serial.size() - kPasswordLength : 0;
-    const size_t length = serial.copy(text, std::min(shown, sizeof text - 1 - kPasswordLength));
-    std::memset(text + length, '*', kPasswordLength);
-    return Serial(text);
+Serial masked_serial(const Serial& serial) {
+    const std::string_view text = serial.view();
+    Serial masked(text.substr(0, text.size() - std::min(text.size(), kPasswordLength)));
+    masked.append("*****");
+    return masked;
 }
 
 std::optional<int> parse_build(std::string_view sw_rev) {

@@ -6,22 +6,21 @@
 
 namespace solar {
 
-/// Of the JSON that POST /api/roof takes, which is kept as it came.
+/// The longest JSON that POST /api/roof takes. It is kept as it came.
 inline constexpr size_t kMaxRoofBytes = 8192;
 
 /// kNone is {"layout": null}.
 enum class Roof : uint8_t { kInvalid, kNone, kLayout };
 
-/// Accepts exactly the layouts that solar_monitor/roof.py does. Numbers are compared as they are written, digit by
-/// digit, and an exponent can have 9 digits.
+/// Accepts exactly what solar_monitor/roof.py does. Numbers are compared digit by digit, because the nearest float of
+/// 100.00000000000000000001 is 100.
 Roof check_roof(std::string_view text);
 
-/// Where the roof drawing is kept.
 class RoofStore {
    public:
     /// Empty when there is none. Valid until the next request is read.
     virtual std::string_view load() = 0;
-    /// Removes it when `text` is empty, and writes nothing when that is what is there already. False if it failed.
+    /// Empty removes the drawing. The same one again is not written, which would only wear out the flash.
     virtual bool save(std::string_view text) = 0;
 
    protected:

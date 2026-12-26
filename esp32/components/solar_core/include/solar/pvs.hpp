@@ -15,8 +15,8 @@ inline constexpr char kLivePath[] = "/vars?match=/sys/livedata/&fmt=obj";
 inline constexpr char kMetersPath[] = "/vars?match=/sys/devices/meter/&fmt=obj";
 inline constexpr char kPanelsPath[] = "/vars?match=/sys/devices/inverter/&fmt=obj";
 
-/// The gate every request passes: true only for "/auth?login" and for "/vars?" with nothing but name=,
-/// match= and fmt= parameters, so never set=.
+/// The gate that every request passes: only "/auth?login", and "/vars?" with nothing but name=, match= and fmt=, so
+/// never set=, which changes the PVS.
 constexpr bool request_allowed(std::string_view path) {
     if (path == kLoginPath) return true;
     constexpr std::string_view kVars = "/vars?";
@@ -41,21 +41,23 @@ static_assert(!request_allowed("/vars?set=/sys/x=1") && !request_allowed("/vars?
 
 inline constexpr size_t kPasswordLength = 5;
 
-/// The reported serial is the configured one or ends with it (at least 5 characters, any case).
+/// Whether the reported serial is the configured one or ends with it, in any case. It takes at least 5 characters.
 bool serial_matches(std::string_view reported, std::string_view configured);
-/// The last five characters, the password, as *****.
-Serial masked_serial(std::string_view serial);
+
+/// With ***** for the last 5 characters, which are the password.
+Serial masked_serial(const Serial& serial);
+
 /// 61845 from "2025.09.04.61845".
 std::optional<int> parse_build(std::string_view sw_rev);
+/// The first with the local API.
 inline constexpr int kMinPvs6Build = 61840;
 
-/// "2026-11-12T09:45:00Z"; also with fractional seconds or another offset, and without one as UTC.
+/// "2026-11-12T09:45:00Z", also with fractional seconds or another offset. A time without one is UTC.
 std::optional<Time> parse_measured(std::string_view text);
-/// Seconds or milliseconds.
+/// Seconds, or milliseconds as some firmware sends them.
 std::optional<Time> parse_live_time(std::string_view text);
 
-/// A larger kW or kWh value is garbage: it counts as missing, and decoding a stored one fails, so no sum can
-/// overflow.
+/// A larger kW or kWh value is garbage and counts as missing, so no sum can overflow.
 inline constexpr Micro kMaxStored = 1'000'000'000 * kOne;
 
 struct Identity {
@@ -63,14 +65,13 @@ struct Identity {
     Model model;
     Text<32> software;
 
-    /// The model name starts with "PVS".
     bool is_pvs() const;
 };
 
 enum class Source : uint8_t { kLivedata = 0, kMeters = 1 };
 
-/// The whole system at one moment. A value the PVS did not send (or sent as "nan") is empty.
-/// Grid: + buying, - sending out. The kWh are lifetime counters.
+/// The whole system at one moment. A value that the PVS did not send, or sent as "nan", is empty. Grid power is above 0
+/// when buying. The kWh are lifetime counters.
 struct SiteReading {
     Source source = Source::kLivedata;
     std::optional<Time> pvs_time;
@@ -97,7 +98,7 @@ struct Meters {
     int count = 0;
     Meter list[kMax];
 
-    /// By the "p" or "c" the model name or serial ends in; null if there is none.
+    /// The one whose model name or serial ends in "p" or "c", or null.
     const Meter* production() const;
     const Meter* consumption() const;
 };
@@ -113,11 +114,11 @@ struct PanelReading {
     std::optional<int16_t> temp_c10;
     /// Tenths of a volt, rounded as Python's round(v, 1).
     std::optional<uint16_t> dc_volts10;
-    /// The PVS's own number, which changes between restarts.
+    /// The PVS's own number for it, which changes when the PVS restarts.
     uint16_t index = 0;
 };
 
-/// Everything one poll reads: about 7 KB, so never on a stack.
+/// Everything one poll reads. At 7 KB it is too big for a stack.
 struct Readings {
     LiveValues live;
     Meters meters;
@@ -133,8 +134,7 @@ struct Readings {
 bool file_identity(Identity& identity, std::string_view name, std::string_view value);
 bool file_live(LiveValues& live, std::string_view name, std::string_view value);
 
-/// Files each variable of any reply under Readings or Identity. Devices are put together by the
-/// index in their path, so their fields may arrive in any order.
+/// Files each variable of any reply where it belongs. The fields of a device may arrive in any order.
 class ReadingsCollector final : public VarSink {
    public:
     ReadingsCollector(Readings& readings, Identity& identity) : readings_(readings), identity_(identity) {}
@@ -150,7 +150,7 @@ class ReadingsCollector final : public VarSink {
 /// Livedata when livedata_usable(), else the meters (home = solar + grid), else nothing.
 std::optional<SiteReading> site_reading(const Readings& readings, Time polled);
 
-/// Its time is within 20 minutes of `polled` and it has the solar counter, so the meters need not be asked.
+/// It has the solar counter and is from within 20 minutes of `polled`.
 bool livedata_usable(const LiveValues& live, Time polled);
 
 }

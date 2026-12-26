@@ -157,7 +157,7 @@ class Check {
         client_.use(other, tools_.serial);
         client_.read_identity(identity);
         report_.add(Kind::kFail, "Found a PVS, but its serial does not match the configured serial: %s (serial %s).",
-                    other.c_str(), masked_serial(identity.serial.view()).c_str());
+                    other.c_str(), masked_serial(identity.serial).c_str());
         report_.add_text(Kind::kNote,
                          "Check the serial number on the board's setup page against the label on the PVS.");
         return false;
@@ -184,7 +184,7 @@ class Check {
             return false;
         }
         report_.add(Kind::kOk, "%s, serial %s, software %s", identity.model.c_str(),
-                    identity.serial.empty() ? "?" : masked_serial(identity.serial.view()).c_str(),
+                    identity.serial.empty() ? "?" : masked_serial(identity.serial).c_str(),
                     or_unknown(identity.software.view()));
         return accept_software(identity) && accept_serial(identity);
     }
@@ -232,7 +232,7 @@ class Check {
         if (serial_matches(identity.serial.view(), tools_.serial.view())) return true;
         report_.add(Kind::kFail,
                     "This PVS's serial (%s) does not match the configured serial. Not sending the password to it.",
-                    masked_serial(identity.serial.view()).c_str());
+                    masked_serial(identity.serial).c_str());
         return false;
     }
 
@@ -398,12 +398,7 @@ class Check {
             json.key("serial").string(or_unknown(panel.serial.view()));
             json.key("watts").watts(panel.power_kw);
             json.key("lifetime_kwh").micro(panel.lifetime_kwh);
-            json.key("temp_c");
-            if (panel.temp_c10) {
-                json.number(*panel.temp_c10, 1);
-            } else {
-                json.null();
-            }
+            json.key("temp_c").number(panel.temp_c10, 1);
             json.key("last_report").integer(panel.measured);
             json.key("older").boolean(panel.measured != newest);
             json.end_object();
@@ -464,19 +459,11 @@ void write_logger(const CheckTools& tools, Json& json, Time now) {
     const PollStatus& polls = tools.logger.status();
     const Host& host = tools.logger.host();
     json.begin_object().key("running").boolean(true).key("address");
-    if (host.empty()) {
-        json.null();
-    } else {
-        json.string(host.view());
-    }
+    host.empty() ? json.null() : json.string(host.view());
     json.key("failures_in_a_row").integer(polls.failures).key("polls");
     if (polls.last) {
         json.begin_object().key("ts").integer(*polls.last).key("ok").boolean(polls.ok).key("error");
-        if (polls.ok) {
-            json.null();
-        } else {
-            json.string(polls.error.view());
-        }
+        polls.ok ? json.null() : json.string(polls.error.view());
         json.key("last_good").integer(polls.last_good).end_object();
     } else {
         json.null();

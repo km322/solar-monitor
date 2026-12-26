@@ -27,21 +27,22 @@ struct HistoryQuery {
     Range range = Range::kDay;
     Date anchor;
 };
-/// These two take the part of the address after "?". Null, or Python's message for a 400 answer.
+
+/// These two take what comes after the "?" of an address. Null, or the Python app's message for a 400.
 const char* parse_date(std::string_view query, Date today, Date& date);
 const char* parse_history_query(std::string_view query, Date today, HistoryQuery& parsed);
 
-/// The answers have the same members in the same order as solar_monitor/api, without the money ones, and
-/// with "card" when there is an SD card reader. They are written while the history is read, so the lock must be held.
+/// The answers of solar_monitor/api, with the same members in the same order: no money, and "card" with an SD card
+/// reader. They read the history while they are written, so they need the lock.
 void write_now(Json& json, const ApiContext& context);
 void write_live(Json& json, const std::optional<LiveReading>& reading);
 void write_history(Json& json, const ApiContext& context, const HistoryQuery& query);
 void write_panels(Json& json, const ApiContext& context);
 void write_panel(Json& json, const ApiContext& context, const PanelInfo& panel);
 
-/// Adds count, lowest_kw, last_ts and days to the object that is being written.
+/// Adds its members to the object that is being written.
 void write_below_zero(Json& json, const BelowZero& below);
-/// {"power_w_max", "today_kwh_max"}: what a panel at full color makes.
+/// What a panel makes at full color.
 void write_panel_scale(Json& json, const ApiContext& context);
 
 }
