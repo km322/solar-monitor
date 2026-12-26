@@ -45,9 +45,7 @@ class UnitTests(unittest.TestCase):
 @unittest.skipIf(system.WINDOWS, "systemd paths")
 class ServiceLinuxTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.dir = Path(tmp.name)
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.unit = self.dir / "systemd" / "user" / "solar-monitor.service"
         self.ufw = self.dir / "ufw.conf"
         self.failing = {"is-active": "", "show-user": ""}

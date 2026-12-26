@@ -68,13 +68,71 @@ class LaunchdTests(unittest.TestCase):
         self.assertIn("inside ~/Downloads", output.getvalue())
 
 
+class MacInstallTests(unittest.TestCase):
+    """Installing and uninstalling against a pretend ``launchctl``."""
+
+    def setUp(self):
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.plist = self.dir / "LaunchAgents" / "com.solar-monitor.plist"
+        self.commands = []
+        self.bootstrap_error = ""
+        for name, value in (
+            ("PLIST_PATH", self.plist),
+            ("LOGS", self.dir / "logs"),
+            ("protected_folder", lambda: None),
+            ("_domain", lambda: "gui/501"),
+            ("_launchctl", self.launchctl),
+        ):
+            self.enterContext(mock.patch.object(service_macos, name, value))
+
+    def launchctl(self, *args) -> CompletedProcess:
+        self.commands.append(args)
+        error = self.bootstrap_error if args[0] == "bootstrap" else ""
+        return CompletedProcess(args, 1 if error else 0, "", error)
+
+    def output_of(self, action) -> tuple[int, str]:
+        output = StringIO()
+        with redirect_stdout(output):
+            code = action()
+        return code, output.getvalue()
+
+    def test_install_starts_the_agent_and_installing_again_replaces_it(self):
+        bootout, bootstrap = [(verb, "gui/501", str(self.plist)) for verb in ("bootout", "bootstrap")]
+        for expected in ([bootstrap], [bootout, bootstrap]):
+            with self.subTest(expected=expected):
+                self.commands.clear()
+                code, output = self.output_of(service_macos.install)
+                self.assertEqual(code, 0)
+                self.assertIn("Installed and started", output)
+                self.assertEqual(self.commands, expected)
+        with self.plist.open("rb") as handle:
+            self.assertEqual(plistlib.load(handle), service_macos.plist_contents())
+        self.assertTrue((self.dir / "logs").is_dir())
+
+    def test_an_agent_that_cannot_start_is_reported(self):
+        self.bootstrap_error = "Bootstrap failed: 5: Input/output error"
+        code, output = self.output_of(service_macos.install)
+        self.assertEqual(code, 1)
+        self.assertIn(self.bootstrap_error, output)
+        self.assertNotIn("Installed", output)
+
+    def test_uninstall_stops_the_agent_and_removes_its_plist(self):
+        self.output_of(service_macos.install)
+        self.commands.clear()
+        code, output = self.output_of(service_macos.uninstall)
+        self.assertEqual(code, 0)
+        self.assertIn("Stopped and removed", output)
+        self.assertEqual(self.commands, [("bootout", "gui/501", str(self.plist))])
+        self.assertFalse(self.plist.exists())
+        self.assertEqual(self.output_of(service_macos.uninstall), (0, "The service is not installed.\n"))
+        self.assertEqual(len(self.commands), 1)
+
+
 class StatusTests(unittest.TestCase):
     """``status`` shows whether launchd runs the service and whether the service itself reached the PVS."""
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.dir = Path(tmp.name)
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.db = self.dir / "solar.db"
         self.plist = self.dir / "com.solar-monitor.plist"
         self.enterContext(mock.patch.object(service, "_backend", return_value=service_macos))
@@ -203,9 +261,7 @@ class SharedTests(unittest.TestCase):
     """What ``service`` itself does around the backend of the system it runs on."""
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.dir = Path(tmp.name)
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.backend = mock.Mock()
         self.enterContext(mock.patch.object(service, "_backend", return_value=self.backend))
         self.enterContext(mock.patch.object(service, "LAST_EXIT", self.dir / "last-exit"))

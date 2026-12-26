@@ -1,12 +1,7 @@
-"""Everything that differs between macOS, Linux and Windows, so the rest of the app doesn't have to know.
+"""Everything that differs between macOS, Linux and Windows, including the advice shown to people.
 
-Each question is answered from the system's own tables, never from text in the display language:
-macOS's ``arp``, ``ifconfig`` and ``scutil`` commands, Linux's ``/proc`` and ``/sys`` files, and
-Windows's own libraries through ``ctypes``. The advice shown to people differs per system too, and
-is written here for the same reason.
-
-The dashboard loads this module, so nothing in it may open a network connection
-(``tests/test_web.py`` checks).
+Answers come from the system's own tables and libraries, never from text in the display language. The
+dashboard loads this module, so it may not open a network connection (``tests/test_web.py`` checks).
 """
 
 from __future__ import annotations
@@ -66,8 +61,8 @@ def _read(path: Path) -> str:
 def _windows_table(function: str) -> list[bytes]:
     """The 24-byte rows of a table from Windows's IP Helper library, or none if it cannot be read.
 
-    Every such function takes a buffer and its size, and says so when the table does not fit. The
-    table can grow between two calls, so each try leaves some room.
+    ``function`` puts the size it needs in ``size`` when the table doesn't fit. The table can grow before
+    the next call, so each try leaves some room.
     """
     size = ctypes.c_ulong(0)
     for _ in range(5):
@@ -84,10 +79,7 @@ def _windows_table(function: str) -> list[bytes]:
 
 
 def arp_entries() -> list[tuple[str, str]]:
-    """``(IPv4 address, MAC address)`` of every device in this computer's ARP cache.
-
-    The cache also lists addresses nobody answered for; those are left out.
-    """
+    """``(IPv4 address, MAC address)`` of every device in the ARP cache that has answered."""
     if LINUX:
         rows = [line.split() for line in _read(PROC_NET / "arp").splitlines()[1:]]
         return [(row[0], row[3]) for row in rows if int(row[2], 16) & LINUX_ARP_COMPLETE]
@@ -102,9 +94,9 @@ def arp_entries() -> list[tuple[str, str]]:
 
 
 def _linux_route(ip: str) -> tuple[str, str] | None:
-    """The network interface and netmask of the local network that ``ip`` is on, from Linux's routes.
+    """The interface and netmask of the smallest local network that has ``ip``, from Linux's routes.
 
-    The file has every address as a hexadecimal number in this computer's own byte order.
+    The file has addresses as hexadecimal numbers in this computer's own byte order.
     """
 
     def address(text: str) -> ipaddress.IPv4Address:
@@ -120,7 +112,7 @@ def _linux_route(ip: str) -> tuple[str, str] | None:
 
 
 def netmask(ip: str) -> str | None:
-    """The netmask of the local network where this computer has the address ``ip``, or None if unknown."""
+    """The netmask of the network where this computer has the address ``ip``, or None if unknown."""
     if LINUX:
         route = _linux_route(ip)
         return route[1] if route else None
@@ -135,17 +127,16 @@ def netmask(ip: str) -> str | None:
 
 
 def in_container() -> bool:
-    """Whether this runs in the project's Docker image, which sets ``SOLAR_IN_DOCKER``."""
+    """Whether this runs in the project's Docker image."""
     return os.environ.get("SOLAR_IN_DOCKER") == "1"
 
 
 def on_container_network(ip: str) -> bool:
     """Whether ``ip`` is on a network Docker made up, where the home network's devices can't be found.
 
-    Such a container is wired to Docker with one end of a virtual cable (a "veth" pair): the other
-    end has another number and is outside the container. With host networking the container sees
-    the computer's own interfaces, Docker's bridge among them. Docker Desktop runs everything in a
-    virtual machine, so there even host networking gives an address on that machine's network.
+    A container is wired to such a network with one end of a virtual cable, whose other end has another
+    number. With host networking it sees the computer's own interfaces, Docker's bridge among them. Docker
+    Desktop runs in a virtual machine, so there even host networking is that machine's network.
     """
     if not in_container():
         return False
@@ -162,19 +153,14 @@ def on_container_network(ip: str) -> bool:
 def host_name() -> str:
     """This computer's name on the home network, without a domain.
 
-    On a Mac that is its Bonjour name. The plain host name can be one the router gave it
-    (``Mac-mini.lan``), so there it is only the fallback.
+    A Mac uses its Bonjour name there; its plain host name may come from the router.
     """
     name = _command_output(["scutil", "--get", "LocalHostName"]).strip() if MACOS else ""
     return name or platform.node().split(".")[0]
 
 
 def _windows_time_zone() -> str:
-    """The IANA name of Windows's time zone, or "" (before Windows 10 version 1903).
-
-    Windows has its own names (``Pacific Standard Time``); its copy of the ICU library knows the
-    IANA ones.
-    """
+    """The IANA name of Windows's time zone from its ICU library, or "" before Windows 10 version 1903."""
     name = ctypes.create_unicode_buffer(128)
     error = ctypes.c_int(0)
     try:
@@ -187,22 +173,20 @@ def _windows_time_zone() -> str:
 def time_zone_names() -> Iterator[str]:
     """The names this computer has for its time zone, best first; they may not be valid IANA names.
 
-    A system set to UTC counts as one nobody has set: servers and containers start out that way,
-    and it would silently put every day and price at the wrong hours. ``TZ`` is always taken at its word.
+    UTC counts only when ``TZ`` asks for it: servers and containers start out with it, and it would silently
+    put every day and price at the wrong hours.
     """
     if name := os.environ.get("TZ", "").removeprefix(":"):
         yield name
-    names = [os.path.realpath(LOCALTIME).partition("zoneinfo/")[2], _read(TIMEZONE_FILE).strip()]
     if WINDOWS:
         names = [_windows_time_zone()]
+    else:
+        names = [os.path.realpath(LOCALTIME).partition("zoneinfo/")[2], _read(TIMEZONE_FILE).strip()]
     yield from (name for name in names if name not in UNSET_TIME_ZONES)
 
 
 def time_zone_problem() -> str | None:
-    """What to do when Python has no time zone database, or None when it has one.
-
-    Windows has none of its own, so Python needs the ``tzdata`` package there.
-    """
+    """What to do when Python has no time zone database (Windows never brings one), or None when it has."""
     try:
         ZoneInfo("America/Los_Angeles")
     except ZoneInfoNotFoundError:
@@ -212,9 +196,9 @@ def time_zone_problem() -> str | None:
 
 
 def awake_time() -> float:
-    """A clock in seconds that stands still while the computer sleeps, and ignores clock changes.
+    """A clock in seconds that ignores clock changes and stands still while the computer sleeps.
 
-    ``time.monotonic`` does that on macOS and Linux, but counts the time asleep on Windows.
+    ``time.monotonic`` is that clock, except on Windows, where it counts the time asleep.
     """
     if not WINDOWS:
         return time.monotonic()
@@ -224,11 +208,10 @@ def awake_time() -> float:
 
 
 def exclusive_port(sock) -> bool:
-    """Make sure the server socket ``sock`` can't share its port; True if that rules out address reuse.
+    """Make sure the server socket ``sock`` can't share its port; True if it may not set ``SO_REUSEADDR``.
 
-    ``SO_REUSEADDR`` lets a restarted server have its own port back on macOS and Linux. On Windows
-    it would let two programs take the same port, so there the opposite option is set instead. Its
-    numbers are written out because this module may not import ``socket``.
+    That option gives a restarted server its port back on macOS and Linux, but on Windows it would let two
+    programs have the same port. The numbers are written out because this module may not import ``socket``.
     """
     if WINDOWS:
         sock.setsockopt(WINDOWS_SOL_SOCKET, WINDOWS_SO_EXCLUSIVEADDRUSE, 1)
@@ -236,11 +219,10 @@ def exclusive_port(sock) -> bool:
 
 
 def never_fail_to_print() -> None:
-    """Print a ``?`` for characters the console can't show, instead of stopping.
+    """Print a ``?`` for characters the output can't have, instead of stopping.
 
-    Output that goes to a file or another program on Windows uses an old code page. ``stderr``, and
-    so the log, never stops at such a character. Without a console (``pythonw.exe``) there is no
-    ``stdout`` at all, and printing does nothing.
+    Output to a file or another program on Windows uses an old code page, and ``pythonw.exe`` has no
+    ``stdout`` at all.
     """
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
@@ -266,7 +248,7 @@ def background_tip() -> str:
         )
     if WINDOWS:
         return (
-            f"If the test passes in PowerShell ({PYTHON} -m solar_monitor.check) but the service fails, a "
+            "If the test passes in PowerShell (python -m solar_monitor.check) but the service fails, a "
             "firewall or security program is blocking it: allow pythonw.exe under Windows Security > "
             "Firewall & network protection > Allow an app through firewall, then restart the computer."
         )
@@ -279,8 +261,7 @@ def background_tip() -> str:
 def install_hint(package: str) -> str:
     """How to add a Python package to the service.
 
-    Debian and Raspberry Pi OS refuse a plain ``pip install``, so on Linux it goes in a virtual
-    environment (``venv`` is a package of its own there), and the service is installed again from it.
+    Debian and Raspberry Pi OS refuse a plain ``pip install``, so on Linux it goes in a virtual environment.
     """
     if MACOS:
         return (
@@ -289,7 +270,7 @@ def install_hint(package: str) -> str:
         )
     if WINDOWS:
         return (
-            f"On the computer that runs the dashboard, run {PYTHON} -m pip install {package} in PowerShell, "
+            f"On the computer that runs the dashboard, run python -m pip install {package} in PowerShell, "
             "then restart the service."
         )
     return (

@@ -22,9 +22,7 @@ class ConfigTestCase(unittest.TestCase):
     """A temporary project folder and an environment without any private variables."""
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.dir = Path(tmp.name)
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(clean_environment())
 
     def write(self, name, text):

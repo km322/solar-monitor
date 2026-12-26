@@ -1,4 +1,4 @@
-"""What ``service`` and its three backends share: how a backend describes the installed service."""
+"""What ``service`` and its three backends share."""
 
 from __future__ import annotations
 

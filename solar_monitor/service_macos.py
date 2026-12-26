@@ -1,8 +1,6 @@
 """The macOS side of ``service``: a launchd agent.
 
-The agent runs as the logged-in user, restarts if it crashes, and writes logs
-to ``logs/`` (rotated). For an always-on Mac, turn on automatic login and stop
-the Mac from sleeping (see docs/install-mac.md).
+An agent runs only while its user is logged in, so docs/install-mac.md explains automatic login.
 """
 
 from __future__ import annotations
@@ -14,7 +12,7 @@ import sys
 from pathlib import Path
 
 from .config import PROJECT_ROOT
-from .service_state import State
+from .service_state import LOGS, State
 
 LABEL = "com.solar-monitor"
 PLIST_PATH = Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
@@ -41,18 +39,15 @@ def plist_contents(python: str = sys.executable, root: Path = PROJECT_ROOT) -> d
 
 
 def protected_folder(root: Path = PROJECT_ROOT) -> str | None:
-    """Return the macOS privacy-protected folder the project is in, if any.
+    """The folder the project is in that macOS keeps background services from reading, if any.
 
-    Background services are blocked from reading Downloads, Desktop, Documents,
-    iCloud Drive (``~/Library/Mobile Documents``) and other disks (``/Volumes``)
-    unless Python is granted Full Disk Access, so the project should live
-    elsewhere (for example ``~/solar-monitor``).
+    ``Library/Mobile Documents`` is iCloud Drive, and ``/Volumes`` has the other disks.
     """
     folders = {f"~/{name}": Path.home() / name for name in PROTECTED_FOLDERS}
     folders["/Volumes"] = Path("/Volumes")
     resolved = root.resolve()
     for name, folder in folders.items():
-        if folder in resolved.parents or resolved == folder:
+        if resolved.is_relative_to(folder):
             return name
     return None
 
@@ -75,7 +70,7 @@ def install() -> int:
             "then run this command again from the new folder."
         )
         return 1
-    (PROJECT_ROOT / "logs").mkdir(exist_ok=True)
+    LOGS.mkdir(exist_ok=True)
     PLIST_PATH.parent.mkdir(parents=True, exist_ok=True)
     if PLIST_PATH.exists():
         _launchctl("bootout", _domain(), str(PLIST_PATH))
@@ -85,7 +80,7 @@ def install() -> int:
     if result.returncode != 0:
         print(f"launchctl could not start the service: {result.stderr.strip()}")
         return 1
-    print(f"Installed and started {LABEL}. Logs: {PROJECT_ROOT / 'logs'}")
+    print(f"Installed and started {LABEL}. Logs: {LOGS}")
     return 0
 
 
@@ -100,7 +95,7 @@ def uninstall() -> int:
 
 
 def _plist_python() -> str | None:
-    """The Python the installed service runs, from its plist."""
+    """The Python the installed service runs, or None if its plist can't be read."""
     try:
         with PLIST_PATH.open("rb") as handle:
             return plistlib.load(handle)["ProgramArguments"][0]

@@ -1,7 +1,4 @@
-"""Docker's health check: whether the dashboard answers.
-
-It asks for the app's icon, which needs no sign-in, so it also passes when sign-in is on.
-"""
+"""Docker's health check: whether the dashboard answers with its icon, which needs no sign-in."""
 
 import http.client
 import os

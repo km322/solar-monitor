@@ -26,9 +26,7 @@ class SystemTestCase(unittest.TestCase):
     """Pretends to run on one system, with a temporary folder for its files and no settings."""
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.dir = Path(tmp.name)
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(clean_environment())
 
     def pretend(self, name: str) -> None:

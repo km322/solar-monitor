@@ -27,9 +27,7 @@ SMOKE_CONFIG = '[site]\ntimezone = "America/Los_Angeles"\n[dashboard]\nhost = "1
 
 class TimezoneTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.dir = Path(tmp.name)
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
     def this_computer_says(self, *names: str):
         return mock.patch.object(system, "time_zone_names", return_value=iter(names))
@@ -75,9 +73,7 @@ class StartupErrorTests(unittest.TestCase):
     """A settings mistake is logged (so it reaches logs/solar.log) and exits 1 instead of crashing."""
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.dir = Path(tmp.name)
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(clean_environment())
         os.environ["SOLAR_DATA_DIR"] = str(self.dir / "data")
         self.enterContext(mock.patch.object(run, "_configure_logging"))
@@ -153,6 +149,24 @@ class VersionOptionTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), f"Solar Monitor {__version__}")
+
+
+class LogFileTests(unittest.TestCase):
+    def test_the_log_goes_to_the_file_in_a_folder_made_for_it(self):
+        with tempfile.TemporaryDirectory() as tmp, clean_environment():
+            config_path, log_file = Path(tmp) / "config.toml", Path(tmp) / "logs" / "solar.log"
+            config_path.write_text("[dashboard]\nport = 70000\n")
+            command = [sys.executable, "-m", "solar_monitor.run", "--config", str(config_path)]
+            result = subprocess.run(
+                [*command, "--log-file", str(log_file)],
+                cwd=config.PROJECT_ROOT,
+                capture_output=True,
+                text=True,
+                timeout=START_TIMEOUT,
+            )
+            text = log_file.read_text(encoding="utf-8")
+        self.assertEqual((result.returncode, result.stderr), (1, ""))
+        self.assertIn("cannot start: the settings are not valid", text)
 
 
 class DemoHouseholdTests(unittest.TestCase):
@@ -357,7 +371,6 @@ class SupervisorTests(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 10)
 
     def test_an_unreadable_sign_in_key_is_named_and_retried(self):
-        self.server = StubServer()
         attempts = []
 
         def open_server():
@@ -408,9 +421,7 @@ class PgeWiringTests(unittest.TestCase):
     """The PG&E check is on only with both PGE_ values set (or in the demo); only the real one pulls daily."""
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.db = Path(tmp.name) / "solar.db"
+        self.db = Path(self.enterContext(tempfile.TemporaryDirectory())) / "solar.db"
         self.tz = ZoneInfo("America/Los_Angeles")
 
     def build(self, settings, demo=False, mock_pvs=False):
@@ -546,8 +557,10 @@ class ServiceSmokeTests(unittest.TestCase):
         self.assertTrue(result["logger"]["address"].startswith("127.0.0.1:"), result["logger"])
 
     def sign_in_and_check(self, base: str) -> tuple:
-        """Signed out, the API refuses; signed in, it says what it can do, runs the check and
-        answers ``/api/live`` (its JSON, or the status when there is no live feed)."""
+        """The API's status when signed out; when signed in, its session, check and live answers.
+
+        Without a live feed the last one is the status of ``/api/live``.
+        """
         opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
         try:
             opener.open(f"{base}/api/now", timeout=10)

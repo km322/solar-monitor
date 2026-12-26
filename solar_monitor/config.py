@@ -1,39 +1,8 @@
-"""Settings: private values from ``.env``, everything else from ``config.toml``.
+"""Settings: private values from the environment or ``.env``, everything else from ``config.toml``.
 
-Anything that could identify the household (the PVS serial, address and MAC
-address, the site name, and every detail copied from the electric bill) comes
-only from, in priority order:
-
-1. real environment variables,
-2. the project's ``.env`` file (git-ignored; see ``.env.example``).
-
-=================================  ==============================================
-Variable                           Meaning
-=================================  ==============================================
-``PVS_SERIAL``                     Full PVS serial or its last 5 characters.
-``PVS_HOST``                       PVS address on the home network (empty = scan).
-``PVS_MAC``                        PVS MAC address, to find it fast if its address changes.
-``SOLAR_SITE_NAME``                Name shown on the dashboard.
-``SOLAR_DATA_DIR``                 Where the database lives (default ``data/``).
-``SOLAR_HOSTNAME``                 This computer's name, for a container, which has only a random one.
-``DASHBOARD_USERNAME``             Dashboard sign-in username (sign-in is on when both are set).
-``DASHBOARD_PASSWORD``             Dashboard sign-in password.
-``PGE_USERNAME``                   pge.com sign-in username (the PG&E check is on when both are set).
-``PGE_PASSWORD``                   pge.com sign-in password.
-``PGE_ACCOUNT``                    Electric account number or its last digits (only for several accounts).
-``BILLING_*``                      Plan details from the bill (``BILLING_FIELDS``).
-``BILLING_SEED_*``                 Year-to-date NEM numbers (``SEED_FIELDS``).
-=================================  ==============================================
-
-Money estimates are on when any ``BILLING_`` variable is set, unless the utility,
-schedule or program does not match the bundled rates. The dashboard asks for a
-username and password only when both ``DASHBOARD_`` variables are set. The
-"Check against PG&E" button and the daily PG&E pull exist only when both
-``PGE_USERNAME`` and ``PGE_PASSWORD`` are set.
-
-``config.toml`` (optional, tracked) holds only settings that say nothing about
-the household: ``[site] timezone``, ``[dashboard] host``/``port`` and
-``[pvs] poll_seconds``.
+Whatever could identify the household (the PVS, the site name, the sign-ins and the bill) comes only from
+the environment, which wins, or from ``.env``, which git ignores. ``.env.example`` explains each variable.
+``config.toml`` is committed to git, so private values in it are ignored with a warning.
 """
 
 from __future__ import annotations
@@ -43,7 +12,7 @@ import math
 import os
 import re
 import tomllib
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
@@ -58,12 +27,10 @@ TARIFF_DIR = Path(__file__).resolve().parent / "tariffs"
 SETTINGS_ERRORS = (AttributeError, OSError, TypeError, ValueError, ZoneInfoNotFoundError)
 MIN_POLL_SECONDS = 300
 MAX_POLL_SECONDS = 600
-PLAN_CODE_ALIASES = {"nem2s": "nem2"}
-BUNDLED_PROVIDERS = ("bundled", "pge")
 
 
 def _flag(text: str) -> bool:
-    lowered = text.strip().lower()
+    lowered = text.lower()
     if lowered in ("1", "true", "yes", "on"):
         return True
     if lowered in ("0", "false", "no", "off"):
@@ -79,28 +46,28 @@ def _number(text: str) -> float:
     return value
 
 
-def _month(text: str) -> str:
-    """A month as ``YYYY-MM``, also accepting the bill's ``MM/YYYY``."""
-    for layout in ("%Y-%m", "%m/%Y"):
-        try:
-            return datetime.strptime(text, layout).strftime("%Y-%m")
-        except ValueError:
-            pass
-    raise ValueError(f"expected a month like 2027-01, got {text!r}")
-
-
-def _day(text: str) -> date:
-    """A date as ``YYYY-MM-DD``, also accepting the bill's ``MM/DD/YYYY``."""
-    for layout in ("%Y-%m-%d", "%m/%d/%Y"):
+def _date(text: str, layouts: tuple[str, ...], example: str) -> date:
+    """The date in ``text``, written in one of the ``strptime`` ``layouts``."""
+    for layout in layouts:
         try:
             return datetime.strptime(text, layout).date()
         except ValueError:
             pass
-    raise ValueError(f"expected a date like 2026-09-15, got {text!r}")
+    raise ValueError(f"expected a {example}, got {text!r}")
+
+
+def _month(text: str) -> str:
+    """A month as ``YYYY-MM``, also accepting the bill's ``MM/YYYY``."""
+    return _date(text, ("%Y-%m", "%m/%Y"), "month like 2027-01").strftime("%Y-%m")
+
+
+def _day(text: str) -> date:
+    """A date as ``YYYY-MM-DD``, also accepting the bill's ``MM/DD/YYYY``."""
+    return _date(text, ("%Y-%m-%d", "%m/%d/%Y"), "date like 2026-09-15")
 
 
 def _one_of(choices: str, meaning: str) -> Callable[[str], str]:
-    """A converter for a one-letter code from ``choices`` (any case)."""
+    """A converter for a one-letter code from ``choices``, in either case."""
 
     def convert(text: str) -> str:
         code = text.upper()
@@ -131,37 +98,28 @@ def _rate_files(kind: str) -> set[str]:
 
 
 def plan_code(text: str) -> str:
-    """A bill code as lowercase letters and digits, so names compare as printed on the bill.
+    """A bill code as lowercase letters and digits, so that ``E-TOU-C`` and ``ETOUC`` are the same.
 
-    ``E-TOU-C`` becomes ``etouc`` and ``NEM 2.0`` ``nem2``; ``NEM2S`` (NEM2's
-    sub-schedule for systems of 30 kW or less) is also ``nem2``.
+    ``NEM 2.0`` and ``NEM2S``, NEM2's sub-schedule for systems of up to 30 kW, are both ``nem2``.
     """
     code = re.sub(r"[^a-z0-9]", "", re.sub(r"\.0\b", "", text.lower()))
-    return PLAN_CODE_ALIASES.get(code, code)
-
-
-def match_plan(text: str, names: Iterable[str]) -> str | None:
-    """The name in ``names`` (tariff folders or files) that a bill code refers to, or None."""
-    return next((name for name in sorted(names) if plan_code(name) == plan_code(text)), None)
+    return "nem2" if code == "nem2s" else code
 
 
 def provider_name(text: str) -> str:
-    """``bundled`` when PG&E supplies the generation (``PG&E``, ``pge`` or ``bundled``).
-
-    Any other value is the name of a Community Choice Aggregator (CCA), kept as written.
-    """
-    return "bundled" if plan_code(text) in BUNDLED_PROVIDERS else " ".join(text.split())
+    """``bundled`` when PG&E supplies the generation, else the name of the aggregator (CCA) that does."""
+    return "bundled" if plan_code(text) in ("bundled", "pge") else " ".join(text.split())
 
 
 def _rates(kind: str) -> Callable[[str], str]:
-    """A converter that matches a bill code such as ``ETOUC`` or ``NEM 2.0`` to the bundled rates."""
+    """A converter from a code on the bill to the name of its bundled rates."""
 
     def convert(text: str) -> str:
-        known = _rate_files(kind)
-        name = match_plan(text, known)
-        if name is None:
-            raise ValueError(f"no rates for {kind} {text!r} (known: {', '.join(sorted(known))})")
-        return name
+        known = sorted(_rate_files(kind))
+        for name in known:
+            if plan_code(name) == plan_code(text):
+                return name
+        raise ValueError(f"no rates for {kind} {text!r} (known: {', '.join(known)})")
 
     return convert
 
@@ -193,7 +151,10 @@ log = logging.getLogger("solar_monitor.config")
 
 @dataclass
 class Settings:
-    """All runtime settings. ``timezone`` (an IANA name) and ``hostname`` are None for this computer's own."""
+    """All settings. ``timezone`` (an IANA name) and ``hostname`` are None for this computer's own.
+
+    The sign-ins are left out of the ``repr``, so that they never end up in a log.
+    """
 
     host: str | None = None
     serial: str | None = None
@@ -212,17 +173,16 @@ class Settings:
 
 
 def parse_env_file(path: Path) -> dict[str, str]:
-    """Parse a ``.env`` file: ``KEY=value`` lines, ``#`` comments, optional quotes and ``export``.
+    """The ``KEY=value`` lines of a ``.env`` file, with optional quotes and ``export``.
 
-    An unquoted value ends at a ``#`` that starts it or follows a space or tab,
-    so ``KEY=   # note`` is empty. A quoted value keeps any ``#`` inside the quotes.
+    A ``#`` starts a comment at the start of a value or after a space, but not inside quotes.
     """
     values: dict[str, str] = {}
     if not path.exists():
         return values
     for raw in path.read_text(encoding="utf-8-sig").splitlines():
         line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
+        if line.startswith("#") or "=" not in line:
             continue
         key, _, value = line.partition("=")
         key = re.sub(r"^export\s+", "", key.strip())
@@ -238,7 +198,7 @@ def parse_env_file(path: Path) -> dict[str, str]:
 
 
 def load_settings(path: Path = DEFAULT_CONFIG) -> Settings:
-    """Build settings from the environment, ``.env`` (next to ``path``) and ``config.toml``."""
+    """The settings from the environment, ``config.toml`` at ``path`` and the ``.env`` next to it."""
     env = {**parse_env_file(path.parent / ".env"), **os.environ}
 
     data: dict = {}
@@ -282,10 +242,9 @@ def load_settings(path: Path = DEFAULT_CONFIG) -> Settings:
 
 
 def _login_from_env(env: dict[str, str], prefix: str, feature: str) -> tuple[str, str] | None:
-    """``(username, password)`` from ``<prefix>_USERNAME`` and ``_PASSWORD``, or None unless both are set.
+    """``(username, password)`` from the two ``prefix`` variables, or None unless both are set.
 
-    Only one of them set leaves ``feature`` off, with a warning naming the missing one. The
-    values are never logged (``Settings`` leaves both logins out of its ``repr``).
+    With only one set, a warning names the other, so a sign-in that stays off doesn't go unnoticed.
     """
     username = env.get(f"{prefix}_USERNAME") or ""
     password = env.get(f"{prefix}_PASSWORD") or ""
@@ -298,11 +257,10 @@ def _login_from_env(env: dict[str, str], prefix: str, feature: str) -> tuple[str
 
 
 def _poll_seconds(seconds: int) -> int:
-    """Keep ``[pvs] poll_seconds`` within 300-600 s.
+    """``seconds`` kept within 300-600, with a warning if it was not.
 
-    ``energy.GAP_SECONDS`` treats a longer interval as an outage, so much
-    slower polls would mark every reading as estimated. Faster polls gain
-    nothing, because the PVS refreshes panel and meter values only every 300 s.
+    The PVS has new panel and meter values only every 300 s, and ``energy.GAP_SECONDS`` counts slow polls
+    as outages.
     """
     bounded = min(max(seconds, MIN_POLL_SECONDS), MAX_POLL_SECONDS)
     if bounded != seconds:
@@ -317,14 +275,10 @@ def _poll_seconds(seconds: int) -> int:
 
 
 def billing_from_env(env: dict[str, str]) -> dict | None:
-    """The plan details from ``BILLING_*`` (plus ``seed`` from ``BILLING_SEED_*``), or None if unset.
+    """The plan details for ``billing.Household.from_config``, or None when money estimates are off.
 
-    The result is what ``billing.Household.from_config`` reads.
-
-    A value that cannot be parsed is skipped with a warning, so one typo turns off
-    only that detail instead of stopping the logger. Without valid rates (utility,
-    schedule, program) money is off, and a seed without its period end and NEM
-    balance is dropped, so the dashboard reports it as missing.
+    A value that can't be read is skipped with a warning, so a typo never stops the logger. Money is off
+    when that value is one of ``RATE_FIELDS``, and ``seed`` is empty without all of ``SEED_REQUIRED``.
     """
     invalid = set()
 
@@ -357,11 +311,10 @@ def billing_from_env(env: dict[str, str]) -> dict | None:
 
 
 def resolve_timezone(name: str | None) -> ZoneInfo:
-    """Return the configured time zone, else this computer's, else UTC with a warning.
+    """The time zone ``name``, else this computer's, else UTC with a warning.
 
-    An unknown configured name raises ``ZoneInfoNotFoundError`` (or ``ValueError``
-    for a malformed one) instead of silently falling back. Without a time zone
-    database every name is unknown: check ``system.time_zone_problem`` first.
+    An unknown ``name`` raises one of ``SETTINGS_ERRORS``. Without a time zone database every name is
+    unknown, so check ``system.time_zone_problem`` first.
     """
     if name:
         return ZoneInfo(name)

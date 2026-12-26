@@ -4,13 +4,9 @@
     python3 -m solar_monitor.service status
     python3 -m solar_monitor.service uninstall
 
-The commands are the same everywhere; the system's own service manager does the work: launchd on
-macOS (``service_macos``), systemd on Linux and Raspberry Pi OS (``service_linux``) and Task
-Scheduler on Windows (``service_windows``). Each of these modules has:
-
-- ``install`` and ``uninstall``, which print what they did and return the exit code. On Linux and
-  Windows ``install`` takes the dashboard's port, for the firewall.
-- ``state``: a ``service_state.State``, or None when the service is not installed.
+The system's own service manager does the work, through a module for each: launchd (``service_macos``),
+systemd (``service_linux``) or Task Scheduler (``service_windows``). Each has ``install`` and ``uninstall``,
+which print what they did and return the exit code, and ``state``: a ``State``, or None if not installed.
 """
 
 from __future__ import annotations
@@ -20,6 +16,7 @@ import importlib
 import sqlite3
 import sys
 import time
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from types import ModuleType
@@ -44,6 +41,7 @@ def _backend() -> ModuleType:
 
 
 def install() -> int:
+    """Install and start the service. Linux and Windows need the dashboard's port, for the firewall."""
     backend = _backend()
     if sys.platform == "darwin":
         return backend.install()
@@ -60,15 +58,12 @@ def uninstall() -> int:
 
 
 def last_poll(db_path: Path) -> str:
-    """Describe the newest poll in the database (read-only), showing whether the service reached the PVS."""
+    """Whether the service reached the PVS at its newest poll, from the database, which is only read."""
     if not db_path.exists():
         return "No polls recorded yet."
     try:
-        conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
-        try:
+        with closing(sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)) as conn:
             polls = store.poll_status(conn)
-        finally:
-            conn.close()
     except sqlite3.Error as exc:
         return f"Could not read the database {db_path}: {exc}"
     if polls is None:
@@ -91,8 +86,8 @@ def last_poll(db_path: Path) -> str:
 def status() -> int:
     """Show the service manager's facts, how the service last ended and its last poll.
 
-    launchd remembers the last exit by itself. systemd and Task Scheduler forget it once the service
-    runs again, so there the service leaves it in ``LAST_EXIT``.
+    systemd and Task Scheduler forget the last exit once the service runs again, so there it is also kept
+    in ``LAST_EXIT``.
     """
     found = _backend().state()
     if found is None:
