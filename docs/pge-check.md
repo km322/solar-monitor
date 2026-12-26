@@ -57,6 +57,14 @@ The window lists the hours that don't match and by how much. Home's warnings car
 - Hours without a PVS reading of their own, such as during an outage, are counted but not compared.
 - PG&E's hourly cost, when there is one, is shown next to the app's estimate for information only.
 
+## Pull all historical data
+
+PG&E keeps about 3 years of hourly data, also from before you installed Solar Monitor. To see it in History, press **Pull all historical data** at the bottom of the window. Once is enough: what was pulled stays, also after PG&E drops it.
+
+- History then goes back to PG&E's first hour and shows **Net Grid Usage**: what you bought minus what you sent out. Below zero, you sent out more.
+- Solar and home use stay blank there, because PG&E's meter can't see them. The **$** view has nothing there either.
+- The check doesn't use these hours, since there is nothing to compare them with.
+
 ## Fill in outages
 
 While the logger is off or the PVS has lost the Wi-Fi, the PVS keeps counting. The totals come back right, but not the hours in between: the charts put everything in the hour the readings return, and the dollars are spread evenly.

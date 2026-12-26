@@ -3,7 +3,7 @@
 import { chartLegend, columnChart, energySeries, legend, NARROW_CHART_PX, partialBuckets, SERIES, WEEKDAY_SHORT } from "./charts.js";
 import { $, setPressed } from "./dom.js";
 import { fmtKwh, fmtLongDay, fmtMoney, fmtWhen, isNum, isoDate, LOCALE, median, midDate, RANGE_WORDS } from "./format.js";
-import { energyTooltipRows, renderEnergyTable, renderTotals, scaleInfo } from "./energy.js";
+import { energyTooltipRows, olderNote, renderEnergyTable, renderTotals, scaleInfo, wholeNet } from "./energy.js";
 import { isFilled } from "./filled.js";
 import { hasMoney, moneyInfo, moneyTooltipRows, renderMoneyTable, renderMoneyTotals } from "./money.js";
 import { fetchWithNow, getJSON, loadHistMode, loadLatest, offlineCutoffTs, saveHistMode, serverNow, state } from "./state.js";
@@ -38,17 +38,18 @@ export function showHistoryDay() {
   closePopover();
 }
 
-const firstMonthWithData = (buckets) => buckets.find((b) => b.has_data && isNum(b.production));
+const firstMonthWithData = ({ buckets, older }) => buckets.find((b, i) => (b.has_data && isNum(b.production)) || isNum(older?.net[i]));
 
-/** Look up, once, the first month with data ("Sep 2026"): Lifetime says that its numbers start there. */
+const monthYear = (date) => date.toLocaleDateString(LOCALE, { month: "short", year: "numeric" });
+
+/** Look up the first month with data: Lifetime says that its numbers start there. */
 async function findLifetimeSince(lifetime) {
-  if (state.lifetimeSince !== undefined) return;
-  const first = firstMonthWithData(lifetime.buckets);
+  const first = firstMonthWithData(lifetime);
   if (!first) return;
   try {
     const year = await getJSON(`/api/history?range=year&date=${isoDate(midDate(first))}`);
-    const month = firstMonthWithData(year.buckets);
-    state.lifetimeSince = month ? midDate(month).toLocaleDateString(LOCALE, { month: "short", year: "numeric" }) : null;
+    const month = firstMonthWithData(year);
+    state.lifetimeSince = month ? monthYear(midDate(month)) : null;
   } catch (error) {
     console.warn(error);
   }
@@ -93,18 +94,22 @@ function bucketTitle(range, bucket) {
 function labeledHistory(raw, mode) {
   const money = (b) =>
     mode === "money" ? { estimated: b.money_estimated, has_data: b.has_data || isNum(b.net_cost), filled: b.money_filled } : {};
-  return { ...raw, buckets: raw.buckets.map((b) => ({ ...b, tooltipTitle: bucketTitle(raw.range, b), ...money(b) })) };
+  const older = (b, i) =>
+    mode === "energy" && raw.older ? { net: wholeNet(b.net, raw.older.net[i]), has_data: b.has_data || isNum(raw.older.net[i]) } : {};
+  return { ...raw, buckets: raw.buckets.map((b, i) => ({ ...b, tooltipTitle: bucketTitle(raw.range, b), ...older(b, i), ...money(b) })) };
 }
 
-function historyTitle(raw) {
-  if (raw.range === "lifetime") return state.lifetimeSince ? `Since ${state.lifetimeSince}` : "All years";
-  return raw.range === "day" ? dayTitle(raw.title, raw.anchor) : raw.title;
+/** For money, Lifetime starts with the readings: there are no dollars for the hours before them. */
+function historyTitle(raw, mode) {
+  if (raw.range === "day") return dayTitle(raw.title, raw.anchor);
+  if (raw.range !== "lifetime") return raw.title;
+  const since = mode === "money" && raw.older ? monthYear(new Date(raw.older.until * 1000)) : state.lifetimeSince;
+  return since ? `Since ${since}` : "All years";
 }
 
 function render() {
   const raw = state.history;
   if (!raw) return;
-  $("hist-title").textContent = historyTitle(raw);
   $("hist-prev").disabled = !raw.prev;
   $("hist-next").disabled = !raw.next;
   for (const id of ["hist-prev", "hist-next"]) $(id).style.visibility = raw.range === "lifetime" ? "hidden" : "";
@@ -112,20 +117,24 @@ function render() {
   $("mode-buttons").hidden = !money;
   const mode = money ? state.histMode : "energy";
   setPressed("mode-buttons", (b) => b.dataset.mode === mode);
+  $("hist-title").textContent = historyTitle(raw, mode);
   if (mode === "money") renderMoneyTotals($("hist-tiles"), raw.totals);
-  else renderTotals($("hist-tiles"), raw.totals, raw.has_consumption);
+  else renderTotals($("hist-tiles"), raw.totals, raw.has_consumption, raw.older);
   const title = chartTitle(raw.range, mode);
   $("hist-chart-title").textContent = title;
   const data = labeledHistory(raw, mode);
   const filled = data.buckets.some(isFilled);
   $("hist-scale").replaceChildren(
-    mode === "money" ? infoButton(title, moneyInfo(raw.range, { filled })) : scalePill(title, scaleInfo(raw.range, { hasConsumption: raw.has_consumption, filled }))
+    mode === "money" ? infoButton(title, moneyInfo(raw.range, { filled })) : scalePill(title, scaleInfo(raw.range, { hasConsumption: raw.has_consumption, filled, older: raw.older }))
   );
   $("hist-card").hidden = !raw.buckets.length;
   if (state.view === "history" && raw.buckets.length) {
     if (mode === "money") drawMoneyHistory(data);
     else drawEnergyHistory(data);
   }
+  const note = mode === "energy" && raw.older ? olderNote(raw.older, raw.has_consumption) : "";
+  $("hist-older").hidden = !note;
+  $("hist-older").textContent = note;
   const firstHeader = capitalize(RANGE_WORDS[raw.range].piece);
   if (mode === "money") renderMoneyTable($("hist-table"), data, firstHeader);
   else renderEnergyTable($("hist-table"), data, firstHeader);
@@ -161,28 +170,30 @@ function drawMoneyHistory(data) {
     tooltipExtra: moneyTooltipRows,
     emptyIcon: "coins",
     emptyText: "No cost data for this period yet.",
-    label: `${chartTitle(data.range, "money")}, ${historyTitle(data)}`,
+    label: `${chartTitle(data.range, "money")}, ${historyTitle(data, "money")}`,
   });
   legend($("hist-legend"), chartLegend(data, MONEY_KEYS, { nowTs: opts.nowTs, cutoffTs: opts.cutoffTs, narrow: chartW < NARROW_CHART_PX, filled }));
 }
 
-/** On a phone the pairs of bars of a month are too thin to read: only solar is drawn, and home use is in the tooltip. */
+/** On a phone a month has no room for home use next to solar, so it is in the tooltip. */
 function drawEnergyHistory(data) {
   const all = energySeries(data);
   const opts = historyChartOptions(data);
   const chartW = $("hist-chart").clientWidth;
-  const tight = data.range === "month" && all.length > 1 && isTight(chartW, data.buckets.length);
-  const keys = tight ? ["production"] : all;
+  const tight = data.range === "month" && all.includes("consumption") && isTight(chartW, data.buckets.length);
+  const keys = tight ? all.filter((key) => key !== "consumption") : all;
   const homeRow = (b) => ({ label: SERIES.consumption.label, value: isNum(b.consumption) ? `${fmtKwh(b.consumption)} kWh` : "--", color: SERIES.consumption.color });
+  const extraRows = (b) => energyTooltipRows(keys.includes("net") ? { ...b, net: null } : b);
   const low = lowBuckets(data, opts.nowTs, opts.cutoffTs);
   const filled = columnChart($("hist-chart"), data.buckets, keys, {
     ...opts,
-    fixedMax: data.scale.max_kwh,
+    fixedMax: Math.max(data.scale.max_kwh ?? 0, data.older?.max_kwh ?? 0),
+    fixedMin: data.older?.min_kwh,
     low,
-    tooltipExtra: tight ? (b) => [homeRow(b), ...energyTooltipRows(b)] : energyTooltipRows,
-    label: `${chartTitle(data.range, "energy")}, ${historyTitle(data)}`,
+    tooltipExtra: tight ? (b) => [homeRow(b), ...extraRows(b)] : extraRows,
+    label: `${chartTitle(data.range, "energy")}, ${historyTitle(data, "energy")}`,
   });
-  legend($("hist-legend"), chartLegend(data, keys, { low, nowTs: opts.nowTs, cutoffTs: opts.cutoffTs, narrow: chartW < NARROW_CHART_PX, showSeries: tight, filled }));
+  legend($("hist-legend"), chartLegend(data, keys, { low, nowTs: opts.nowTs, cutoffTs: opts.cutoffTs, narrow: chartW < NARROW_CHART_PX, showSeries: tight || Boolean(data.older), filled }));
 }
 
 export const redraw = render;

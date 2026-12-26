@@ -65,6 +65,32 @@ def has_consumption(conn: sqlite3.Connection) -> bool:
     return row is not None
 
 
+def first_older_hour(conn: sqlite3.Connection, tz: ZoneInfo) -> int | None:
+    """The start of PG&E's first stored hour if it is from a day before the first reading, else None."""
+    first = first_site_ts(conn)
+    start = conn.execute("SELECT MIN(start) FROM utility_hours").fetchone()[0]
+    if first is None or start is None or start >= midnight(local_date(first, tz), tz):
+        return None
+    return start
+
+
+def older_grid(conn: sqlite3.Connection, buckets: list[Bucket], tz: ZoneInfo) -> list[float | None]:
+    """Each bucket's net grid energy (kWh) that PG&E metered before the first reading, None without any."""
+    nets: list[float | None] = [None] * len(buckets)
+    if not buckets or first_older_hour(conn, tz) is None:
+        return nets
+    starts = [b.start for b in buckets]
+    rows = conn.execute(
+        'SELECT start, net_kwh FROM utility_hours WHERE start >= ? AND start < ? AND "end" <= ?'
+        " AND net_kwh IS NOT NULL",
+        (buckets[0].start, buckets[-1].end, first_site_ts(conn)),
+    )
+    for start, net in rows:
+        index = bisect.bisect_right(starts, start) - 1
+        nets[index] = (nets[index] or 0.0) + net
+    return nets
+
+
 def fill_site_buckets(conn: sqlite3.Connection, buckets: list[Bucket]) -> list[int]:
     """Fill each bucket's production, consumption and net energy from the site counters.
 

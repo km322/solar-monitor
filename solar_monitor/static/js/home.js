@@ -179,7 +179,7 @@ function renderLifetime(now) {
     el("strong", { text: `${fmtKwh(now.lifetime_production)} kWh` }),
     infoButton("System lifetime", () => [
       el("p", { text: "Everything your panels have made since they were installed, from the solar system's own counter." }),
-      el("p", { text: `History counts only ${state.lifetimeSince ? `since ${state.lifetimeSince}` : "since this monitor was set up"}, so its Lifetime total is smaller.` }),
+      el("p", { text: "History counts solar only since this monitor was set up, so its Lifetime total can be smaller." }),
     ])
   );
 }

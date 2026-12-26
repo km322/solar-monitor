@@ -14,7 +14,8 @@ export const state = {
   panels: null,
   /** The saved roof layout, or null; undefined until the server has said which. */
   roof: undefined,
-  lifetimeSince: undefined,
+  /** The first month of History's Lifetime ("Sep 2026"), or null while it is not known. */
+  lifetimeSince: null,
 };
 
 /** The version of the page's files, from the first answer that names it. */

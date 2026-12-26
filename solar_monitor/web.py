@@ -10,8 +10,9 @@ It only reads the database. The one thing it writes itself is the roof drawing (
 * ``/api/session``: which optional features are on, and the app's version.
 * ``/login`` and ``POST /logout``: signing in and out.
 * ``POST /api/check``: run the connection test.
-* ``/api/pge``, ``POST /api/pge/sync`` and ``POST /api/pge/mfa``: the check against PG&E, a pull now, and
-  one PG&E sign-in step (the form field ``option`` or ``code``). ``404`` while the check is off.
+* ``/api/pge``, ``POST /api/pge/sync`` and ``POST /api/pge/mfa``: the check against PG&E, a pull now (with
+  the form field ``full``, of every hour PG&E has), and one PG&E sign-in step (the form field ``option``
+  or ``code``). ``404`` while the check is off.
 
 With sign-in on, everything but ``/login`` and ``PUBLIC_FILES`` needs a session cookie: pages redirect to
 ``/login`` and ``/api/`` answers ``401``. A ``POST`` from another website is refused (``same_origin``), and
@@ -412,7 +413,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         elif self.server.pge is None:
             self._json(*NOT_FOUND)
         elif path == "/api/pge/sync":
-            self._pge_sync()
+            self._pge_sync(form)
         else:
             self._pge_mfa(form)
 
@@ -424,10 +425,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
         log.info("connection test requested from the dashboard by %s", self.client_address[0])
         self._json(200, self.server.check.run())
 
-    def _pge_sync(self):
+    def _pge_sync(self, form: dict[str, list[str]]):
         """Pull from PG&E, or wait for the pull already running, and answer with the new report."""
-        log.info("PG&E pull requested from the dashboard by %s", self.client_address[0])
-        self.server.pge.sync()
+        full = "full" in form
+        log.info(
+            "PG&E %s requested from the dashboard by %s",
+            "full pull" if full else "pull",
+            self.client_address[0],
+        )
+        self.server.pge.sync(full=full)
         self._api("/api/pge", {})
 
     def _pge_mfa(self, form: dict[str, list[str]]):

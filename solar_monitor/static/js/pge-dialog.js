@@ -1,10 +1,10 @@
 /**
  * The "Check against PG&E" window: pulls PG&E's hourly meter data, with a sign-in code when PG&E asks for one, and shows the
- * hours where the PVS's grid reading does not match it.
+ * hours where the PVS's grid reading does not match it. It can also pull all the hours PG&E has, for History.
  */
 
 import { $, el, icon, setChildren } from "./dom.js";
-import { LOCALE, fmtKwh, fmtMoney, fmtShortDay, fmtWhen, hourRange, isNum, isZeroPrecise, minutesOfDay, parseLocalDate, plural } from "./format.js";
+import { LOCALE, fmtFullDay, fmtKwh, fmtMoney, fmtShortDay, fmtWhen, hourRange, isNum, isZeroPrecise, minutesOfDay, parseLocalDate, plural } from "./format.js";
 import { statusWarnings } from "./pge-warnings.js";
 import { getJSON, postJSON, serverNow } from "./state.js";
 import { closeOnOutsideClick, dialogSection, loadingView, readings, verdictCard } from "./ui.js";
@@ -17,6 +17,7 @@ const POLL_LIMIT = 80;
 const LOADING = {
   open: ["Loading", ""],
   pull: ["Pulling from PG&E", "Signing in to PG&E and downloading your hourly meter data. This can take up to a minute."],
+  full: ["Pulling all historical data", "Signing in to PG&E and downloading every hour of meter data it has. This can take up to a minute."],
   wait: ["Pulling from PG&E", "A pull from PG&E is already running. This can take up to a minute."],
   option: ["Asking PG&E to send a code", "This takes a few seconds."],
   code: ["Checking the code", "Then downloading your hourly meter data from PG&E. This can take up to a minute."],
@@ -34,6 +35,7 @@ const getReport = () => getJSON("/api/pge");
 /** Open the window and show where the check stands. */
 export const open = () => send("open", getReport);
 const pull = () => send("pull", () => postJSON("/api/pge/sync"));
+const pullAll = () => send("full", () => postJSON("/api/pge/sync", { full: 1 }));
 const chooseOption = (id) => send("option", () => postJSON("/api/pge/mfa", { option: id }));
 const submitCode = (code) => send("code", () => postJSON("/api/pge/mfa", { code }));
 
@@ -124,7 +126,7 @@ function showError(error, kind) {
     title = "No answer from the solar computer";
     text = "The solar computer did not answer. Check that it is on and connected to the Wi-Fi, then try again.";
   }
-  const retry = kind === "pull" && !(status >= 400 && status < 500) ? pull : open;
+  const retry = (!(status >= 400 && status < 500) && { pull, full: pullAll }[kind]) || open;
   setStatus(title);
   setChildren($("pg-body"), [
     verdictCard("fail", title, text),
@@ -304,6 +306,7 @@ function renderReport(report, top) {
     summary ? summarySection(report) : null,
     days.length ? daysSection(days) : null,
     flagged.length ? flaggedSection(report) : null,
+    status.problem ? null : allDataSection(report),
     foot(status, nowTs),
   ]);
 }
@@ -421,6 +424,18 @@ function flaggedSection({ flagged: hours, flagged_total: total }) {
       total > hours.length ? el("p", { className: "cd-note", text: `Showing the newest ${hours.length} of ${total}.` }) : null,
       el("ul", { className: "cd-steps" }, hours.map(flaggedRow)),
     ]),
+  ]);
+}
+
+/** The button for every hour PG&E has, and what History has of them. */
+function allDataSection({ status, older_since: since }) {
+  let text = "Adds every hour of grid use that PG&E still has, usually about 3 years, to History. Once is enough.";
+  if (isNum(status.last_full_sync) && isNum(since)) text = `History has PG&E's hourly grid use since ${fmtFullDay(new Date(since * 1000))}.`;
+  else if (isNum(status.last_full_sync)) text = "PG&E has no hourly data from before Solar Monitor started.";
+  return dialogSection("All historical data", [
+    el("p", { className: "cd-note", text }),
+    el("p", { className: "cd-note", text: "Solar and home use stay blank before Solar Monitor started, because PG&E's meter can't see them." }),
+    el("button", { type: "button", className: "btn btn-quiet pg-later", onclick: pullAll }, [icon("chart"), el("span", { text: "Pull all historical data" })]),
   ]);
 }
 

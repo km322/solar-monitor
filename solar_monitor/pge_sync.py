@@ -1,7 +1,8 @@
 """Pull PG&E's hourly meter data for the "Check against PG&E": when asked, and once a day.
 
 The PG&E client is asynchronous, so its work runs on one thread with its own event loop, and the callers'
-threads wait for it. Only one operation runs at a time; a pull asked for meanwhile shares its result.
+threads wait for it. Only one operation runs at a time; a pull asked for meanwhile shares its result,
+unless it is a full one and the other is not.
 
 PG&E sometimes wants a one-time code. The sign-in then stays open while the person chooses where PG&E
 sends it (state ``choose``) and types it in (state ``code``). What PG&E hands back for the code, the login
@@ -12,6 +13,8 @@ The daily pull never asks for a code, which would send texts nobody expects: it 
 ``needs_code``. After ``AUTH_PAUSE_AFTER`` rejections of the password in a row it stops too
 (``auth_failed``), so that the pge.com account doesn't get locked; a single one may be PG&E's fault. It
 starts again when a pull from the dashboard works or the service restarts.
+
+A full pull, only when asked for, brings every hour PG&E still has, also from before the PVS was logged.
 """
 
 from __future__ import annotations
@@ -32,9 +35,8 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from . import store, system
-from .api.pge_view import grid_reading_span
+from .api.pge_view import first_day_checked
 from .auth import write_private
-from .energy import local_date, midnight
 from .pge import LoginRejected, NeedsCode, PgeUnavailable
 
 log = logging.getLogger("solar_monitor.pge")
@@ -45,18 +47,19 @@ OPERATION_TIMEOUT = 180
 CLOSE_TIMEOUT = 10
 CODE_WAIT_SECONDS = 10 * 60
 WINDOW_DAYS = 45
+FULL_DAYS = 10 * 365
 DAILY_FROM_HOUR = 6
 DAILY_GAP_SECONDS = 20 * 3600
 CODE_PATTERN = re.compile(r"[0-9]{4,10}")
 AUTH_PAUSE_AFTER = 2
-STATUS_FIELDS = ("last_sync", "last_attempt", "last_error", "account")
+STATUS_FIELDS = ("last_sync", "last_attempt", "last_error", "account", "last_full_sync")
 
 AUTH_FAILED = (
     "PG&E did not accept the username or password. Check PGE_USERNAME and PGE_PASSWORD in .env, "
     "then restart the service."
 )
 WRONG_CODE = "That code didn't work. Check it and try again, or press Pull from PG&E now to get a new one."
-CODE_TIMED_OUT = "The code request timed out. Press Pull from PG&E now to try again."
+CODE_TIMED_OUT = "The code request timed out. Pull again to get a new code."
 UNEXPECTED = (
     f"Something went wrong while talking to PG&E. Try again later; {system.log_name()} has the details."
 )
@@ -106,6 +109,7 @@ class PgeSync:
         self._state = "idle"
         self._client = None
         self._options: dict[str, str] = {}
+        self._full = False
         self._waiting_since = 0.0
         self._resume_after_restart()
 
@@ -125,13 +129,14 @@ class PgeSync:
             "auth_failed": bool(saved.get("auth_failed")),
         }
 
-    def sync(self, auto: bool = False) -> dict:
+    def sync(self, auto: bool = False, full: bool = False) -> dict:
         """Sign in and pull, or wait for the pull already running. Returns the status afterwards.
 
         While PG&E waits for a code this starts the sign-in again, except for the daily pull (``auto``).
+        ``full`` pulls every hour PG&E still has, also when a sign-in for it is started again.
         """
         if self.problem is None:
-            self._sync(auto)
+            self._sync(auto, full)
         return self.status()
 
     def choose(self, option_id: str) -> dict:
@@ -216,17 +221,20 @@ class PgeSync:
         if not thread.is_alive():
             loop.close()
 
-    def _sync(self, auto: bool) -> None:
+    def _sync(self, auto: bool, full: bool) -> None:
         self.expire()
         with self._lock:
-            running = self._current
+            running, running_full = self._current, self._full
             if running is None:
                 if auto and self._state != "idle":
                     return
                 current = self._current = threading.Event()
                 pending = self._take_pending()
+                self._full = full or (pending is not None and self._full)
         if running is not None:
             running.wait()
+            if full and not running_full and self._state == "idle":
+                self._sync(auto, full)
             return
         try:
             self._close(pending)
@@ -286,6 +294,8 @@ class PgeSync:
             start, end = self._window(now)
             hours = self._run(_sign_in_and_fetch(client, login_data, start, end), deadline)
             self._store(hours, now)
+            if self._full:
+                self._record(last_full_sync=int(now))
             self._record(
                 last_sync=int(now),
                 last_error=None,
@@ -364,12 +374,14 @@ class PgeSync:
             log.debug("closing the PG&E connection failed", exc_info=True)
 
     def _window(self, now: float) -> tuple[datetime, datetime]:
-        """From ``WINDOW_DAYS`` ago, or the day the PVS's grid readings start if later, to now."""
-        start = now - WINDOW_DAYS * 86400
-        with closing(store.connect(self.db_path)) as conn:
-            first, _ = grid_reading_span(conn)
-        if first is not None:
-            start = max(start, midnight(local_date(first, self.tz), self.tz))
+        """From ``WINDOW_DAYS`` ago, or the day the PVS's grid readings start if later, to now.
+
+        A full pull asks for ``FULL_DAYS``, far more than the 3 years or so that PG&E keeps.
+        """
+        start = now - (FULL_DAYS if self._full else WINDOW_DAYS) * 86400
+        if not self._full:
+            with closing(store.connect(self.db_path)) as conn:
+                start = first_day_checked(conn, self.tz, start)
         return datetime.fromtimestamp(start, self.tz), datetime.fromtimestamp(now, self.tz)
 
     def _store(self, hours: list, now: float) -> None:

@@ -10,6 +10,7 @@ import { hideTooltip, showTooltip } from "./ui.js";
 export const SERIES = {
   production: { label: "Solar Production", short: "Solar", cls: "solar", color: "var(--solar)", filled: "filled-1" },
   consumption: { label: "Home Consumption", short: "Home", cls: "home", color: "var(--home)", filled: "filled-2" },
+  net: { label: "Net Grid Usage", short: "Grid", cls: "cost", color: "var(--grid)" },
   energy: { label: "Energy", short: "Energy", cls: "solar", color: "var(--solar)" },
   without_solar: { label: "Without solar", short: "Without solar", cls: "nosolar", color: "var(--nosolar)", filled: "filled-1" },
   net_cost: { label: "Your cost", short: "Your cost", cls: "cost", color: "var(--grid)", filled: "filled-2" },
@@ -452,7 +453,7 @@ export function lowGlyph() {
 /** A legend item's picture: small outlined bars for "So far", else what the style sheet has for its kind. */
 function swatch(item) {
   if (item.kind === "partial") {
-    const { keys } = item;
+    const keys = item.keys.slice(0, 2);
     const node = svgEl("svg", { viewBox: "0 0 20 16", class: "sw-glyph", "aria-hidden": "true", focusable: "false" });
     const w = keys.length > 1 ? 7 : 10;
     keys.forEach((key, i) => {
@@ -468,7 +469,13 @@ export function legend(container, items) {
   container.replaceChildren(...items.map((item) => el("span", { className: "legend-item" }, [swatch(item), item.label])));
 }
 
+/** The energy series to draw. With hours from before the logger that includes the net grid use, alone if there is no solar. */
 export function energySeries(data) {
+  if (!data.older) return loggedSeries(data);
+  return data.buckets.some((b) => isNum(b.production)) ? [...loggedSeries(data), "net"] : ["net"];
+}
+
+export function loggedSeries(data) {
   return data.has_consumption ? ["production", "consumption"] : ["production"];
 }
 

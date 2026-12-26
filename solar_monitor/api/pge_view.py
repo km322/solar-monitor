@@ -18,9 +18,9 @@ from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
 from .. import billing
-from ..energy import SITE_MAX_KW, counter_deltas, distribute, local_date, span_buckets
+from ..energy import SITE_MAX_KW, counter_deltas, distribute, local_date, midnight, span_buckets
 from ..store import window_samples
-from .common import precise, safe_money
+from .common import first_older_hour, precise, safe_money
 
 TOLERANCE_KWH = 0.5
 TOLERANCE_PCT = 10
@@ -85,6 +85,15 @@ def grid_reading_span(conn: sqlite3.Connection) -> tuple[int | None, int | None]
     return tuple(
         conn.execute(f"SELECT (SELECT MIN(msmt) {readings}), (SELECT MAX(msmt) {readings})").fetchone()
     )
+
+
+def first_day_checked(conn: sqlite3.Connection, tz: ZoneInfo, since: int) -> int:
+    """``since``, or the midnight before the PVS's first grid reading if that is later.
+
+    PG&E's hours from before then, kept for History, have nothing to be compared with.
+    """
+    first, _ = grid_reading_span(conn)
+    return since if first is None else max(since, midnight(local_date(first, tz), tz))
 
 
 def _app_costs(
@@ -196,9 +205,10 @@ def pge_report(
 ) -> dict:
     """Everything the "Check against PG&E" window shows, for the last ``REPORT_DAYS`` days.
 
-    ``days`` and ``flagged`` are newest first; ``flagged`` has at most ``MAX_FLAGGED`` hours.
+    ``days`` and ``flagged`` are newest first; ``flagged`` has at most ``MAX_FLAGGED`` hours. ``older_since``
+    is where History's hours from before the first reading start, None without any.
     """
-    rows = _utility_rows(conn, now_ts - REPORT_DAYS * 86400, now_ts)
+    rows = _utility_rows(conn, first_day_checked(conn, tz, now_ts - REPORT_DAYS * 86400), now_ts)
     report = {
         "status": status,
         "has_grid_meter": billing.has_grid_meter(conn),
@@ -208,6 +218,7 @@ def pge_report(
         "days": [],
         "flagged": [],
         "flagged_total": 0,
+        "older_since": first_older_hour(conn, tz),
     }
     if not rows:
         return report
@@ -238,7 +249,7 @@ def pge_check(conn: sqlite3.Connection, tz: ZoneInfo, now_ts: int, status: dict,
     """
     if status.get("problem"):
         return None
-    rows = _utility_rows(conn, now_ts - days * 86400, now_ts)
+    rows = _utility_rows(conn, first_day_checked(conn, tz, now_ts - days * 86400), now_ts)
     flagged = [row["start"] for row, outcome, _ in _outcomes(conn, tz, rows) if outcome == "flagged"]
     return {
         "days": days,

@@ -107,3 +107,38 @@ test("the panels' answer puts no banner over a replay that opened meanwhile", as
   await load;
   assert.ok($("banner").hidden, $("banner").textContent);
 });
+
+test("History shows PG&E's grid use from before the logger, and says what is missing", async () => {
+  Object.assign(state, { view: "history", range: "day" });
+  const start = new Date(2025, 5, 1).getTime() / 1000;
+  const bucket = (i) => ({ label: `${i} AM`, start: start + i * 3600, end: start + (i + 1) * 3600, has_data: false, estimated: false, complete: false, production: null, consumption: null, net: null });
+  const older = { until: new Date(2026, 10, 10, 9).getTime() / 1000, net: [1.5, -2], total: -0.5, max_kwh: 6, min_kwh: -7 };
+  const none = { production: null, consumption: null, net: null };
+  for (const [fields, note] of [[{ older }, /^Until Tuesday, Nov 10, 2026 there is only grid use/], [{}, /^$/]]) {
+    const load = history.load();
+    sent("/api/history?range=day", { ...historyAnswer("day", "Sunday, Jun 1"), totals: none, buckets: [bucket(0), bucket(1)], ...fields }).answer();
+    await load;
+    assert.match($("hist-older").textContent, note);
+    assert.equal($("hist-older").hidden, !fields.older);
+    assert.equal(/0\.50.*Export/.test($("hist-tiles").textContent), Boolean(fields.older));
+    assert.equal(/1\.50 Import.*2\.00 Export/.test($("hist-table").textContent), Boolean(fields.older));
+  }
+});
+
+test("Lifetime starts with PG&E's first month in kWh, and with the readings in dollars", async () => {
+  Object.assign(state, { view: "history", range: "lifetime", histMode: "energy" });
+  const year = { label: "2024", start: new Date(2024, 0, 1).getTime() / 1000, end: new Date(2025, 0, 1).getTime() / 1000, has_data: false, production: null, consumption: null, net: null, net_cost: 1 };
+  const older = { until: new Date(2026, 10, 10).getTime() / 1000, net: [1], total: 1, max_kwh: 1, min_kwh: 0 };
+  const answer = { ...historyAnswer("lifetime", ""), totals: { ...TOTALS, net_cost: 1 }, buckets: [year], older };
+  const load = history.load();
+  sent("/api/history?range=lifetime", answer).answer();
+  await settle();
+  const january = { ...year, end: new Date(2024, 1, 1).getTime() / 1000 };
+  request("/api/history?range=year&date=2024-07-02").answer({ ...answer, range: "year", buckets: [january] });
+  await load;
+  assert.equal($("hist-title").textContent, "Since Jan 2024");
+  state.histMode = "money";
+  history.redraw();
+  assert.equal($("hist-title").textContent, "Since Nov 2026");
+  state.histMode = "energy";
+});

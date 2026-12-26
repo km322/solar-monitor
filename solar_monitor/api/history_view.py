@@ -8,8 +8,17 @@ from zoneinfo import ZoneInfo
 
 from .. import billing
 from ..energy import Bucket, end_of_day, local_date, long_date, make_buckets, shift_anchor
-from .common import energy_totals, fill_site_buckets, first_site_ts, has_consumption, precise, safe_money
-from .scales import history_extent
+from .common import (
+    energy_totals,
+    fill_site_buckets,
+    first_older_hour,
+    first_site_ts,
+    has_consumption,
+    older_grid,
+    precise,
+    safe_money,
+)
+from .scales import history_extent, older_grid_extent
 
 FILLED_SERIES = ("production", "consumption")
 
@@ -26,8 +35,13 @@ def history(
 
     A bucket is ``complete`` when readings, or an outage filled with PG&E's data, cover all of it. ``filled``
     is the part of its values that came from filling an outage.
+
+    A period with hours that PG&E metered before the first reading also has ``older``: when readings start,
+    the net grid energy of those hours per bucket and in total, and the ends of its scale. Solar and home
+    use are unknown there.
     """
-    first = first_site_ts(conn)
+    logged = first_site_ts(conn)
+    first = first_older_hour(conn, tz) or logged
     buckets = make_buckets(range_kind, anchor, tz, local_date(first, tz).year if first else None)
     covered = fill_site_buckets(conn, buckets)
     max_kwh = history_extent(conn, range_kind, tz, today)
@@ -43,6 +57,15 @@ def history(
         "buckets": [_bucket_json(b, seconds) for b, seconds in zip(buckets, covered, strict=True)],
         "totals": energy_totals(buckets),
     }
+    nets = older_grid(conn, buckets, tz)
+    known = [net for net in nets if net is not None]
+    if known:
+        result["older"] = {
+            "until": logged,
+            "net": [precise(net) for net in nets],
+            "total": precise(sum(known)),
+            **older_grid_extent(conn, range_kind, tz, local_date(first, tz), local_date(logged, tz)),
+        }
     if household is not None:
         _add_money(result, conn, household, tz, buckets)
     return result

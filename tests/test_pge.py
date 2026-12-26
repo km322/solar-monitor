@@ -22,7 +22,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from solar_monitor import billing, pge, pge_sync, store
+from solar_monitor import api, billing, pge, pge_sync, store
 from solar_monitor.api import pge_view
 from solar_monitor.dev import simulate
 from solar_monitor.energy import midnight
@@ -50,6 +50,7 @@ from tests.helpers import (
 HAS_OPOWER = importlib.util.find_spec("opower") is not None
 DAY = date(2026, 11, 10)
 NOW = local_ts(2026, 11, 20, 12)
+NOW_DAY = date(2026, 11, 20)
 
 
 def write_grid(conn, start: int, hours: list[tuple[float, float]], skip: range | None = None) -> None:
@@ -195,6 +196,7 @@ class ReportTests(DatabaseTestCase):
                 "days": [],
                 "flagged": [],
                 "flagged_total": 0,
+                "older_since": None,
             },
         )
 
@@ -502,6 +504,65 @@ class HomeCheckTests(DatabaseTestCase):
         )
         self.assertNotIn("1234567890", json.dumps(check))
         self.assertNotIn("example.com", json.dumps(check))
+
+
+class OlderHistoryTests(DatabaseTestCase):
+    """PG&E's hours from before the first reading: in History, but not in the check."""
+
+    FIRST = local_ts(2026, 11, 10, 2) + 45 * 60
+
+    def setUp(self):
+        super().setUp()
+        self.poll(self.FIRST, pv_kw=0, load_kw=1, pv_en=10.0, load_en=10.0, net_en=0.0)
+        self.poll(self.FIRST + 3600, pv_kw=0, load_kw=1, pv_en=10.0, load_en=11.0, net_en=1.0)
+
+    def history(self, range_kind, day):
+        return api.history(self.conn, range_kind, day, LA, NOW_DAY)
+
+    def test_history_goes_back_to_pg_es_first_hour(self):
+        self.assertIsNone(self.history("day", DAY)["prev"])
+        write_pge(self.conn, local_ts(2024, 3, 5), [1.0])
+        self.assertEqual(self.history("day", DAY)["prev"], "2026-11-09")
+        self.assertIsNone(self.history("day", date(2024, 3, 5))["prev"])
+        self.assertEqual(
+            [b["label"] for b in self.history("lifetime", DAY)["buckets"]], ["2024", "2025", "2026"]
+        )
+
+    def test_a_period_has_only_the_net_grid_energy(self):
+        write_pge(self.conn, local_ts(2024, 5, 1), [1.5, None, -2.0])
+        data = self.history("day", date(2024, 5, 1))
+        self.assertEqual(data["older"]["net"][:4], [1.5, None, -2.0, None])
+        self.assertEqual((data["older"]["total"], data["older"]["until"]), (-0.5, self.FIRST))
+        self.assertEqual((data["older"]["max_kwh"], data["older"]["min_kwh"]), (1.5, -2.0))
+        for name in ("production", "consumption", "net"):
+            self.assertIsNone(data["totals"][name])
+            self.assertEqual({b[name] for b in data["buckets"]}, {None})
+        self.assertEqual(self.history("month", date(2024, 5, 1))["older"]["net"][0], -0.5)
+
+    def test_the_hour_of_the_first_reading_and_later_ones_are_left_out(self):
+        write_pge(self.conn, local_ts(2026, 11, 9, 23), [1.0, 2.0, 4.0, 8.0, 16.0])
+        older = self.history("day", DAY)["older"]
+        self.assertEqual(older["net"][:5], [2.0, 4.0, None, None, None])
+
+    def test_a_period_without_older_hours_is_unchanged(self):
+        before = self.history("day", NOW_DAY)
+        write_pge(self.conn, local_ts(2024, 5, 1), [1.5])
+        self.assertEqual(self.history("day", NOW_DAY), before)
+        self.assertNotIn("older", before)
+
+    def test_hours_of_the_first_day_alone_change_nothing(self):
+        write_pge(self.conn, local_ts(2026, 11, 10), [1.0, 1.0])
+        data = self.history("day", DAY)
+        self.assertNotIn("older", data)
+        self.assertIsNone(data["prev"])
+
+    def test_the_check_starts_on_the_day_of_the_first_grid_reading(self):
+        write_grid(self.conn, local_ts(2026, 11, 10, 3), [(1.0, 0.0)])
+        write_pge(self.conn, local_ts(2026, 11, 9, 23), [1.0, 1.0, 1.0, 1.0, 1.0])
+        report = pge_view.pge_report(self.conn, LA, NOW, idle_status())
+        self.assertEqual(report["summary"]["first"], local_ts(2026, 11, 10))
+        self.assertEqual([day["date"] for day in report["days"]], ["2026-11-10"])
+        self.assertEqual(report["older_since"], local_ts(2026, 11, 9, 23))
 
 
 @needs_jsc
@@ -985,6 +1046,48 @@ class PgeSyncTests(unittest.TestCase):
         sync.sync()
         _, start, _ = self.script.calls[-1]
         self.assertEqual(start, datetime(2026, 11, 12, tzinfo=LA))
+
+    def test_a_full_pull_asks_for_10_years_also_after_a_code(self):
+        sync = self.make()
+        with contextlib.closing(store.connect(self.db)) as conn:
+            write_grid(conn, local_ts(2026, 11, 12, 15), [(1.0, 0.0)])
+        self.assertEqual(sync.sync(full=True)["state"], "choose")
+        sync.choose("Email")
+        status = sync.submit_code("123456")
+        self.assertEqual(self.script.calls[-1][1].timestamp(), self.clock.now - 3650 * 86400)
+        self.assertEqual(status["last_full_sync"], int(self.clock.now))
+        self.clock.now += 60
+        status = sync.sync()
+        self.assertEqual(self.script.calls[-1][1], datetime(2026, 11, 12, tzinfo=LA))
+        self.assertEqual(status["last_full_sync"], int(self.clock.now) - 60, "the next pull is a usual one")
+
+    def test_a_new_code_keeps_the_full_pull(self):
+        sync = self.make()
+        sync.sync(full=True)
+        self.assertIsNotNone(self.sign_in(sync)["last_full_sync"])
+
+    def test_a_full_pull_asked_for_during_a_usual_one_runs_after_it(self):
+        self.save_login_data()
+        self.script.gate = threading.Event()
+        self.addCleanup(self.script.gate.set)
+        sync = self.make()
+        threads = [threading.Thread(target=sync.sync, kwargs={"full": full}) for full in (False, True)]
+        threads[0].start()
+        deadline = time.monotonic() + 5
+        while not self.script.calls and time.monotonic() < deadline:
+            time.sleep(0.01)
+        threads[1].start()
+        time.sleep(0.1)
+        self.script.gate.set()
+        for thread in threads:
+            thread.join(10)
+        starts = [call[1].timestamp() for call in self.script.calls if call[0] == "hours"]
+        self.assertEqual(starts, [self.clock.now - days * 86400 for days in (45, 3650)])
+
+    def test_a_full_pull_that_fails_is_not_counted(self):
+        self.save_login_data()
+        self.script.hours_error = PgeUnavailable("down")
+        self.assertIsNone(self.make().sync(full=True)["last_full_sync"])
 
     def test_a_new_pull_replaces_revised_hours(self):
         self.save_login_data()

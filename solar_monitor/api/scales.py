@@ -9,7 +9,7 @@ from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
 from ..energy import GAP_SECONDS, PANEL_MAX_KW, counter_deltas, local_date, span_buckets
-from .common import fill_site_buckets, first_site_ts, panel_numbers, precise, precise_watts
+from .common import fill_site_buckets, first_site_ts, older_grid, panel_numbers, precise, precise_watts
 
 SCALE_CACHE_SECONDS = 15 * 60
 SCALE_HISTORY_DAYS = 730
@@ -25,7 +25,7 @@ _scale_cache_lock = threading.Lock()
 
 
 def _cached(conn: sqlite3.Connection, key: tuple, compute):
-    """The result of ``compute``, which reads up to two years, kept for ``SCALE_CACHE_SECONDS``.
+    """The result of ``compute``, which reads years of data, kept for ``SCALE_CACHE_SECONDS``.
 
     The keys change with the time, so expired results are dropped whenever a new one is stored.
     """
@@ -71,6 +71,19 @@ def history_extent(conn: sqlite3.Connection, range_kind: str, tz: ZoneInfo, toda
         return precise(max(max(values), system_floor_kwh(conn, granularity)))
 
     return _cached(conn, ("history", range_kind, str(tz), today.isoformat()), compute)
+
+
+def older_grid_extent(
+    conn: sqlite3.Connection, range_kind: str, tz: ZoneInfo, first_day: date, last_day: date
+) -> dict:
+    """The highest and lowest net grid energy (kWh) of any bucket, from before the first reading."""
+
+    def compute():
+        buckets = span_buckets(SCALE_GRANULARITY[range_kind], first_day, last_day, tz)
+        nets = [net for net in older_grid(conn, buckets, tz) if net is not None]
+        return {"max_kwh": precise(max(nets)), "min_kwh": precise(min(nets))}
+
+    return _cached(conn, ("older", range_kind, str(tz), first_day.isoformat()), compute)
 
 
 def system_floor_kwh(conn: sqlite3.Connection, granularity: str) -> float:

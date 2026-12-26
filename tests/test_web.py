@@ -1233,6 +1233,7 @@ class PgeTests(unittest.TestCase):
         "last_attempt",
         "last_error",
         "account",
+        "last_full_sync",
         "needs_code",
         "auth_failed",
     )
@@ -1304,6 +1305,13 @@ class PgeTests(unittest.TestCase):
         self.assertNotIn("123 456", text)
         self.assertNotIn("000000", text)
 
+    def test_the_full_field_asks_for_every_hour(self):
+        base = self.serve()
+        with mock.patch.object(self.pge, "sync") as sync:
+            self.post(base, "/api/pge/sync")
+            self.post(base, "/api/pge/sync", [("full", "1")])
+        self.assertEqual([call.kwargs["full"] for call in sync.call_args_list], [False, True])
+
     def test_home_lists_the_hours_that_dont_match_after_a_pull(self):
         base = self.serve()
         check = self.home_check(base)
@@ -1363,6 +1371,7 @@ class PgeTests(unittest.TestCase):
                     "days",
                     "flagged",
                     "flagged_total",
+                    "older_since",
                 )
             ),
         )

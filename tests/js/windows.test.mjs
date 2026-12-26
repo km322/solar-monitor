@@ -15,7 +15,7 @@ const CHECK = {
 };
 const PGE = {
   status: { state: "idle", options: [], problem: null, last_sync: null, last_attempt: null, last_error: null, account: null, needs_code: false, auth_failed: false },
-  has_grid_meter: true, tolerance_kwh: 0.1, tolerance_pct: 10, summary: null, days: [], flagged: [], flagged_total: 0,
+  has_grid_meter: true, tolerance_kwh: 0.1, tolerance_pct: 10, summary: null, days: [], flagged: [], flagged_total: 0, older_since: null,
 };
 const PANEL = { sn: "A1", number: 1, status: "green", power_w: 200, today_kwh: 1.5 };
 const DETAIL = {
@@ -115,6 +115,25 @@ test("Try again repeats a pull that got no answer, but never sends a code twice"
   await settle();
   $("pg-body").find("button", "Try again").click();
   assert.deepEqual(requested(), ["/api/pge/sync"]);
+});
+
+test("Pull all historical data says what History has, and Try again repeats it", async () => {
+  pgeDialog.open();
+  request("/api/pge").answer(PGE);
+  await settle();
+  $("pg-body").find("button", "Pull all historical data").click();
+  request("/api/pge/sync").fail();
+  await settle();
+  $("pg-body").find("button", "Try again").click();
+  const added = pge({ last_sync: RAN_AT, last_full_sync: RAN_AT });
+  request("/api/pge/sync").answer({ ...added, older_since: new Date(2024, 2, 5).getTime() / 1000 });
+  await settle();
+  assert.match($("pg-body").textContent, /grid use since Tue, Mar 5, 2024/);
+  assert.ok($("pg-body").find("button", "Pull all historical data"));
+  pgeDialog.open();
+  request("/api/pge").answer(added);
+  await settle();
+  assert.match($("pg-body").textContent, /PG&E has no hourly data from before/);
 });
 
 test("a pull that runs elsewhere is waited for until the window closes", async (t) => {
