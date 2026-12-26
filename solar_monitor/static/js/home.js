@@ -18,28 +18,30 @@ import { renderHealth } from "./panel-status.js";
 import { open as openPgeWindow } from "./pge-dialog.js";
 import { homeRows } from "./pge-warnings.js";
 import { drawScene, scenePhase, updateScene } from "./scene.js";
-import { getJSON, offlineCutoffTs, serverNow, state } from "./state.js";
+import { getJSON, loadLatest, offlineCutoffTs, serverNow, state } from "./state.js";
 import { closePopoverIn, infoButton, scalePill, setBanner, setSiteName, wirePopover } from "./ui.js";
 
 /** Fetch and render Home. Only the first load shows as busy; later refreshes keep the last numbers on screen. */
-export async function load() {
+export function load() {
   const view = $("view-home");
   if (!state.todayChart) view.setAttribute("aria-busy", "true");
-  try {
-    const [now, day, panels] = await Promise.all([
-      getJSON("/api/now"),
-      getJSON("/api/history?range=day"),
-      getJSON("/api/panels").catch((error) => {
-        console.warn(error);
-        return null;
-      }),
-    ]);
-    Object.assign(state, { now, todayChart: day, panels: panels || state.panels });
-    setBanner("");
-    render();
-  } finally {
-    view.removeAttribute("aria-busy");
-  }
+  return loadLatest(
+    () =>
+      Promise.all([
+        getJSON("/api/now"),
+        getJSON("/api/history?range=day"),
+        getJSON("/api/panels").catch((error) => {
+          console.warn(error);
+          return null;
+        }),
+      ]),
+    ([now, day, panels]) => {
+      Object.assign(state, { now, todayChart: day, panels: panels || state.panels });
+      setBanner("");
+      render();
+    },
+    () => view.removeAttribute("aria-busy")
+  );
 }
 
 /** /api/now states that have right-now numbers a live reading may replace. */

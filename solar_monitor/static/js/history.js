@@ -6,7 +6,7 @@ import { fmtKwh, fmtLongDay, fmtMoney, fmtWhen, isNum, isoDate, LOCALE, median, 
 import { energyTooltipRows, renderEnergyTable, renderTotals, scaleInfo } from "./energy.js";
 import { isFilled } from "./filled.js";
 import { hasMoney, moneyInfo, moneyTooltipRows, renderMoneyTable, renderMoneyTotals } from "./money.js";
-import { fetchWithNow, getJSON, loadHistMode, offlineCutoffTs, saveHistMode, serverNow, state } from "./state.js";
+import { fetchWithNow, getJSON, loadHistMode, loadLatest, offlineCutoffTs, saveHistMode, serverNow, state } from "./state.js";
 import { closePopover, dayTitle, infoButton, reportLoadError, scalePill, setBanner, setSiteName } from "./ui.js";
 
 const capitalize = (word) => word[0].toUpperCase() + word.slice(1);
@@ -16,7 +16,6 @@ const MONEY_KEYS = ["without_solar", "net_cost"];
 const LOW_DAY_SHARE = 0.5;
 /** Low days are only marked when at least this many complete days set the normal. */
 const MIN_NORMAL_DAYS = 4;
-let historyRequest = 0;
 /** The range and anchor on screen, so the 60 s refresh does not dim the view. */
 let shownPeriod = null;
 
@@ -56,27 +55,29 @@ async function findLifetimeSince(lifetime) {
   }
 }
 
-export async function load() {
-  const request = ++historyRequest;
+export function load() {
   const params = new URLSearchParams({ range: state.range });
   if (state.anchor) params.set("date", state.anchor);
   const period = params.toString();
   const view = $("view-history");
   if (period !== shownPeriod) view.setAttribute("aria-busy", "true");
-  try {
-    const { data, now } = await fetchWithNow(`/api/history?${params}`);
-    if (data.range === "lifetime") await findLifetimeSince(data);
-    if (request !== historyRequest) return;
-    if (now) state.now = now;
-    setSiteName(state.now);
-    state.history = data;
-    shownPeriod = period;
-    const stale = state.now && state.now.state === "offline" && state.now.last_update;
-    setBanner(stale ? `No connection since ${fmtWhen(state.now.last_update, serverNow())}. Numbers are from then.` : "");
-    render();
-  } finally {
-    if (request === historyRequest) view.removeAttribute("aria-busy");
-  }
+  return loadLatest(
+    async () => {
+      const answer = await fetchWithNow(`/api/history?${params}`);
+      if (answer.data.range === "lifetime") await findLifetimeSince(answer.data);
+      return answer;
+    },
+    ({ data, now }) => {
+      if (now) state.now = now;
+      setSiteName(state.now);
+      state.history = data;
+      shownPeriod = period;
+      const stale = state.now && state.now.state === "offline" && state.now.last_update;
+      setBanner(stale ? `No connection since ${fmtWhen(state.now.last_update, serverNow())}. Numbers are from then.` : "");
+      render();
+    },
+    () => view.removeAttribute("aria-busy")
+  );
 }
 
 function bucketTitle(range, bucket) {

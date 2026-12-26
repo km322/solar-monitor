@@ -79,6 +79,25 @@ export async function fetchWithNow(url) {
   return { data, now };
 }
 
+let lastLoad = 0;
+
+/**
+ * Show what fetchData gets, unless another load, of any screen, has started since: a slow old answer never replaces a newer
+ * one, and neither does its error. done runs after the newest load, also when it failed.
+ */
+export async function loadLatest(fetchData, show, done = () => {}) {
+  const load = ++lastLoad;
+  const isLatest = () => load === lastLoad;
+  try {
+    const data = await fetchData();
+    if (isLatest()) show(data);
+  } catch (error) {
+    if (isLatest()) throw error;
+  } finally {
+    if (isLatest()) done();
+  }
+}
+
 /** Server clock (the API's "now"), falling back to the browser clock. */
 export function serverNow() {
   return state.now && isNum(state.now.now) ? state.now.now : Date.now() / 1000;

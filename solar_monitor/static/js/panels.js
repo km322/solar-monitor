@@ -9,7 +9,7 @@ import * as replay from "./replay.js";
 import * as roofEditor from "./roof-editor.js";
 import { directionName, serialsOf, startingRoof } from "./roof-layout.js";
 import { compass, drawRoof, isTight } from "./roof-map.js";
-import { fetchWithNow, getJSON, serverNow, state } from "./state.js";
+import { fetchWithNow, getJSON, loadLatest, serverNow, state } from "./state.js";
 import { infoButton, reportLoadError, setBanner, setSiteName, tile } from "./ui.js";
 
 /** The smallest text on the drawn roof, and the smallest in a closer look, which may be wider than the screen. */
@@ -18,16 +18,21 @@ const CLOSE_TEXT_PX = 16;
 let isClose = false;
 const northUp = compass();
 
-export async function load() {
+export function load() {
   if (replay.isOpen()) return replay.load();
   const before = state.roof;
-  const [{ data, now }, roof] = await Promise.all([fetchWithNow("/api/panels"), getJSON("/api/roof").catch(() => null)]);
-  if (roof && state.roof === before) state.roof = roof.layout;
-  if (now) state.now = now;
-  setSiteName(state.now);
-  state.panels = data;
-  setBanner(data.state === "offline" && data.last_site_update ? `No connection since ${fmtWhen(data.last_site_update, serverNow())}. Panel numbers are from then.` : "");
-  render();
+  return loadLatest(
+    () => Promise.all([fetchWithNow("/api/panels"), getJSON("/api/roof").catch(() => null)]),
+    ([{ data, now }, roof]) => {
+      if (roof && state.roof === before) state.roof = roof.layout;
+      if (now) state.now = now;
+      setSiteName(state.now);
+      state.panels = data;
+      const stale = !replay.isOpen() && data.state === "offline" && data.last_site_update;
+      setBanner(stale ? `No connection since ${fmtWhen(data.last_site_update, serverNow())}. Panel numbers are from then.` : "");
+      render();
+    }
+  );
 }
 
 /**
