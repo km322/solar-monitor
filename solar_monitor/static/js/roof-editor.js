@@ -382,10 +382,9 @@ function drawActions() {
 }
 
 function moveRow(spot, by) {
-  const cells = sections[spot.section].cells;
   const next = shiftRow(sections, spot, by);
-  if (next !== sections && !chosen.sn) {
-    const index = cells.filter((cell) => cell.row !== spot.row).length + cells.filter((cell) => cell.row === spot.row).findIndex((cell) => cell.col === spot.col);
+  if (!chosen.sn) {
+    const index = sections[spot.section].cells.findIndex((cell) => isAt(cell, spot));
     const { row, col } = next[spot.section].cells[index];
     chosen = { section: spot.section, row, col };
   }

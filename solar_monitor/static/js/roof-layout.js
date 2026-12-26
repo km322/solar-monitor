@@ -89,10 +89,9 @@ export function extend(sections, index, way) {
 
 /** Move a whole row to the side; nothing changes when it would cover a panel of another row. */
 export function shiftRow(sections, { section: index, row }, by) {
-  const cells = sections[index].cells;
-  const others = cells.filter((cell) => cell.row !== row);
-  const moved = cells.filter((cell) => cell.row === row).map((cell) => ({ ...cell, col: cell.col + by }));
-  return moved.some((cell) => others.some((other) => overlaps(other, cell))) ? sections : changeCells(sections, index, () => [...others, ...moved]);
+  const cells = sections[index].cells.map((cell) => (cell.row === row ? { ...cell, col: cell.col + by } : cell));
+  const isCovered = cells.some((cell) => cell.row === row && cells.some((other) => other.row !== row && overlaps(other, cell)));
+  return isCovered ? sections : changeCells(sections, index, () => cells);
 }
 
 /** Whether a spot is at most one panel outside the section's places, and within the largest grid. */
