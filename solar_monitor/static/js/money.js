@@ -33,10 +33,8 @@ export function moneyInfo(kind, { filled = false } = {}) {
 /** Money mode needs dollars from the API (a grid meter and PG&E plan details). */
 export const hasMoney = (data) => Boolean(data && data.totals && isNum(data.totals.net_cost));
 
-/** History's money tiles. Credits show as minus amounts; "|| 0" turns -0 into 0, which Intl would print as "-$0.00". */
+/** History's money tiles. Credits show as minus amounts. */
 export function renderMoneyTotals(container, totals) {
-  const credits = isNum(totals.solar_credit) ? -totals.solar_credit || 0 : null;
-  const baseline = isNum(totals.baseline_credit) ? -totals.baseline_credit || 0 : null;
   const tiles = [
     tile({ kind: "nosolar", iconNode: icon("tower"), label: "Without solar", value: fmtMoney(totals.without_solar) }),
     tile({
@@ -46,7 +44,7 @@ export function renderMoneyTotals(container, totals) {
       value: fmtMoney(totals.net_cost),
       extra: costLines([
         ["Bought", fmtMoney(totals.bought)],
-        ["Credits", fmtMoney(credits)],
+        ["Credits", fmtMoney(-totals.solar_credit)],
       ]),
     }),
     tile({
@@ -54,10 +52,10 @@ export function renderMoneyTotals(container, totals) {
       iconNode: icon("calendar"),
       label: "With fixed charge",
       value: fmtMoney(totals.total_cost),
-      extra: isNum(baseline)
+      extra: isNum(totals.baseline_credit)
         ? costLines([
             ["Fixed charge", fmtMoney(totals.fixed)],
-            ["Baseline adjustment", fmtMoney(baseline)],
+            ["Baseline adjustment", fmtMoney(-totals.baseline_credit)],
           ])
         : el("p", { className: "tile-sub", text: `Includes ${fmtMoney(totals.fixed)} fixed` }),
     }),
@@ -83,7 +81,7 @@ export function renderMoneyTable(container, data, firstHeader) {
     rows: data.buckets.map((b) => [rowTitle(b), ...MONEY_COLUMNS.map((k) => fmtMoney(b[k]))]),
     foot: ["Total", ...MONEY_COLUMNS.map((k) => fmtMoney(t[k]))],
   });
-  const baseline = isNum(t.baseline_credit) ? ` and the baseline adjustment (${fmtMoney(-t.baseline_credit || 0)})` : "";
+  const baseline = isNum(t.baseline_credit) ? ` and the baseline adjustment (${fmtMoney(-t.baseline_credit)})` : "";
   const note = el("p", { className: "muted table-note", text: `Your cost leaves out the fixed charge (${fmtMoney(t.fixed)} for this period)${baseline}.` });
   container.replaceChildren(table, note);
 }

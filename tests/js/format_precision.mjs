@@ -28,6 +28,7 @@ same(panelMetricText(1.836233, "today"), { num: "1.84", unit: "kWh" });
 same(panelMetricText(285.502, "power"), { num: "286", unit: "W" });
 same([isZeroPrecise(0.004), isZeroPrecise(-0.004), isZeroPrecise(0.01), isZeroPrecise(null)], [true, true, false, false]);
 same(fmtMoney(12.987), "$12.99");
+same(fmtMoney(-0), "$0.00");
 
 if (failures.length) {
   print(failures.join("\n"));

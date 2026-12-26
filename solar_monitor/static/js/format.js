@@ -33,7 +33,9 @@ export function fmtWatts(watts) {
 }
 
 const USD = new Intl.NumberFormat(LOCALE, { style: "currency", currency: "USD" });
-export const fmtMoney = (value) => (isNum(value) ? USD.format(value) : "--");
+
+/** Dollars and cents. The server's -0.0, a tiny minus amount that it rounded, shows without the minus. */
+export const fmtMoney = (value) => (isNum(value) ? USD.format(value || 0) : "--");
 
 export const fmtTime = (ts) => new Date(ts * 1000).toLocaleTimeString(LOCALE, { hour: "numeric", minute: "2-digit" });
 export const fmtHourTs = (ts) => new Date(ts * 1000).toLocaleTimeString(LOCALE, { hour: "numeric" });
