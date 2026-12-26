@@ -48,7 +48,7 @@ function showView(view) {
 
 function route() {
   const view = location.hash.slice(1);
-  showView(views[view] ? view : "home");
+  showView(Object.hasOwn(views, view) ? view : "home");
 }
 
 const overlayOpen = () => panelDialog.isOpen() || checkDialog.isOpen() || pgeDialog.isOpen() || isPopoverOpen();

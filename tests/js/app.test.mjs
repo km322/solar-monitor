@@ -1,8 +1,9 @@
-/** The page as a whole: what it asks the server for once. */
+/** The page as a whole: which screen the address opens, and what it asks the server for once. */
 
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { $, request, requested, settle } from "./page.mjs";
+import { state } from "../../solar_monitor/static/js/state.js";
 
 const SESSION = { signin_enabled: false, check: true, pge: true, live: false, version: "1.2.3" };
 
@@ -20,4 +21,12 @@ test("the footer's links come with the next refresh when the server did not answ
   assert.deepEqual([$("footer-tools").hidden, $("pge-open").hidden, $("app-version").textContent], [false, false, "Version 1.2.3"]);
   mock.timers.tick(60_000);
   assert.ok(!requested().includes("/api/session"));
+});
+
+test("the address opens its screen, or Home when it names none", () => {
+  for (const [hash, view] of [["#history", "history"], ["", "home"], ["#panels", "panels"], ["#constructor", "home"]]) {
+    location.hash = hash;
+    window.dispatchEvent(new Event("hashchange"));
+    assert.equal(state.view, view, hash);
+  }
 });
