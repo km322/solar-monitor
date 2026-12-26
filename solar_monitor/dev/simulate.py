@@ -1,22 +1,15 @@
-"""Generate a realistic demo history so the dashboard can be built and tested without a PVS.
+"""A made-up history for the demo, stored the way the logger stores real readings.
 
-Readings are produced in the PVS's own response shapes and stored through
-``store.record_poll``, the same path the real logger uses. The demo includes:
+It shows everything the dashboard can:
 
-* 16 panels, ten on the house and six on a garage that faces west and peaks later,
-  two of those shaded in the afternoon,
-* passing clouds, more on some days than on others, and a seasonal day length
-  (southern California),
-* a home load with morning and evening peaks,
-* a 6-hour Wi-Fi outage 10 days ago (shows as an "estimated" gap),
-* one panel that stopped producing 3 days ago (red) and one that stopped
-  communicating 3 days ago (orange),
-* two polls 2 days ago at 8 PM where home usage reads about -7 kW (a current
-  sensor reading backwards while the car charges), so the Home screen's "below
-  zero" banner can be seen. Only the power readings are wrong; the energy
-  counters keep counting the real usage.
-
-``draw_roof`` adds a roof drawing with every one of these panels.
+* 16 panels: ten on the house, and six on a garage that faces west and peaks later, two of
+  them shaded in the afternoon
+* passing clouds, more on some days than on others, and southern California's day length
+* a home load with morning and evening peaks
+* a 6-hour outage 10 days ago (an "estimated" gap)
+* a panel that stopped producing 3 days ago (red) and one that stopped reporting (orange)
+* two polls at 8 PM 2 days ago with home usage of about -7 kW, as when a current sensor reads
+  the car charger backwards (the "below zero" banner); the energy counters stay right
 """
 
 from __future__ import annotations
@@ -25,12 +18,11 @@ import json
 import math
 import random
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from .. import roof, store
-from ..pvs import MSMT_FORMAT
 
 STEP = 300
 PANEL_COUNT = 16
@@ -49,11 +41,11 @@ CHARGER_KW = 7.0
 
 
 def _iso(ts: int) -> str:
-    return datetime.fromtimestamp(ts, UTC).strftime(MSMT_FORMAT)
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
 
 
 def _sun_factor(ts: int, tz: ZoneInfo, lean: float) -> float:
-    """Clear-sky output fraction (0-1) for a moment, with a seasonal day length.
+    """The share of a panel's full power that a clear sky gives now.
 
     ``lean`` is 1 for a panel that peaks at noon, and more for one that faces west and peaks later.
     """
@@ -69,22 +61,23 @@ def _sun_factor(ts: int, tz: ZoneInfo, lean: float) -> float:
 
 
 def _light_through_clouds(ts: int, day_share: float) -> float:
-    """The share of the sunlight that gets through now, on a day when ``day_share`` of it does on average."""
+    """The share of the sunlight that gets through now, on a day when ``day_share`` does on average."""
     hours = ts / 3600
     return day_share + day_share * (1 - day_share) * math.sin(5 * hours) * math.sin(1.7 * hours)
 
 
 def _home_load_kw(ts: int, tz: ZoneInfo, rng: random.Random) -> float:
-    hour = datetime.fromtimestamp(ts, tz).hour + datetime.fromtimestamp(ts, tz).minute / 60
+    local = datetime.fromtimestamp(ts, tz)
+    hour = local.hour + local.minute / 60
     morning = 0.9 * math.exp(-((hour - 7.5) ** 2) / 1.5)
     evening = 1.8 * math.exp(-((hour - 19) ** 2) / 4)
     return 0.35 + morning + evening + rng.uniform(0, 0.25)
 
 
 def generate(db_path: Path, days: int, tz_name: str, end_ts: int | None = None) -> None:
-    """Write ``days`` of 5-minute readings ending at ``end_ts``.
+    """Replace ``db_path`` with ``days`` of 5-minute readings up to ``end_ts`` (default: now).
 
-    They are made in memory and saved once, because saving each one takes over a minute on Windows.
+    They are made in memory and saved once: saving each one takes over a minute on Windows.
     """
     tz = ZoneInfo(tz_name)
     rng = random.Random(SEED)
@@ -93,8 +86,8 @@ def generate(db_path: Path, days: int, tz_name: str, end_ts: int | None = None) 
     start_ts = end_ts - days * 86400
     outage = (end_ts - 10 * 86400 + 9 * 3600, end_ts - 10 * 86400 + 15 * 3600)
     fault_start = end_ts - 3 * 86400
-    reversed_day = datetime.fromtimestamp(end_ts, tz).date() - timedelta(days=REVERSED_DAYS_AGO)
-    reversed_start = int(datetime(*reversed_day.timetuple()[:3], REVERSED_HOUR, tzinfo=tz).timestamp())
+    evening = datetime.fromtimestamp(end_ts, tz).replace(hour=REVERSED_HOUR, minute=0)
+    reversed_start = int((evening - timedelta(days=REVERSED_DAYS_AGO)).timestamp())
     reversed_polls = range(reversed_start, reversed_start + REVERSED_POLLS * STEP, STEP)
 
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -129,7 +122,7 @@ def generate(db_path: Path, days: int, tz_name: str, end_ts: int | None = None) 
 
 
 def draw_roof(db_path: Path) -> None:
-    """Save a roof layout for the demo's panels: ten on the house, and six on a garage to the west."""
+    """Save a roof drawing with the demo's panels: the house, and a garage to the west."""
     serials = map(_serial, range(PANEL_COUNT))
     house = [{"sn": next(serials), "row": row, "col": col} for row in range(2) for col in range(5)]
     garage = [{"sn": next(serials), "row": row, "col": col + row / 2} for row in range(2) for col in range(3)]
@@ -144,7 +137,7 @@ def _serial(index: int) -> str:
 
 
 def _make_panels(rng: random.Random) -> list[dict]:
-    """Panels with a slightly different orientation, efficiency and lifetime each."""
+    """Panels that each face, perform and have aged a little differently."""
     return [
         {
             "sn": _serial(i),
@@ -159,10 +152,9 @@ def _make_panels(rng: random.Random) -> list[dict]:
 def _panel_readings(
     panels: list[dict], ts: int, tz: ZoneInfo, light: float, fault_start: int
 ) -> tuple[list[dict], float]:
-    """Advance every panel by one step. Returns the reporting inverters and the total kW.
+    """Advance every panel by one step. Returns what the inverters report and the total kW.
 
-    The dead panel keeps reporting 0 W once any panel up to it produces; the
-    silent panel stops reporting altogether.
+    By day the dead panel reports 0 W and the silent one nothing.
     """
     hour = datetime.fromtimestamp(ts, tz).hour
     inverters = []
@@ -184,7 +176,7 @@ def _panel_readings(
 
 
 def _inverter_reading(panel: dict, ts: int, kw: float) -> dict:
-    """One microinverter's values in the PVS's own shape."""
+    """What one microinverter reports, in the PVS's own shape."""
     return {
         "sn": panel["sn"],
         "prodMdlNm": "AC_Module_Type_H",
@@ -197,7 +189,7 @@ def _inverter_reading(panel: dict, ts: int, kw: float) -> dict:
 
 
 class _Counters:
-    """The site's lifetime kWh counters, advanced one step at a time."""
+    """The whole system's lifetime kWh counters."""
 
     def __init__(self):
         self.pv_en, self.load_en, self.net_en = 23000.0, 31000.0, 8000.0
@@ -213,7 +205,7 @@ class _Counters:
 
 
 def _site_readings(ts: int, total_kw: float, load_kw: float, counters: _Counters) -> dict:
-    """Live data and both meters in the PVS's own shapes (no inverters)."""
+    """The live data and both meters, in the PVS's own shapes."""
     net_kw = load_kw - total_kw
     return {
         "livedata": {
@@ -247,10 +239,9 @@ def _site_readings(ts: int, total_kw: float, load_kw: float, counters: _Counters
 
 
 def _read_charger_backwards(readings: dict, total_kw: float, load_kw: float) -> None:
-    """Make the power readings look like a consumption sensor reading the car charger backwards.
+    """Make the power readings those of a sensor that reads the car charger backwards.
 
-    The PVS then reports about 7 kW sent to the grid and, since home usage is solar plus grid,
-    home usage of about -7 kW (it is evening, so solar is about zero).
+    The PVS works out home usage as solar plus grid, so in the evening that is about -7 kW too.
     """
     net_kw = -CHARGER_KW + 0.05 * load_kw
     home_kw = total_kw + net_kw

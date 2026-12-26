@@ -1,10 +1,7 @@
-"""Find the PVS on the local network, by its MAC address or by scanning.
+"""Find the PVS on the home network, by its MAC address or by scanning.
 
-Either way, a device only counts as the PVS if its no-login identity reports a
-``PVS...`` model (and, for callers that ask, the configured serial).
-
-A container on Docker's own network can do neither: it only sees Docker's addresses, so callers
-ask ``on_container_network`` first and show ``CONTAINER_HELP`` instead of searching there.
+In a container on Docker's own network neither can work, because only Docker's addresses are
+there: ask ``on_container_network`` first, and show ``CONTAINER_HELP`` instead of searching.
 """
 
 from __future__ import annotations
@@ -30,10 +27,9 @@ CONTAINER_HELP = (
 
 
 def normalize_mac(text: str) -> str:
-    """A MAC address as lowercase, colon-separated, two digits a part (``00:00:5e:00:53:01``).
+    """A MAC address as ``00:00:5e:00:53:01``; ValueError if it is not one.
 
-    Accepts ``-`` separators and the single-digit parts that macOS's ``arp`` prints.
-    Raises ``ValueError`` for anything else.
+    ``-`` separators are fine, and so are the single digits that macOS's ``arp`` prints.
     """
     text = text.strip()
     if not MAC_PATTERN.fullmatch(text):
@@ -42,16 +38,15 @@ def normalize_mac(text: str) -> str:
 
 
 def sweep_arp(network: ipaddress.IPv4Network | None = None) -> None:
-    """Get every device on the subnet into this computer's ARP cache (about 3 seconds for a /22).
+    """Get every device on the network into this computer's ARP cache (about 3 seconds for a /22).
 
-    The cache only lists devices this computer exchanged packets with in the last
-    20 minutes, so a PVS that moved to a new address is not in it. Sending one empty
-    UDP packet to each address makes the system ask "who has this address?", and
-    every device on the network answers with its MAC, whatever it does with the packet.
-    The packets go out ``ARP_SWEEP_GAP_SECONDS`` apart: sent all at once, some ARP
-    requests go unanswered. Some systems can't sleep that briefly, so after a sleep that took
-    too long the next packets catch up. Each has a socket of its own: on Linux a packet waiting for
-    an answer takes up room in its socket, and one socket is full after about 500 of them.
+    The cache only has devices this computer has just talked to, so not a PVS that moved. Sending
+    an empty UDP packet to an address makes the system ask who has it, and every device answers
+    that with its MAC, whatever it does with the packet.
+
+    The packets go out ``ARP_SWEEP_GAP_SECONDS`` apart, because some questions go unanswered when
+    all are asked at once; where a sleep that short takes longer, the next ones catch up. Each has
+    a socket of its own: on Linux one socket is full after about 500 packets that wait for an answer.
     """
     network = network or local_network()
     if network is None:
@@ -83,10 +78,7 @@ def arp_table(refresh: bool = False) -> dict[str, str]:
 
 
 def probe(address: str, expected_serial: str | None) -> tuple[dict[str, str], bool] | None:
-    """``(public_info, serial_matches)`` if ``address`` identifies as a PVS, else None.
-
-    Reads only the no-login identity; no credentials are sent.
-    """
+    """``(public_info, serial_matches)`` if a PVS is at ``address``, else None. Sends no password."""
     try:
         info = PVSClient(address, timeout=5.0).public_info()
     except (PVSError, OSError, ValueError):
@@ -97,7 +89,7 @@ def probe(address: str, expected_serial: str | None) -> tuple[dict[str, str], bo
 
 
 def local_ipv4() -> str | None:
-    """Return this computer's LAN IPv4 address (no packets are sent)."""
+    """This computer's address on the home network. Sends nothing: a UDP socket only picks its route."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         try:
             sock.connect(("192.0.2.1", 9))
@@ -107,7 +99,7 @@ def local_ipv4() -> str | None:
 
 
 def local_network() -> ipaddress.IPv4Network | None:
-    """Return the LAN subnet this computer is on (a /24 when the system does not say how big it is)."""
+    """The network this computer is on (a /24 when the system does not say how big it is)."""
     ip = local_ipv4()
     if not ip:
         return None
@@ -115,7 +107,7 @@ def local_network() -> ipaddress.IPv4Network | None:
 
 
 def on_container_network() -> bool:
-    """Whether this runs in a container that only sees Docker's own network, so searching is pointless."""
+    """Whether this runs in a container on Docker's own network."""
     ip = local_ipv4()
     return ip is not None and system.on_container_network(ip)
 
@@ -125,11 +117,9 @@ def find_pvs(
     network: ipaddress.IPv4Network | None = None,
     port: int = 443,
 ) -> list[tuple[str, dict[str, str], bool]]:
-    """Scan the subnet and return ``(address, public_info, serial_matches)`` for every PVS found.
+    """Scan the network: ``(address, public_info, serial_matches)`` for every PVS on it.
 
-    A host counts as a PVS if its no-login identity reports a ``PVS...`` model.
-    Hosts with a different serial are still returned (flagged False) so callers can
-    explain a mismatch. No credentials are ever sent.
+    One with another serial is included, so that a mistake in ``PVS_SERIAL`` can be explained.
     """
     network = network or local_network()
     if network is None:

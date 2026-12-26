@@ -1,22 +1,9 @@
-"""The 24/7 logger: polls the PVS every few minutes and stores readings.
+"""The loop that polls the PVS and stores its readings.
 
-Behavior (see docs/research-brief.md section 5):
-
-* Polls are aligned to 45 seconds after each 5-minute mark, because panels and
-  meters refresh on 5-minute boundaries.
-* Every poll starts with a new session, and so with the client's check that the
-  device at the address reports the configured serial.
-* On failure it retries after 1, 2, then 5 minutes. After 3 minutes of failures
-  it looks for the PVS again, in case its address changed (it often does in the
-  PVS's nightly reboot): first at any address the ARP cache lists for
-  ``PVS_MAC``, then by scanning the network. Either way the device must report
-  the configured serial before it is used. In a container on Docker's own
-  network it says so instead of searching.
-* Events are recorded for troubleshooting: the start of a run of failed polls
-  (unreachable, wrong device, login failure, PVS error, unrecognized data or a
-  local error), reconnection, reboot, firmware change, address change,
-  unreadable device times and the start of a run of home usage readings below
-  zero (``home_below_zero``: a current sensor reading backwards).
+Polls come 45 seconds after each 5-minute mark, because panels and meters refresh on the mark.
+After a failure the next tries come after 1, 2, then 5 minutes, and after 3 minutes the logger
+looks for the PVS again: its address often changes in its nightly restart. What happens is
+also stored as events. The design is in ``docs/research-brief.md`` section 5.
 """
 
 from __future__ import annotations
@@ -38,8 +25,8 @@ from .pvs import (
     PVSHTTPError,
     PVSIdentityError,
     PVSNoData,
-    _split_host,
     parse_msmt,
+    split_host,
     to_float,
 )
 
@@ -54,17 +41,16 @@ PRUNE_EVERY_SECONDS = 86400
 
 
 def next_poll_time(now: float, interval: int) -> float:
-    """Next aligned poll time strictly after ``now``."""
+    """The first aligned poll time after ``now``."""
     base = now - POLL_OFFSET_SECONDS
     return (int(base // interval) + 1) * interval + POLL_OFFSET_SECONDS
 
 
 def _failure_kind(exc: Exception) -> str:
-    """The event recorded when a run of failed polls starts.
+    """The event that a run of failed polls starts with.
 
-    ``unrecognized_data`` means the PVS answered without live data or meter
-    readings, ``pvs_error`` that it answered with an error (such as a stuck data
-    service), and ``local_error`` a problem on this computer (such as a full disk).
+    ``unrecognized_data`` is an answer without live data or meters, ``pvs_error`` an error from the
+    PVS, and ``local_error`` a problem on this computer, such as a full disk.
     """
     if isinstance(exc, PVSIdentityError):
         return "wrong_device"
@@ -80,12 +66,9 @@ def _failure_kind(exc: Exception) -> str:
 
 
 class Logger:
-    """Polls one PVS and records readings into SQLite.
+    """Polls one PVS and stores its readings. ValueError if the serial, address or ``PVS_MAC`` is not valid.
 
-    The database connection is opened lazily on the thread that polls, because
-    SQLite connections cannot be shared across threads. A configured serial
-    shorter than the 5-character password, an invalid configured address or an
-    invalid ``PVS_MAC`` is refused with ``ValueError``.
+    The database is opened by the first poll, because a SQLite connection belongs to one thread.
     """
 
     def __init__(
@@ -106,7 +89,7 @@ class Logger:
         except ValueError as exc:
             raise ValueError(f"PVS_MAC: {exc}") from None
         if settings.host:
-            _split_host(settings.host)
+            split_host(settings.host)
         self.settings = settings
         self.db_path = db_path
         self._conn: sqlite3.Connection | None = None
@@ -126,16 +109,12 @@ class Logger:
 
     @property
     def conn(self) -> sqlite3.Connection:
-        """The logger's database connection, opened on first use."""
+        """The database connection, opened on first use."""
         self.open()
         return self._conn
 
     def open(self) -> None:
-        """Open the database on the calling thread and restore the last known PVS address.
-
-        A rediscovered address is reused only while ``PVS_HOST`` still names the
-        same host; editing the configured host always takes effect.
-        """
+        """Open the database and use the last known PVS address, unless ``PVS_HOST`` has changed since."""
         if self._conn is None:
             self._conn = store.connect(self.db_path)
             configured = self.settings.host or ""
@@ -148,7 +127,7 @@ class Logger:
                 self.host = self.settings.host
 
     def poll_once(self) -> bool:
-        """Run one poll. Returns True if readings were stored."""
+        """Poll now. Returns whether readings were stored."""
         self.open()
         ts = int(self.clock())
         self.last_poll = ts
@@ -162,7 +141,6 @@ class Logger:
             return False
         counts = store.record_poll(self.conn, ts, self.host, readings)
         self._record_gateway_changes(ts, readings["gateway"])
-        self._remember_host()
         self._check_device_times(ts, readings)
         self._check_home_usage(ts)
         self.conn.commit()
@@ -176,9 +154,10 @@ class Logger:
         return True
 
     def _read_pvs(self, ts: int) -> dict:
-        """Read the PVS with a new client, looking for the PVS first if no address is known.
+        """Read the PVS, looking for it first if no address is known.
 
-        A session would expire before the next poll anyway, and a new one makes every poll check the serial.
+        Each poll has a new client: a session would end before the next poll anyway, and with a new
+        one every poll checks the serial.
         """
         if not self.host:
             if discover.on_container_network():
@@ -190,7 +169,7 @@ class Logger:
         return self.client_factory(self.host, self.settings.serial).read_all()
 
     def _may_rediscover(self, ts: int) -> bool:
-        return self.last_rediscover == 0 or ts - self.last_rediscover >= REDISCOVER_EVERY_SECONDS
+        return ts - self.last_rediscover >= REDISCOVER_EVERY_SECONDS
 
     def _on_success(self, ts: int) -> None:
         if self.failing_since is not None:
@@ -201,15 +180,11 @@ class Logger:
         self.failing_since = None
 
     def _on_failure(self, ts: int, exc: Exception, readings: dict | None = None) -> None:
-        """Record a failed poll, rolling back the writes not yet committed.
+        """Record a failed poll, with any ``readings`` the PVS did send, so that they can be worked out later.
 
-        ``store.record_poll`` commits a poll's readings itself, so a failure after it undoes only the
-        later meta and event writes. It is counted only once recorded, because ``_safe_poll`` counts
-        a failure that can't be. ``readings`` the PVS did send are kept with it (raw replies,
-        firmware and uptime), so the data can be re-processed and firmware changes are noticed.
+        It is counted only once it is recorded: ``_safe_poll`` counts a failure that can't be.
         """
-        if self._conn is not None:
-            self._conn.rollback()
+        self.conn.rollback()
         store.record_poll(self.conn, ts, self.host, readings, error=f"{type(exc).__name__}: {exc}")
         if readings:
             self._record_gateway_changes(ts, readings["gateway"])
@@ -223,11 +198,7 @@ class Logger:
         self._maybe_rediscover(ts, exc)
 
     def _maybe_rediscover(self, ts: int, exc: Exception) -> None:
-        """Look for the PVS if it may have moved: another device answers, or 3 minutes of silence.
-
-        Login failures never trigger a search (the address is right), and searches are
-        rate-limited.
-        """
+        """Look for the PVS if it may have moved; after a rejected login the address is right."""
         if isinstance(exc, PVSAuthError) or not self.host or not self._may_rediscover(ts):
             return
         if isinstance(exc, PVSIdentityError):
@@ -236,7 +207,7 @@ class Logger:
             self._rediscover(ts, reason="PVS unreachable for 3 minutes")
 
     def _rediscover(self, ts: int, reason: str) -> None:
-        """Look for the PVS: at the address its MAC (``PVS_MAC``) now has, else by scanning."""
+        """Look for the PVS where ``PVS_MAC`` is now, else by scanning."""
         self.last_rediscover = ts
         if discover.on_container_network():
             log.warning("%s. %s", reason, discover.CONTAINER_HELP)
@@ -251,14 +222,10 @@ class Logger:
             self.host = found
 
     def _find_by_mac(self) -> str | None:
-        """A new address that ``PVS_MAC`` has in the (refreshed) ARP cache and that has the serial.
-
-        The MAC only says where to look: the device must still pass the same no-login
-        serial check as every poll, so a device copying the MAC learns nothing.
-        """
+        """The new address of ``PVS_MAC``, if the device there reports the configured serial."""
         if not self.mac:
             return None
-        current = _split_host(self.host)[0] if self.host else None
+        current = split_host(self.host)[0] if self.host else None
         addresses = sorted(a for a, mac in self.arp_table(refresh=True).items() if mac == self.mac)
         for address in addresses:
             if address != current:
@@ -276,7 +243,7 @@ class Logger:
         return None
 
     def _scan(self) -> str | None:
-        """Scan the subnet for a PVS with the configured serial and return its address."""
+        """The address of a PVS on the network with the configured serial."""
         log.info("scanning the network for the PVS")
         try:
             results = self.find_pvs(self.settings.serial)
@@ -297,8 +264,8 @@ class Logger:
         return None
 
     def _check_mac(self, address: str) -> None:
-        """After a scan finds the PVS, say if ``PVS_MAC`` is missing or out of date."""
-        mac = self.arp_table().get(_split_host(address)[0])
+        """Say if ``PVS_MAC`` is missing or is not what the PVS at ``address`` has."""
+        mac = self.arp_table().get(split_host(address)[0])
         if not mac or mac == self.mac:
             return
         if self.mac:
@@ -313,7 +280,7 @@ class Logger:
             log.info("the PVS's MAC address is %s; set PVS_MAC in .env to find it faster", mac)
 
     def _record_gateway_changes(self, ts: int, gateway: dict[str, str]) -> None:
-        """Record firmware changes and reboots (uptime going backwards) as events."""
+        """Record a firmware change, or a restart (the uptime went down), as an event."""
         sw_rev = gateway.get("/sys/info/sw_rev")
         previous_rev = store.get_meta(self.conn, "sw_rev")
         if sw_rev and sw_rev != previous_rev:
@@ -328,10 +295,9 @@ class Logger:
             store.set_meta(self.conn, "uptime", str(uptime))
 
     def _check_device_times(self, ts: int, readings: dict) -> None:
-        """Warn when devices were returned but none had a readable ``msmtEps``.
+        """Warn when no device has a readable time, so that no reading of theirs can be stored.
 
-        Their readings cannot be stored, which most likely means a firmware update
-        changed the time format. An event is recorded once per run of such polls.
+        A firmware update has probably changed the format. A run of such polls is one event.
         """
         devices = readings["meters"] + readings["inverters"]
         unreadable = bool(devices) and all(parse_msmt(d.get("msmtEps")) is None for d in devices)
@@ -343,12 +309,7 @@ class Logger:
         self.device_times_unreadable = unreadable
 
     def _check_home_usage(self, ts: int) -> None:
-        """Warn once per episode when the stored home usage reads below zero.
-
-        That is impossible, so a current sensor is reading backwards. The reading is stored
-        as it came (it is shown and flagged, never corrected); only its first poll is logged
-        and recorded as a ``home_below_zero`` event.
-        """
+        """Warn at the first of a run of polls with home usage below zero, which is impossible."""
         load = store.home_below_zero_started(self.conn, ts)
         if load is None:
             return
@@ -357,25 +318,18 @@ class Logger:
         )
         store.add_event(self.conn, ts, "home_below_zero", f"{load:.2f} kW")
 
-    def _remember_host(self) -> None:
-        """Store the address that worked, so a restart starts from it."""
-        if self.host and store.get_meta(self.conn, "host") != self.host:
-            store.set_meta(self.conn, "host", self.host)
-
     def next_delay(self, now: float) -> float:
-        """Seconds until the next poll: aligned normally, sooner while retrying."""
+        """Seconds until the next poll: the next aligned one, or a try before it after a failure."""
         aligned = next_poll_time(now, self.settings.poll_seconds) - now
         if self.failures:
-            retry = RETRY_DELAYS[min(self.failures, len(RETRY_DELAYS)) - 1]
-            return min(retry, aligned) if retry < self.settings.poll_seconds else aligned
+            return min(aligned, RETRY_DELAYS[min(self.failures, len(RETRY_DELAYS)) - 1])
         return aligned
 
     def run(self) -> None:
-        """Poll forever (until ``stop()``), pruning old raw data once a day.
+        """Poll until ``stop()``.
 
-        It polls right away at start, unless the next aligned slot is less than
-        ``MIN_POLL_GAP_SECONDS`` away: then it waits for that slot, so a restart
-        neither polls twice in a row nor skips the slot.
+        The first poll is at once, unless the next aligned one is less than ``MIN_POLL_GAP_SECONDS``
+        away, so that a restart neither polls twice in a row nor misses a mark.
         """
         log.info(
             "logger started (PVS %s, every %ss)", self.host or "to be discovered", self.settings.poll_seconds
@@ -391,7 +345,7 @@ class Logger:
             self.close()
 
     def _prune_if_due(self) -> None:
-        """Drop old raw replies at most once every ``PRUNE_EVERY_SECONDS``; failures only log."""
+        """Drop old raw replies once a day."""
         now = self.clock()
         if now - self.last_prune <= PRUNE_EVERY_SECONDS:
             return
@@ -402,7 +356,7 @@ class Logger:
             log.exception("could not prune old raw data; will try again tomorrow")
 
     def _safe_poll(self) -> None:
-        """Poll, recording (not raising) unexpected errors so one bad poll cannot stop the logger."""
+        """Poll, recording an unexpected error instead of raising it, so that it can't stop the logger."""
         try:
             self.poll_once()
         except Exception as exc:
@@ -414,10 +368,11 @@ class Logger:
                 self.failures += 1
 
     def stop(self) -> None:
+        """Make ``run`` return after the poll it is in. Safe to call from any thread."""
         self.stop_event.set()
 
     def close(self) -> None:
-        """Close the database connection (call from the thread that polled)."""
+        """Close the database, from the thread that polled."""
         if self._conn is not None:
             self._conn.close()
             self._conn = None

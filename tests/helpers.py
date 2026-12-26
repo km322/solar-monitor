@@ -1,4 +1,4 @@
-"""Shared test helpers: PVS-shaped readings, local times, clocks, a clean environment, databases, jsc."""
+"""What several test modules share."""
 
 import os
 import socket
@@ -42,12 +42,12 @@ def iso(ts: int) -> str:
 
 
 def local_ts(y: int, m: int, d: int, h: int = 0, minute: int = 0) -> int:
-    """Unix time of a wall-clock moment in Los Angeles."""
+    """Unix time of a moment in Los Angeles."""
     return int(datetime(y, m, d, h, minute, tzinfo=LA).timestamp())
 
 
 class Clock:
-    """A settable clock: call it for the time, assign ``now`` to move it."""
+    """A clock that tells ``now``."""
 
     def __init__(self, now: float = 1000.0):
         self.now = now
@@ -57,7 +57,7 @@ class Clock:
 
 
 def private_to_this_user(path: Path) -> bool:
-    """Whether only this user can read the file; Windows has no such file mode, so there always True."""
+    """Whether only this user can read the file; always True on Windows, which has no file modes."""
     return os.name == "nt" or stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
@@ -70,7 +70,7 @@ def closed_port() -> int:
 
 @contextmanager
 def clean_environment():
-    """Hide the real PVS, site, sign-in, PG&E, time zone and ``BILLING_*`` settings meanwhile."""
+    """Hide this computer's own settings meanwhile."""
     with mock.patch.dict(os.environ):
         for name in [n for n in os.environ if n in ENVIRONMENT_SETTINGS or n.startswith("BILLING_")]:
             del os.environ[name]
@@ -86,7 +86,7 @@ def readings(
     net_en: float,
     panels: dict[str, tuple[float, float]] | None = None,
 ) -> dict:
-    """Readings as the client returns them. ``panels`` maps serial -> (kW, lifetime kWh)."""
+    """Readings as the client returns them. ``panels`` is ``{serial: (kW, lifetime kWh)}``."""
     return {
         "gateway": {"/sys/info/sw_rev": "2025.09.04.61845", "/sys/info/uptime": "1000.0"},
         "livedata": {
@@ -129,10 +129,10 @@ def readings(
 
 
 def write_meter_days(conn, first_day=LEDGER_DAY, days=((12.0, 10.0),)):
-    """Continuous 5-minute meter counters from ``first_day``.
+    """Store 5-minute meter readings from ``first_day`` on.
 
-    ``days`` lists (solar kWh, exported kWh) made at noon each day; 2 kWh are bought at 6 PM.
-    The default is the billing ledger day: 10 kWh exported (of 12 made).
+    ``days`` has each day's (solar kWh, exported kWh), made from noon to 1 PM; from 6 to 7 PM
+    2 kWh are bought.
     """
     start = midnight(first_day, LA)
     solar = imported = exported = 0.0
@@ -159,7 +159,7 @@ def write_meter_days(conn, first_day=LEDGER_DAY, days=((12.0, 10.0),)):
 
 
 class DatabaseTestCase(unittest.TestCase):
-    """A fresh database for each test, filled through the real storage path."""
+    """A new database for each test."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -172,10 +172,9 @@ class DatabaseTestCase(unittest.TestCase):
 
 
 def run_page_checks(test: unittest.TestCase, script: str) -> None:
-    """Run ``tests/js/<script>`` with macOS JavaScriptCore (``jsc -m``), in Los Angeles time.
+    """Run ``tests/js/<script>`` with macOS's JavaScriptCore, in Los Angeles time.
 
-    The script imports the page's own DOM-free modules, prints ``ok`` when every check passes,
-    and otherwise prints what failed and throws. Decorate the test case with ``needs_jsc``.
+    It prints ``ok`` when every check passes. Decorate the test case with ``needs_jsc``.
     """
     done = subprocess.run(
         [str(JSC), "-m", str(JS_CHECKS / script)],

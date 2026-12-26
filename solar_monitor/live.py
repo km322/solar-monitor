@@ -1,26 +1,14 @@
-"""Live Home numbers: the PVS's whole-system power, read every few seconds for open dashboards.
+"""The live numbers on Home: the PVS's power, which it updates about every 5 seconds.
 
-The logger stores a reading every 5 minutes, but the PVS refreshes its live data
-(``/sys/livedata/*``: solar, grid and home power) about every 5 seconds. ``LiveFeed`` reads
-just those values for ``GET /api/live``, so the Home screen's power numbers can move while
-it is open. It is built to be gentle with the PVS:
-
-* At most one request to the PVS is in flight, and an answer is reused for
-  ``LIVE_HOLD_SECONDS``, so any number of open pages cause at most one PVS request
-  every few seconds.
-* After a failure it answers ``{"ok": False}`` for ``LIVE_RETRY_SECONDS`` without asking
-  the PVS, and failures are logged at debug level only (the logger reports real outages).
-* It has its own ``PVSClient`` (clients are not safe to share between threads), rebuilt
-  when the logger finds the PVS at a new address.
-
-Nothing here is stored: the 5-minute readings stay the record. The values are passed on as
-the PVS reports them, including home usage below zero (a sensor reading backwards), which
-the page flags rather than hides.
+They are read only while a page asks for them, and never stored. To be gentle with the PVS,
+one answer is shared by every open page for ``LIVE_HOLD_SECONDS``, and after a failure the PVS
+is left alone for ``LIVE_RETRY_SECONDS``.
 """
 
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from collections.abc import Callable
@@ -39,12 +27,10 @@ NOT_LIVE = {"ok": False}
 
 
 class LiveFeed:
-    """Reads the PVS's live power for ``/api/live``; safe to call from many threads at once.
+    """Reads the PVS's live power; safe to call from many threads at once.
 
-    ``host_source`` returns the PVS address to use now (the running logger's ``host``, which
-    follows the PVS when its address changes), or None while it is unknown. ``clock`` is a
-    monotonic clock for the cache and back-off; ``wall_clock`` (unix seconds) judges how old
-    the PVS's own reading time is.
+    ``host_source`` gives the PVS's address now, or None while it is unknown. ``clock`` times how
+    long an answer is kept, and ``wall_clock`` (unix seconds) how old the PVS's reading is.
     """
 
     def __init__(
@@ -64,32 +50,27 @@ class LiveFeed:
         self._client: PVSClient | None = None
         self._client_host: str | None = None
         self._answer: dict = NOT_LIVE
-        self._answer_until: float | None = None
+        self._answer_until = -math.inf
 
     def read(self) -> dict:
         """The newest live reading, or ``{"ok": False}``. Never raises.
 
-        A reading is ``{"ok": True, "ts", "solar_kw", "home_kw", "grid_kw", "grid_direction",
-        "state", "message", "home_below_zero"}``: ``ts`` is the PVS's reading time and the
-        rest are worded as on ``/api/now`` (``api.home_view.power_now``). Callers that arrive
-        while another is asking the PVS wait for that answer instead of asking again.
+        ``ts`` is the PVS's reading time. Callers that arrive while another is asking the PVS wait
+        for that answer. Failures are logged at debug level only: the logger reports real outages.
         """
         with self._lock:
-            now = self.clock()
-            if self._answer_until is not None and now < self._answer_until:
-                return dict(self._answer)
-            try:
-                answer, hold = self._fetch(), LIVE_HOLD_SECONDS
-            except Exception as exc:
-                log.debug("live reading failed: %s", exc, exc_info=not isinstance(exc, PVSError))
-                self._client = None
-                answer, hold = NOT_LIVE, LIVE_RETRY_SECONDS
-            self._answer = answer
-            self._answer_until = self.clock() + hold
-            return dict(answer)
+            if self.clock() >= self._answer_until:
+                try:
+                    self._answer, hold = self._fetch(), LIVE_HOLD_SECONDS
+                except Exception as exc:
+                    log.debug("live reading failed: %s", exc, exc_info=not isinstance(exc, PVSError))
+                    self._client = None
+                    self._answer, hold = NOT_LIVE, LIVE_RETRY_SECONDS
+                self._answer_until = self.clock() + hold
+            return dict(self._answer)
 
     def _fetch(self) -> dict:
-        """Ask the PVS for its live data and turn it into an answer (``{"ok": False}`` if stale)."""
+        """Ask the PVS. Home usage below zero is a sensor's mistake: it is passed on, and flagged."""
         livedata = self._connected_client().livedata()
         stamp = livedata_time(livedata.get("/sys/livedata/time"))
         if not stamp or abs(self.wall_clock() - stamp) > LIVE_MAX_AGE:
@@ -108,7 +89,7 @@ class LiveFeed:
         }
 
     def _connected_client(self) -> PVSClient:
-        """The client for the current address (a new one when the address changes)."""
+        """The client for the PVS's current address."""
         host = self.host_source()
         if not host:
             raise PVSError("no PVS address known yet")

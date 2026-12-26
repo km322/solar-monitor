@@ -1,16 +1,12 @@
-"""Client for the SunPower PVS6 local "varserver" API (build 61840 and later).
+"""Read-only client for the SunPower PVS6's local "varserver" API (build 61840 and later).
 
-The API is documented by SunStrong in pypvs ``doc/LocalAPI.md``. Key rules this
-client follows (see ``docs/research-brief.md`` sections 1.1-1.5):
+SunStrong documents the API in pypvs ``doc/LocalAPI.md``; its quirks are in
+``docs/research-brief.md`` sections 1.1-1.5:
 
-* HTTPS with certificate checks disabled, because the PVS uses a self-signed cert.
-* Login is ``GET /auth?login`` with HTTP Basic credentials ``ssm_owner`` and the
-  last five characters of the PVS serial; the session cookie expires after
-  roughly five minutes, so requests re-login once on 401/403/500. Every login,
-  these automatic ones included, first checks that the device reports the
-  configured serial.
+* It uses HTTPS with a self-signed certificate, so certificates are not checked.
+* ``GET /auth?login`` as ``ssm_owner``, with the last five characters of the PVS's serial as
+  the password, starts a session that lasts about five minutes.
 * Query strings are sent raw: the PVS rejects percent-encoded ``/`` and ``,``.
-* Only read endpoints are ever called.
 """
 
 from __future__ import annotations
@@ -26,7 +22,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from http.cookies import SimpleCookie
+from http.cookies import CookieError, SimpleCookie
 from urllib.parse import urlsplit
 
 USERNAME = "ssm_owner"
@@ -34,7 +30,6 @@ PASSWORD_LENGTH = 5
 DEFAULT_TIMEOUT = 15.0
 REPLY_DEADLINE_FACTOR = 2
 MAX_REPLY_BYTES = 4 * 1024 * 1024
-READ_CHUNK_BYTES = 64 * 1024
 CONNECT_TIMEOUT = 5.0
 SESSION_REFRESH_SECONDS = 240
 SESSION_TRUST_SECONDS = 30
@@ -58,52 +53,50 @@ GATEWAY_VARS = (
 
 READ_ONLY_PARAMS = frozenset({"name", "match", "fmt"})
 
-MSMT_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
-
 
 class PVSError(Exception):
-    """Base class for PVS client errors."""
+    """Any problem with reading the PVS."""
 
 
 class PVSUnreachable(PVSError):
-    """The PVS could not be contacted at all (no route, refused, or timed out)."""
+    """No complete answer: no route, refused, too slow or too large."""
 
 
 class PVSAuthError(PVSError):
-    """The PVS rejected the login credentials."""
+    """The PVS does not accept the login or the session."""
 
 
 class PVSNoData(PVSError):
-    """The query was valid but matched no variables (normal for inverters at night)."""
+    """Nothing matches the query, which is normal for inverters at night."""
 
 
 class PVSIdentityError(PVSError):
-    """The device at the configured address is not the configured PVS (serial mismatch)."""
+    """The device at the address does not report the configured serial."""
 
 
 class PVSHTTPError(PVSError):
-    """The PVS answered with an unexpected HTTP status or an unreadable body."""
+    """An unexpected HTTP status or an unreadable body."""
 
-    def __init__(self, status: int, body: bytes, message: str | None = None):
-        super().__init__(message or f"PVS returned HTTP {status}: {body[:200]!r}")
-        self.status = status
+    def __init__(self, response: Response, message: str | None = None):
+        super().__init__(message or f"PVS returned HTTP {response.status}: {response.body[:200]!r}")
+        self.status = response.status
 
 
 @dataclass
 class Response:
-    """A raw HTTP response from the PVS."""
+    """A whole reply from the PVS."""
 
     status: int
     body: bytes
     set_cookies: list[str]
 
     def json(self):
-        """Decode the body as JSON, raising ``ValueError`` if it is not valid JSON."""
+        """The decoded body; ``ValueError`` if it is not JSON."""
         return json.loads(self.body.decode("utf-8", errors="replace"))
 
 
 def password_from_serial(serial: str) -> str:
-    """Return the varserver password: the last five characters of the PVS serial."""
+    """The login password: the last five characters of the PVS's serial."""
     cleaned = serial.strip().upper()
     if len(cleaned) < PASSWORD_LENGTH:
         raise ValueError("PVS serial must be at least 5 characters long")
@@ -111,27 +104,24 @@ def password_from_serial(serial: str) -> str:
 
 
 def serial_matches(reported: str | None, expected: str | None) -> bool:
-    """True if the PVS-reported serial equals the configured serial or ends with it.
+    """Whether the device's serial is the configured one or ends with it; without one, any matches.
 
-    The configured value must be at least 5 characters (the login password), so a
-    short typo can never match an unrelated device. No expected serial matches any.
+    A configured serial shorter than the password never matches, so a typo can't fit another device.
     """
     if not expected:
         return True
-    reported, expected = (reported or "").strip().upper(), expected.strip().upper()
-    if len(expected) < PASSWORD_LENGTH or not reported:
-        return False
-    return reported == expected or (len(expected) < len(reported) and reported.endswith(expected))
+    expected = expected.strip().upper()
+    return len(expected) >= PASSWORD_LENGTH and (reported or "").strip().upper().endswith(expected)
 
 
 def mask_serial(serial: str) -> str:
-    """Hide the last five characters of a PVS serial, since they are the password."""
+    """A PVS serial with its last five characters hidden, since they are the password."""
     hidden = "*" * PASSWORD_LENGTH
     return serial[:-PASSWORD_LENGTH] + hidden if len(serial) > PASSWORD_LENGTH else hidden
 
 
 def parse_build(sw_rev: str | None) -> int | None:
-    """Extract the firmware build number from ``/sys/info/sw_rev`` (61845 from ``2025.09.04.61845``)."""
+    """The firmware build in ``/sys/info/sw_rev``: 61845 for ``2025.09.04.61845``."""
     if not sw_rev:
         return None
     last = sw_rev.strip().split(".")[-1].strip()
@@ -139,50 +129,38 @@ def parse_build(sw_rev: str | None) -> int | None:
 
 
 def build_supported(model: str | None, build: int | None) -> bool | None:
-    """Return whether the firmware has the varserver API, or None if unknown."""
-    if not model or build is None:
-        return None
-    key = model.strip().upper()[:4]
-    minimum = MIN_BUILD.get(key)
-    if minimum is None:
+    """Whether the firmware has the local API; None if that is unknown."""
+    minimum = MIN_BUILD.get((model or "").strip().upper()[:4])
+    if minimum is None or build is None:
         return None
     return build >= minimum
 
 
 def to_float(value) -> float | None:
-    """Parse a PVS value string into a float; missing or ``nan`` values become None."""
-    if value is None:
-        return None
+    """A PVS value as a number; None if it is missing, ``nan`` or anything else that isn't one."""
     try:
         number = float(value)
     except (TypeError, ValueError):
         return None
-    return None if math.isnan(number) or math.isinf(number) else number
+    return number if math.isfinite(number) else None
 
 
 def parse_msmt(value: str | None) -> int | None:
-    """Parse a PVS ``msmtEps`` timestamp (``2026-11-12T09:45:00Z``) to unix seconds.
+    """An ``msmtEps`` time (``2026-11-12T09:45:00Z``) as unix seconds, or None if it is unreadable.
 
-    Other ISO 8601 forms (fractional seconds, a UTC offset) are accepted too, in
-    case a firmware update changes the format; a time without a zone is UTC.
+    Any ISO 8601 form is accepted, in case a firmware update changes it; without a zone it is UTC.
     """
-    if not value:
-        return None
-    text = value.strip()
     try:
-        moment = datetime.strptime(text, MSMT_FORMAT).replace(tzinfo=UTC)
+        moment = datetime.fromisoformat((value or "").strip())
     except ValueError:
-        try:
-            moment = datetime.fromisoformat(text)
-        except ValueError:
-            return None
-        if moment.tzinfo is None:
-            moment = moment.replace(tzinfo=UTC)
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
     return int(moment.timestamp())
 
 
 def livedata_time(value) -> float | None:
-    """Parse ``/sys/livedata/time`` to unix seconds; some firmware reports milliseconds."""
+    """``/sys/livedata/time`` as unix seconds; some firmware reports milliseconds."""
     stamp = to_float(value)
     if stamp and stamp > 1e12:
         stamp /= 1000
@@ -190,43 +168,39 @@ def livedata_time(value) -> float | None:
 
 
 def normalize_vars(payload) -> dict[str, str]:
-    """Turn either ``/vars`` response shape into a flat ``{name: value}`` dict.
+    """Turn a ``/vars`` reply into ``{name: value}``.
 
-    The PVS returns ``{"values": [{"name", "value"}], "count": n}`` by default and
-    ``{name: value}`` with ``fmt=obj``; some firmware ignores ``fmt``, so accept both.
-    The error for anything else leaves the payload out: it can hold the serial, and errors are logged.
+    With ``fmt=obj`` it has that shape already, but some firmware ignores ``fmt`` and sends
+    ``{"values": [{"name", "value"}], "count": n}``. The error for anything else leaves the
+    payload out: it can hold the serial, and errors are logged.
     """
-    if isinstance(payload, dict) and isinstance(payload.get("values"), list):
-        result = {}
-        for item in payload["values"]:
-            if isinstance(item, dict) and "name" in item:
-                result[str(item["name"])] = _as_text(item.get("value"))
-        return result
-    if isinstance(payload, dict):
-        return {str(k): _as_text(v) for k, v in payload.items() if str(k).startswith("/")}
-    raise ValueError(f"expected a JSON object, got {type(payload).__name__}")
+    if not isinstance(payload, dict):
+        raise ValueError(f"expected a JSON object, got {type(payload).__name__}")
+    values = payload.get("values")
+    if not isinstance(values, list):
+        return {name: _as_text(value) for name, value in payload.items() if name.startswith("/")}
+    return {
+        str(item["name"]): _as_text(item.get("value"))
+        for item in values
+        if isinstance(item, dict) and "name" in item
+    }
 
 
 def group_devices(values: dict[str, str], kind: str) -> list[dict[str, str]]:
-    """Group flat ``/sys/devices/<kind>/<index>/<field>`` variables into one dict per device.
+    """One dict per device from ``/sys/devices/<kind>/<index>/<field>`` variables, sorted by serial.
 
-    The index is not stable across reboots, so callers should key devices by ``sn``.
-    Devices are returned sorted by serial number.
+    The index is left out because it can change when the PVS restarts.
     """
     devices: dict[str, dict[str, str]] = {}
-    prefix = f"/sys/devices/{kind}/"
     for name, value in values.items():
-        if not name.startswith(prefix):
-            continue
         parts = name.split("/")
-        if len(parts) != 6:
-            continue
-        devices.setdefault(parts[4], {})[parts[5]] = value
-    return sorted(devices.values(), key=lambda d: d.get("sn", ""))
+        if parts[:-2] == ["", "sys", "devices", kind]:
+            devices.setdefault(parts[-2], {})[parts[-1]] = value
+    return sorted(devices.values(), key=lambda device: device.get("sn", ""))
 
 
 def meter_role(meter: dict[str, str]) -> str:
-    """Classify a meter as ``production``, ``consumption`` or ``unknown`` by its suffix."""
+    """``production``, ``consumption`` or ``unknown``: its model or serial ends with ``p`` or ``c``."""
     for key in ("prodMdlNm", "sn"):
         text = meter.get(key, "").strip().lower()
         if text.endswith("p"):
@@ -237,12 +211,10 @@ def meter_role(meter: dict[str, str]) -> str:
 
 
 def check_allowed_request(path: str) -> None:
-    """The single gate every request to the PVS passes through (always HTTP GET).
+    """The one gate that every request to the PVS passes, before a connection is opened.
 
-    Only two requests are allowed: ``/auth?login`` (start a read session) and
-    ``/vars?...`` with read-only parameters. Anything else, such as the PVS's
-    ``set=`` writes, dl_cgi commissioning or firmware endpoints, is refused before
-    a connection is opened.
+    Only ``/auth?login`` (start a session) and ``/vars?`` with read-only parameters are allowed,
+    never the PVS's ``set=`` writes or its setup and firmware endpoints.
     """
     if path == "/auth?login":
         return
@@ -253,11 +225,7 @@ def check_allowed_request(path: str) -> None:
 
 
 def check_read_only(query: str) -> None:
-    """Refuse any ``/vars`` query that is not a plain read.
-
-    Only ``name=``, ``match=`` and ``fmt=`` are allowed, so this client can never
-    send ``set=`` (writes a PVS setting) or any other parameter, even by mistake.
-    """
+    """Refuse a ``/vars`` query with any parameter but ``name``, ``match`` and ``fmt``."""
     for token in query.split("&"):
         key = token.partition("=")[0]
         if key not in READ_ONLY_PARAMS:
@@ -265,7 +233,7 @@ def check_read_only(query: str) -> None:
 
 
 def tcp_open(host: str, port: int, timeout: float) -> bool:
-    """Return True if a TCP connection to ``host:port`` succeeds within ``timeout`` seconds."""
+    """Whether something accepts connections at ``host:port`` within ``timeout`` seconds."""
     try:
         with socket.create_connection((host, port), timeout=timeout):
             return True
@@ -274,10 +242,9 @@ def tcp_open(host: str, port: int, timeout: float) -> bool:
 
 
 class PVSClient:
-    """Minimal read-only client for one PVS.
+    """Reads one PVS. Not safe to share between threads.
 
-    ``host`` may include a port (``"192.168.1.50"`` or ``"127.0.0.1:8443"``).
-    ``serial`` is only needed for authenticated reads.
+    ``host`` may include a port. Without ``serial`` only ``public_info`` works.
     """
 
     def __init__(
@@ -288,34 +255,34 @@ class PVSClient:
         timeout: float = DEFAULT_TIMEOUT,
         clock=time.monotonic,
     ):
-        self.host, self.port = _split_host(host)
+        self.host, self.port = split_host(host)
         self.serial = serial.strip().upper() if serial else None
         self.timeout = timeout
         self._clock = clock
         self._session: str | None = None
         self._session_at = 0.0
-        self._verified_at: float | None = None
+        self._verified_at = -math.inf
         self._lenient_tls = False
 
     def tcp_reachable(self, timeout: float = CONNECT_TIMEOUT) -> bool:
-        """Return True if a TCP connection to the HTTPS port succeeds."""
+        """Whether the PVS's HTTPS port accepts connections."""
         return tcp_open(self.host, self.port, timeout)
 
     def public_info(self) -> dict[str, str]:
-        """Read identity variables that the PVS serves without a login."""
+        """The serial, model and firmware version, which the PVS tells without a login."""
         values = _read_names(PUBLIC_INFO_VARS, self._public_vars)
-        return {k: v.strip() for k, v in values.items()}
+        return {name: value.strip() for name, value in values.items()}
 
     def _public_vars(self, names: str) -> dict[str, str]:
         response = self._request(f"/vars?name={names}&fmt=obj")
         if response.status == 400:
             raise PVSNoData("variable not available")
         if response.status != 200:
-            raise PVSHTTPError(response.status, response.body)
+            raise PVSHTTPError(response)
         try:
             return normalize_vars(response.json())
         except ValueError as exc:
-            raise PVSHTTPError(response.status, response.body, f"unreadable reply: {exc}") from exc
+            raise PVSHTTPError(response, f"unreadable reply: {exc}") from exc
 
     def login(self) -> None:
         """Start a session, sending the password only to a device that reports the configured serial.
@@ -338,92 +305,66 @@ class PVSClient:
         if response.status == 401:
             raise PVSAuthError("the PVS rejected the login (check the serial number)")
         if response.status != 200:
-            raise PVSHTTPError(response.status, response.body, f"login failed with HTTP {response.status}")
+            raise PVSHTTPError(response, f"login failed with HTTP {response.status}")
         session = _session_from(response)
         if not session:
-            raise PVSHTTPError(response.status, response.body, "login reply had no session")
+            raise PVSHTTPError(response, "login reply had no session")
         self._session = session
         self._session_at = self._clock()
-        self._verified_at = None
-
-    def ensure_session(self) -> bool:
-        """Log in if there is no session or it is old enough that it may have expired.
-
-        Returns True if this call logged in.
-        """
-        if self._session is None or self._clock() - self._session_at > SESSION_REFRESH_SECONDS:
-            self.login()
-            return True
-        return False
+        self._verified_at = -math.inf
 
     def vars(self, query: str) -> dict[str, str]:
-        """Run an authenticated ``/vars`` query (raw query string) and return ``{name: value}``.
+        """Run an authenticated ``/vars`` query and return ``{name: value}``.
 
-        Re-logs in and retries once if the session looks expired. A dead session may
-        show up as 401/403/500, an unreadable 200, or (because the PVS hides
-        login-only variables from anonymous requests) an empty match; empty results
-        are retried with a fresh session unless the current one was just proven to
-        work. Raises PVSNoData when the query genuinely matches nothing.
+        An expired session can look like a 401, 403 or 500, an unreadable 200 or, because the PVS
+        hides what needs a login, an empty reply. Any of these is tried once more after a new
+        login, except an empty reply in a session that is new or worked moments ago: then nothing
+        matches. Raises PVSNoData if the PVS says so.
         """
         check_read_only(query)
-        just_logged_in = self.ensure_session()
-        kind, values, response = self._attempt(query)
-        if kind == "ok":
-            return values
-        session_trusted = just_logged_in or self._recently_verified()
-        if kind == "empty" and session_trusted:
-            return self._empty_result(response)
-        self.login()
-        kind, values, response = self._attempt(query)
-        if kind == "ok":
-            return values
-        if kind == "empty":
-            return self._empty_result(response)
-        raise PVSHTTPError(response.status, response.body)
+        new_session = self._session is None or self._clock() - self._session_at > SESSION_REFRESH_SECONDS
+        if new_session:
+            self.login()
+        response, values = self._attempt(query)
+        trusted = new_session or self._clock() - self._verified_at <= SESSION_TRUST_SECONDS
+        if values is None or not (values or trusted):
+            self.login()
+            response, values = self._attempt(query)
+        if values is None:
+            raise PVSHTTPError(response)
+        if response.status == 400:
+            raise PVSNoData("no matching variables")
+        return values
 
-    def _attempt(self, query: str) -> tuple[str, dict[str, str], Response]:
-        """Send one query. Kind is ``ok`` (non-empty values), ``empty`` or ``relogin``."""
+    def _attempt(self, query: str) -> tuple[Response, dict[str, str] | None]:
+        """Send one query. The values are None if the reply is one an expired session gets."""
         response = self._request(f"/vars?{query}", headers={"Cookie": f"session={self._session}"})
         if response.status == 400:
-            return "empty", {}, response
+            return response, {}
         if response.status in RELOGIN_STATUSES:
-            return "relogin", {}, response
+            return response, None
         if response.status != 200:
-            raise PVSHTTPError(response.status, response.body)
+            raise PVSHTTPError(response)
         try:
             values = normalize_vars(response.json())
         except ValueError:
-            return "relogin", {}, response
-        if not values:
-            return "empty", {}, response
-        self._verified_at = self._clock()
-        return "ok", values, response
-
-    def _recently_verified(self) -> bool:
-        return self._verified_at is not None and self._clock() - self._verified_at <= SESSION_TRUST_SECONDS
-
-    @staticmethod
-    def _empty_result(response: Response) -> dict[str, str]:
-        """The answer to a query that matched nothing: PVSNoData for a 400, else no values."""
-        if response.status == 400:
-            raise PVSNoData(f"no matching variables (errorcode {_error_code(response.body)})")
-        return {}
+            return response, None
+        if values:
+            self._verified_at = self._clock()
+        return response, values
 
     def check_session(self) -> str:
-        """Confirm authenticated reads work by reading a login-only variable (uptime).
-
-        Raises PVSAuthError if the PVS accepted the login but not the session.
-        """
+        """Prove that the session works by reading the uptime, which needs a login, and return it."""
         try:
-            value = self.vars(f"name={SESSION_CHECK_VAR}&fmt=obj").get(SESSION_CHECK_VAR, "")
-        except PVSNoData as exc:
-            raise PVSAuthError("logged in, but the PVS did not accept the session") from exc
-        if not value.strip():
+            uptime = self.vars(f"name={SESSION_CHECK_VAR}&fmt=obj").get(SESSION_CHECK_VAR, "")
+        except PVSNoData:
+            uptime = ""
+        if not uptime.strip():
             raise PVSAuthError("logged in, but the PVS did not accept the session")
-        return value
+        return uptime
 
     def read_all(self) -> dict:
-        """Everything one poll records: ``gateway``, ``livedata``, ``meters`` and ``inverters``."""
+        """Everything one poll records."""
         return {
             "gateway": self.gateway(),
             "livedata": self.livedata(),
@@ -432,25 +373,22 @@ class PVSClient:
         }
 
     def livedata(self) -> dict[str, str]:
-        """Site-level live values: ``pv_p``, ``net_p``, ``site_load_p`` and lifetime counters.
-
-        Returns an empty dict if the PVS has no live data (e.g. just after a reboot).
-        """
+        """The whole system's power and lifetime counters; empty if the PVS has none, as after a restart."""
         try:
             return self.vars("match=/sys/livedata/&fmt=obj")
         except PVSNoData:
             return {}
 
     def gateway(self) -> dict[str, str]:
-        """Gateway health and identity values (uptime, firmware, system type, load)."""
+        """The PVS's own state: uptime, firmware, system type and load."""
         return _read_names(GATEWAY_VARS, lambda names: self.vars(f"name={names}&fmt=obj"))
 
     def meters(self) -> list[dict[str, str]]:
-        """All meters (production ``p`` and consumption ``c``), one dict per meter."""
+        """One dict per meter."""
         return self._devices("meter")
 
     def inverters(self) -> list[dict[str, str]]:
-        """All microinverters (one per panel). Empty at night when none are reporting."""
+        """One dict per microinverter, so per panel; none at night."""
         return self._devices("inverter")
 
     def _devices(self, kind: str) -> list[dict[str, str]]:
@@ -461,7 +399,7 @@ class PVSClient:
         return group_devices(values, kind)
 
     def _request(self, path: str, headers: dict[str, str] | None = None) -> Response:
-        """Send a GET. If TLS fails, retry once with older-server-friendly TLS settings."""
+        """Send a GET. If TLS fails, try again (and from then on) with settings that suit an old server."""
         while True:
             try:
                 return self._send(path, headers or {})
@@ -473,49 +411,37 @@ class PVSClient:
     def _send(self, path: str, headers: dict[str, str]) -> Response:
         """Send one GET and read the whole reply.
 
-        ``timeout`` limits each network step; the whole reply (status line,
-        headers and body) must also arrive within ``REPLY_DEADLINE_FACTOR`` times
-        it and be at most ``MAX_REPLY_BYTES``, so a device that trickles or floods
-        its reply cannot stall the logger.
+        ``timeout`` limits each network step. The whole reply must also arrive within
+        ``REPLY_DEADLINE_FACTOR`` times that and fit in ``MAX_REPLY_BYTES``, so a device that
+        trickles or floods can't stall the logger.
         """
         check_allowed_request(path)
         deadline = time.monotonic() + REPLY_DEADLINE_FACTOR * self.timeout
-        connection = None
+        connection = http.client.HTTPSConnection(
+            self.host, self.port, timeout=self.timeout, context=self._tls_context()
+        )
+        connection.response_class = lambda sock, **kwargs: http.client.HTTPResponse(
+            _DeadlineSocket(sock, deadline), **kwargs
+        )
         try:
-            connection = http.client.HTTPSConnection(
-                self.host, self.port, timeout=self.timeout, context=self._tls_context()
-            )
-            connection.response_class = lambda sock, **kwargs: http.client.HTTPResponse(
-                _DeadlineSocket(sock, deadline), **kwargs
-            )
             connection.request("GET", path, headers={"Accept-Encoding": "identity", **headers})
-            raw = connection.getresponse()
-            body = self._read_body(raw, deadline)
-            cookies = raw.headers.get_all("Set-Cookie") or []
-            return Response(raw.status, body, cookies)
+            with connection.getresponse() as reply:
+                body = reply.read(MAX_REPLY_BYTES + 1)
         except ssl.SSLError:
             raise
         except (OSError, http.client.HTTPException) as exc:
             raise PVSUnreachable(f"could not talk to the PVS at {self.host}: {exc}") from exc
         finally:
-            if connection is not None:
-                connection.close()
-
-    def _read_body(self, raw: http.client.HTTPResponse, deadline: float) -> bytes:
-        """Read a reply body, raising PVSUnreachable if it is too large or too slow."""
-        body = bytearray()
-        while chunk := raw.read1(READ_CHUNK_BYTES):
-            body += chunk
-            if len(body) > MAX_REPLY_BYTES:
-                raise PVSUnreachable(f"the reply from {self.host} is larger than {MAX_REPLY_BYTES} bytes")
-            if time.monotonic() > deadline:
-                raise PVSUnreachable(f"the reply from {self.host} took too long")
-        return bytes(body)
+            connection.close()
+        if len(body) > MAX_REPLY_BYTES:
+            raise PVSUnreachable(f"the reply from {self.host} is larger than {MAX_REPLY_BYTES} bytes")
+        return Response(reply.status, body, reply.headers.get_all("Set-Cookie") or [])
 
     def _tls_context(self) -> ssl.SSLContext:
-        """Encrypts without checking certificates, so the computer's trusted ones are not even loaded.
+        """Encrypts without checking certificates.
 
-        Loading them takes a slow computer a while on every request, and fails on Windows when one is damaged.
+        ``ssl.create_default_context`` would also load the computer's trusted ones, which is slow
+        on every request and fails on Windows when one is damaged.
         """
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.check_hostname = False
@@ -525,22 +451,11 @@ class PVSClient:
         return context
 
 
-class _DeadlineSocket:
-    """A connected socket whose reply reads each wait no later than ``deadline``."""
+class _DeadlineSocket(io.RawIOBase):
+    """What an ``HTTPResponse`` reads instead of ``sock``: no read waits past ``deadline``.
 
-    def __init__(self, sock: socket.socket, deadline: float):
-        self._sock = sock
-        self._deadline = deadline
-
-    def makefile(self, mode: str) -> io.BufferedReader:
-        return io.BufferedReader(_DeadlineReader(self._sock, self._deadline))
-
-
-class _DeadlineReader(io.RawIOBase):
-    """Raw reads from ``sock`` with the socket timeout cut to the time left before ``deadline``.
-
-    It reads through the socket's own unbuffered file, which keeps the socket
-    open until the reply is read even if the connection is closed first.
+    It reads through the socket's own unbuffered file, which keeps the socket open until the
+    reply is read even if the connection is closed first.
     """
 
     def __init__(self, sock: socket.socket, deadline: float):
@@ -550,6 +465,9 @@ class _DeadlineReader(io.RawIOBase):
         self._deadline = deadline
         self._step = sock.gettimeout()
 
+    def makefile(self, mode: str) -> io.BufferedReader:
+        return io.BufferedReader(self)
+
     def readable(self) -> bool:
         return True
 
@@ -557,7 +475,7 @@ class _DeadlineReader(io.RawIOBase):
         remaining = self._deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("the reply took too long")
-        self._sock.settimeout(remaining if self._step is None else min(self._step, remaining))
+        self._sock.settimeout(min(self._step, remaining))
         return self._raw.readinto(buffer)
 
     def close(self) -> None:
@@ -573,38 +491,30 @@ def _as_text(value) -> str:
     return json.dumps(value)
 
 
-def _error_code(body: bytes) -> str | None:
-    try:
-        data = json.loads(body.decode("utf-8", errors="replace"))
-    except ValueError:
-        return None
-    return data.get("errorcode") if isinstance(data, dict) else None
-
-
 def _read_names(names: tuple[str, ...], read: Callable[[str], dict[str, str]]) -> dict[str, str]:
-    """Read ``names`` in one query; if that matches nothing, read them one at a time.
+    """The values of ``names``, without the ones the PVS does not have.
 
-    ``read`` takes a comma-separated list of variable names. Names the PVS does not
-    have are skipped, so one missing variable does not hide the others.
+    ``read`` takes names joined with commas. A missing one fails them all, so then each is read
+    by itself.
     """
     try:
         return read(",".join(names))
     except PVSNoData:
-        values = {}
-        for name in names:
-            try:
-                values.update(read(name))
-            except PVSNoData:
-                continue
-        return values
+        pass
+    values = {}
+    for name in names:
+        try:
+            values.update(read(name))
+        except PVSNoData:
+            continue
+    return values
 
 
-def _split_host(host: str) -> tuple[str, int]:
-    """Parse ``host``, ``host:port``, ``[v6]:port`` or a URL into ``(host, port)``.
+def split_host(host: str) -> tuple[str, int]:
+    """``(host, port)`` from ``host``, ``host:port``, ``[v6]:port`` or a URL.
 
-    Raises ValueError for an empty host, a host containing whitespace or control
-    characters (such as a comment left after the address in ``.env``), one that
-    sockets can't look up (``192.168.1..50``), or an invalid port.
+    Raises ValueError for an invalid port and for a host that can't be looked up: empty,
+    ``192.168.1..50``, or with a comment left after it in ``.env``.
     """
     text = host.strip()
     if "://" in text:
@@ -638,11 +548,12 @@ def _split_host(host: str) -> tuple[str, int]:
 
 
 def _session_from(response: Response) -> str | None:
+    """The session ID in the login reply's cookie, else in its body."""
     for header in response.set_cookies:
         cookie = SimpleCookie()
         try:
             cookie.load(header)
-        except Exception:
+        except CookieError:
             continue
         if "session" in cookie and cookie["session"].value:
             return cookie["session"].value

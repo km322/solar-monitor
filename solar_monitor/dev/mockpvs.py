@@ -1,15 +1,8 @@
-"""A practice PVS: a local HTTPS server that imitates the PVS varserver API.
+"""A practice PVS: a local HTTPS server with the PVS's API and its quirks.
 
-It serves the real PVS6 capture in ``dev/fixtures`` and reproduces the
-behaviors the client must handle: Basic-auth login with a session cookie,
-session expiry, no-login identity reads, raw (not percent-encoded) queries,
-``400 0x0040`` for empty matches, and inverters going dark or stale at night.
-
-Run standalone with ``python3 -m solar_monitor.dev.mockpvs`` and point
-``solar_monitor.check`` at the printed address.
-
-Like a real PVS it has a certificate nobody signed: ``practice-certificate.pem``, whose
-private key is public and protects nothing.
+It answers with real PVS6 data from ``fixtures``. Like a real PVS it lets some variables be read
+without a login, ends sessions, refuses percent-encoded queries, answers 400 when nothing
+matches, and has a self-signed certificate (its private key is public and protects nothing).
 """
 
 from __future__ import annotations
@@ -55,17 +48,16 @@ def _error(status: int, description: str, code: str | None = None) -> dict:
 
 
 class MockPVSState:
-    """Mutable state of the practice PVS, shared by request handlers.
+    """What the practice PVS has and does, and what it has been asked; tests change and read it.
 
-    ``requests`` logs the ``(method, path)`` of every HTTP request received and
-    ``connections`` counts accepted TLS connections, so tests can prove that
-    nothing reached the PVS. ``clock`` (unix seconds) stamps the readings, so
-    tests can make them follow a fake clock.
+    ``requests`` has the ``(method, path)`` of every request and ``connections`` counts the
+    connections, so tests can prove that nothing reached the PVS. ``clock`` (unix seconds) stamps
+    the readings. ``unauth_mode`` is how a read that needs a login is refused: with a ``401``, or
+    with ``filter`` by leaving out what needs one.
 
-    At ``night`` solar power is zero and the inverters disappear, unless
-    ``inverters_frozen_at`` is set: inverters then keep reporting that time (and
-    at night their last, tiny power), as real PVS6 firmware does after sunset or
-    when it loses contact with them.
+    At ``night`` there is no solar power and the inverters disappear, unless
+    ``inverters_frozen_at`` is set: then they keep reporting that time and a tiny power, as real
+    firmware does after sunset or when it loses contact with them.
     """
 
     def __init__(self, variables: dict[str, str]):
@@ -74,7 +66,7 @@ class MockPVSState:
         self.reset()
 
     def reset(self) -> None:
-        """Return to the starting state: initial variables, no sessions, normal replies, empty logs."""
+        """Start over: the first variables, no sessions, normal replies, nothing asked yet."""
         with self.lock:
             self.variables = dict(self._initial_variables)
             self.session_ttl = 300.0
@@ -98,11 +90,7 @@ class MockPVSState:
         return self.serial[-5:]
 
     def visible(self) -> dict[str, str]:
-        """Variables currently readable.
-
-        The sample data is stamped with the ``clock`` time (livedata) and its latest
-        5-minute boundary (devices), like a live PVS.
-        """
+        """The variables as they read now: live data has the time, devices the last 5-minute mark."""
         visible = dict(self.variables)
         now = int(self.clock())
         for name in visible:
@@ -146,22 +134,25 @@ class MockPVSState:
 
 
 def _boundary(ts: int) -> str:
-    """The ``msmtEps`` of the 5-minute boundary at or before ``ts``."""
+    """The ``msmtEps`` of the 5-minute mark at or before ``ts``."""
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts - ts % 300))
 
 
 def load_fixture_variables() -> dict[str, str]:
-    """Load the PVS6 fixture capture plus PV-only livedata into one variable map."""
+    """The sample variables: a PVS6's, with the live data of a home without a battery."""
     variables = json.loads((FIXTURES / "pvs6.json").read_text(encoding="utf-8"))
     variables.update(json.loads((FIXTURES / "livedata_pv_only.json").read_text(encoding="utf-8")))
     return variables
 
 
 class MockPVSHandler(BaseHTTPRequestHandler):
-    """Request handler implementing ``/auth?login`` and ``/vars``."""
+    """Answers ``/auth?login`` and ``/vars``."""
 
     server_version = "lighttpd"
-    state: MockPVSState
+
+    @property
+    def state(self) -> MockPVSState:
+        return self.server.state
 
     def log_message(self, format, *args):
         pass
@@ -213,8 +204,7 @@ class MockPVSHandler(BaseHTTPRequestHandler):
         params = {}
         for token in query.split("&"):
             key, _, value = token.partition("=")
-            if key in ("name", "match", "fmt"):
-                params[key] = value
+            params[key] = value
         visible = self.state.visible()
         if "name" in params:
             names = [n for n in params["name"].split(",") if n]
@@ -255,10 +245,11 @@ class MockPVSHandler(BaseHTTPRequestHandler):
 
 
 class MockPVSServer(ThreadingHTTPServer):
-    """The practice PVS's HTTPS server; counts each accepted connection in ``state``."""
+    """An HTTPS server that counts its connections in ``state``."""
 
-    def __init__(self, address: tuple[str, int], handler: type[MockPVSHandler], state: MockPVSState):
-        super().__init__(address, handler)
+    def __init__(self, port: int, state: MockPVSState):
+        super().__init__(("127.0.0.1", port), MockPVSHandler)
+        self.socket = tls_context().wrap_socket(self.socket, server_side=True)
         self.state = state
 
     def verify_request(self, request, client_address) -> bool:
@@ -271,9 +262,7 @@ class MockPVS:
 
     def __init__(self, port: int = 0):
         self.state = MockPVSState(load_fixture_variables())
-        handler = type("BoundHandler", (MockPVSHandler,), {"state": self.state})
-        self.server = MockPVSServer(("127.0.0.1", port), handler, self.state)
-        self.server.socket = tls_context().wrap_socket(self.server.socket, server_side=True)
+        self.server = MockPVSServer(port, self.state)
         self._thread = threading.Thread(
             target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
         )

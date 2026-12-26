@@ -1,10 +1,13 @@
-"""Client behavior against the practice PVS: login, session expiry, errors, night, unreachable."""
+"""The PVS client: what it may send, reply limits, logins, sessions that end, errors and night."""
 
+import itertools
 import socket
 import ssl
 import threading
 import time
 import unittest
+from collections.abc import Iterable
+from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
@@ -12,7 +15,6 @@ from solar_monitor import pvs
 from solar_monitor.dev import mockpvs
 from solar_monitor.dev.mockpvs import MockPVS, MockPVSState
 from solar_monitor.pvs import (
-    DEFAULT_TIMEOUT,
     SESSION_REFRESH_SECONDS,
     SESSION_TRUST_SECONDS,
     PVSAuthError,
@@ -55,74 +57,71 @@ class GateTests(unittest.TestCase):
                 check_allowed_request(path)
 
 
-def endless_reply(chunk: bytes, pause: float = 0.0, chunks: int | None = None) -> mock.Mock:
-    """A 200 reply sent ``chunk`` at a time every ``pause`` seconds, ending after ``chunks`` if given."""
-    sent = 0
+@contextmanager
+def replying(pieces: Iterable[bytes], pause: float = 0.0):
+    """The address of a device that answers one request with ``pieces``, each after ``pause`` seconds."""
+    stop = threading.Event()
 
-    def read1(size):
-        nonlocal sent
-        if chunks is not None and sent >= chunks:
-            return b""
-        sent += 1
-        time.sleep(pause)
-        return chunk
+    def answer():
+        connection, _ = server.accept()
+        with mockpvs.tls_context().wrap_socket(connection, server_side=True) as tls:
+            tls.recv(4096)
+            try:
+                for piece in pieces:
+                    if stop.wait(pause):
+                        return
+                    tls.sendall(piece)
+            except OSError:
+                return
 
-    reply = mock.Mock(status=200)
-    reply.read1.side_effect = read1
-    return reply
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        thread = threading.Thread(target=answer, daemon=True)
+        thread.start()
+        try:
+            yield f"127.0.0.1:{server.getsockname()[1]}"
+        finally:
+            stop.set()
+            thread.join(timeout=5)
 
 
 class ReplyLimitTests(unittest.TestCase):
-    def send(self, reply, timeout=DEFAULT_TIMEOUT):
-        with mock.patch("http.client.HTTPSConnection") as connection:
-            connection.return_value.getresponse.return_value = reply
-            try:
-                PVSClient("192.168.1.50", timeout=timeout)._send("/vars?name=/sys/info/model&fmt=obj", {})
-            finally:
-                connection.return_value.close.assert_called_once()
+    STATUS_LINE = b"HTTP/1.1 200 OK\r\n"
 
     def test_a_huge_reply_is_cut_off(self):
-        with self.assertRaisesRegex(PVSUnreachable, "larger than"):
-            self.send(endless_reply(b"x" * 65536, chunks=pvs.MAX_REPLY_BYTES // 65536 + 2))
+        flood = itertools.repeat(b"x" * 65536, pvs.MAX_REPLY_BYTES // 65536 + 2)
+        with (
+            replying(itertools.chain([self.STATUS_LINE + b"\r\n"], flood)) as address,
+            self.assertRaisesRegex(PVSUnreachable, "larger than"),
+        ):
+            PVSClient(address).public_info()
 
-    def test_a_trickling_reply_is_cut_off_at_the_deadline(self):
-        started = time.monotonic()
-        with self.assertRaisesRegex(PVSUnreachable, "took too long"):
-            self.send(endless_reply(b"x", pause=0.02), timeout=0.1)
-        self.assertLess(time.monotonic() - started, 1.0)
+    def test_a_reply_that_trickles_in_is_cut_off_at_the_deadline(self):
+        for part, start, trickle in (
+            ("headers", self.STATUS_LINE, b"X-Slow: 1\r\n"),
+            ("body", self.STATUS_LINE + b"\r\n", b"x"),
+        ):
+            pieces = itertools.chain([start], itertools.repeat(trickle, 60))
+            with self.subTest(part=part), replying(pieces, pause=0.05) as address:
+                started = time.monotonic()
+                with self.assertRaisesRegex(PVSUnreachable, "too long|timed out"):
+                    PVSClient(address, timeout=0.3).public_info()
+                waited = time.monotonic() - started
+                self.assertGreater(waited, 0.3, "each step was in time, so only the deadline ends it")
+                self.assertLess(waited, pvs.REPLY_DEADLINE_FACTOR * 0.3 + 1.0)
 
 
-class TricklingHeaderTests(unittest.TestCase):
-    def test_trickled_headers_are_cut_off_at_the_deadline(self):
-        server = socket.socket()
-        server.bind(("127.0.0.1", 0))
-        server.listen()
-        port = server.getsockname()[1]
-        context = mockpvs.tls_context()
-        stop = threading.Event()
-
-        def serve():
-            conn, _ = server.accept()
-            with context.wrap_socket(conn, server_side=True) as tls:
-                tls.recv(4096)
-                tls.sendall(b"HTTP/1.1 200 OK\r\n")
-                while not stop.wait(0.1):
-                    try:
-                        tls.sendall(b"X-Slow: 1\r\n")
-                    except OSError:
-                        return
-
-        thread = threading.Thread(target=serve, daemon=True)
-        thread.start()
-        started = time.monotonic()
-        try:
-            with self.assertRaises(PVSUnreachable):
-                PVSClient(f"127.0.0.1:{port}", timeout=0.3).public_info()
-        finally:
-            stop.set()
-            server.close()
-            thread.join(timeout=5)
-        self.assertLess(time.monotonic() - started, pvs.REPLY_DEADLINE_FACTOR * 0.3 + 1.0)
+class LoginReplyTests(unittest.TestCase):
+    def test_the_session_comes_from_the_cookie_or_else_from_the_body(self):
+        for cookies, body, session in (
+            (["session=abc; Secure; HttpOnly"], b"{}", "abc"),
+            (["other=1", "session=abc"], b'{"session": "xyz"}', "abc"),
+            ([], b'{"session": "xyz"}', "xyz"),
+            (["session="], b'{"session": ""}', None),
+            ([], b"[]", None),
+            ([], b"<html>", None),
+        ):
+            with self.subTest(cookies=cookies, body=body):
+                self.assertEqual(pvs._session_from(Response(200, body, cookies)), session)
 
 
 class ClientTests(unittest.TestCase):
@@ -165,9 +164,10 @@ class ClientTests(unittest.TestCase):
             self.client.login()
         self.assertEqual(self.mock.state.login_attempts, 1)
 
-    def test_too_short_serial_is_an_auth_error_not_a_crash(self):
-        with self.assertRaises(PVSAuthError):
-            PVSClient(self.mock.address, "T001").login()
+    def test_a_missing_or_too_short_serial_is_an_auth_error_not_a_crash(self):
+        for serial in (None, "T001"):
+            with self.subTest(serial=serial), self.assertRaises(PVSAuthError):
+                PVSClient(self.mock.address, serial).livedata()
         self.assertEqual(self.mock.state.login_attempts, 0)
 
     def test_last_five_characters_are_enough_to_log_in(self):
@@ -311,8 +311,11 @@ class ClientTests(unittest.TestCase):
     def test_list_format_responses_are_understood(self):
         self.assertEqual(self.client.vars("name=/sys/info/model"), {"/sys/info/model": "PVS6"})
 
-    def test_gateway_values(self):
+    def test_a_variable_the_pvs_does_not_have_does_not_hide_the_others(self):
+        for name in ("/sys/info/flash_usage", "/sys/info/sw_rev"):
+            del self.mock.state.variables[name]
         self.assertEqual(self.client.gateway()["/sys/info/sys_type"], "PV-only")
+        self.assertEqual(set(self.client.public_info()), {"/sys/info/serialnum", "/sys/info/model"})
 
     def test_tls_failure_is_retried_once_with_lenient_settings(self):
         reply = Response(200, b'{"/sys/info/model": "PVS6"}', [])
@@ -345,29 +348,22 @@ class ClientTests(unittest.TestCase):
             client.public_info()
 
     def test_non_tls_service_is_unreachable_not_a_crash(self):
-        server = socket.socket()
-        server.bind(("127.0.0.1", 0))
-        server.listen()
-        port = server.getsockname()[1]
+        """It is asked twice: the second time with the TLS settings for an old server."""
 
         def serve():
             for _ in range(2):
-                try:
-                    conn, _ = server.accept()
-                except OSError:
-                    return
-                with conn:
-                    conn.recv(1024)
-                    conn.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+                connection, _ = server.accept()
+                with connection:
+                    connection.recv(1024)
+                    connection.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
 
-        thread = threading.Thread(target=serve, daemon=True)
-        thread.start()
-        try:
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            thread = threading.Thread(target=serve, daemon=True)
+            thread.start()
             with self.assertRaises(PVSUnreachable):
-                PVSClient(f"127.0.0.1:{port}", timeout=3).public_info()
-        finally:
-            server.close()
+                PVSClient(f"127.0.0.1:{server.getsockname()[1]}", timeout=3).public_info()
             thread.join(timeout=5)
+        self.assertFalse(thread.is_alive())
 
 
 if __name__ == "__main__":

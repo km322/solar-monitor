@@ -1,4 +1,4 @@
-"""The live feed behind /api/live: caching, one request at a time, back-off, staleness and identity."""
+"""The live numbers: sharing an answer, leaving a failing PVS alone, old data, and who gets the password."""
 
 import json
 import threading
@@ -45,11 +45,10 @@ class FakeClient(PVSClient):
 
 
 class FakeFactory:
-    """Builds the feed's clients and plays the device at the PVS address, recording what it is sent.
+    """Builds the feed's clients and plays the device at the PVS's address.
 
-    The device is the configured PVS until a test changes what it reports and how it answers,
-    like another device taking over the address. ``logins`` lists the serial the device at the
-    address reported when each password arrived.
+    That is the PVS until ``put_device`` puts another there. ``logins`` has the serial that the
+    device reported when each password arrived.
     """
 
     def __init__(self, clock):
@@ -65,7 +64,7 @@ class FakeFactory:
         self.put_device()
 
     def put_device(self, reported_serial=SERIAL, identity_status=200, login_status=200, vars_status=200):
-        """Put a device at the PVS address: the serial it reports and how it answers (the PVS by default)."""
+        """Put a device at the PVS's address, by default the PVS."""
         self.reported_serial = reported_serial
         self.identity_status, self.login_status, self.vars_status = identity_status, login_status, vars_status
 
@@ -231,9 +230,7 @@ class LiveFeedTests(unittest.TestCase):
         self.assertEqual((self.factory.identity_checks, self.factory.logins), (2, [SERIAL, SERIAL]))
 
     def test_a_device_that_takes_over_the_address_mid_session_never_gets_the_password(self):
-        """The session is minutes from its renewal, but the new device's refusal makes the client
-        log in again by itself: that login must check the serial too.
-        """
+        """Its refusal makes the client log in again by itself, long before the session would end."""
         takeovers = {
             "refuses everything": dict(identity_status=401, login_status=401, vars_status=401),
             "another serial, 403": dict(vars_status=403),

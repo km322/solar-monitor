@@ -1,4 +1,4 @@
-"""Finding the PVS on the network by its no-login identity."""
+"""Finding the PVS on the network, by scanning and by its MAC address."""
 
 import ipaddress
 import unittest
@@ -21,6 +21,13 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(pvs.state.login_attempts, 0)
         self.assertEqual([(a, ok) for a, _, ok in match], [(pvs.address, True)])
         self.assertEqual([(a, ok) for a, _, ok in mismatch], [(pvs.address, False)])
+
+    def test_a_device_that_is_not_a_pvs_is_left_out(self):
+        with MockPVS() as device:
+            device.state.variables["/sys/info/model"] = "Router"
+            self.assertIsNone(discover.probe(device.address, None))
+            del device.state.variables["/sys/info/model"]
+            self.assertIsNone(discover.probe(device.address, None))
 
     def test_nothing_listening_finds_nothing(self):
         self.assertEqual(discover.find_pvs(None, LOOPBACK, port=closed_port()), [])
@@ -60,7 +67,7 @@ class LocalNetworkTests(unittest.TestCase):
 
 
 class MacAddressTests(unittest.TestCase):
-    """MAC addresses and the ARP cache. Addresses are documentation values (RFC 7042, RFC 5737)."""
+    """The addresses are documentation values (RFC 7042 and RFC 5737)."""
 
     def test_normalizes_mac_addresses(self):
         for text in ("00:00:5e:00:53:01", "00-00-5E-00-53-01", " 00:00:5e:00:53:01 ", "0:0:5e:0:53:1"):
@@ -94,7 +101,7 @@ class MacAddressTests(unittest.TestCase):
         self.assertEqual(sent, [("192.0.2.1", 9), ("192.0.2.2", 9)])
 
     def test_a_sweep_catches_up_after_sleeps_that_took_too_long(self):
-        """A system that can't sleep for less than 15 ms still sweeps 1022 addresses in about a second."""
+        """Where no sleep is shorter than 15 ms, 1022 addresses still take about a second."""
         clock = Clock(0.0)
         sleeps = []
 

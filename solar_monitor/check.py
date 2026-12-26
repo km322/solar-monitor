@@ -1,14 +1,7 @@
-"""Connection test: find the PVS, log in, and print live, meter and per-panel readings.
+"""The connection test: find the PVS, log in, and show its live, meter and panel readings.
 
-Usage::
-
-    python3 -m solar_monitor.check                 # uses .env, scans if no PVS_HOST
-    python3 -m solar_monitor.check --host 192.168.1.50
-    python3 -m solar_monitor.check --mock          # practice run against a fake PVS
-
-The dashboard's Troubleshoot window runs the same test through ``diagnose``, which prints
-nothing and returns the results, plus what the logger last recorded (including home usage
-stored below zero this past week), for the page to show.
+``python3 -m solar_monitor.check`` prints it (``--mock`` for a practice run). The dashboard's
+Troubleshoot window gets the same test from ``diagnose``, with what the logger recorded.
 """
 
 from __future__ import annotations
@@ -20,7 +13,7 @@ import logging
 import sqlite3
 import time
 from collections.abc import Callable
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -35,7 +28,6 @@ from .pvs import (
     PVSClient,
     PVSError,
     PVSHTTPError,
-    _split_host,
     build_supported,
     livedata_time,
     mask_serial,
@@ -43,6 +35,7 @@ from .pvs import (
     parse_build,
     parse_msmt,
     serial_matches,
+    split_host,
     to_float,
 )
 
@@ -89,11 +82,10 @@ IDENTITY_HTTP_HELP = {
 
 
 class Report:
-    """Collects step results, printing them in a readable form as they come when ``echo`` is on.
+    """Collects the results of the test, and prints them as they come when ``echo`` is on.
 
-    ``steps`` keeps them for the dashboard: each step is ``{"title", "items"}``, and an item is
-    ``{"kind": "ok" | "warn" | "fail" | "note" | "help", "text"}``, a reading
-    ``{"kind": "reading", "label", "value"}`` or the panel list ``{"kind": "panels", "rows", "total_w"}``.
+    ``steps`` has them for the dashboard: each is ``{"title", "items"}``, with items like
+    ``{"kind": "ok" | "warn" | "fail" | "note" | "help", "text"}``.
     """
 
     def __init__(self, echo: bool = True):
@@ -103,13 +95,13 @@ class Report:
         self.steps: list[dict] = []
         self._numbered = 0
 
-    def _print(self, text: str) -> None:
+    def say(self, text: str) -> None:
+        """Print a line that the dashboard does not get."""
         if self.echo:
             print(text)
 
     def _add(self, item: dict) -> None:
-        """Record an item under the current step; one that comes before any step (a setting the test
-        refuses before it starts) goes under a step of its own that the command line does not print."""
+        """Keep an item. One from before the first step, about a bad setting, gets a step of its own."""
         if not self.steps:
             self.steps.append({"title": SETTINGS_STEP, "items": []})
         self.steps[-1]["items"].append(item)
@@ -118,66 +110,62 @@ class Report:
         """Start the next numbered step."""
         self._numbered += 1
         self.steps.append({"title": title, "items": []})
-        self._print(f"\n[{self._numbered}] {title}")
+        self.say(f"\n[{self._numbered}] {title}")
 
     def ok(self, text: str) -> None:
         self._add({"kind": "ok", "text": text})
-        self._print(f"    OK    {text}")
+        self.say(f"    OK    {text}")
 
     def warn(self, text: str) -> None:
         self.warnings += 1
         self._add({"kind": "warn", "text": text})
-        self._print(f"    WARN  {text}")
+        self.say(f"    WARN  {text}")
 
     def fail(self, text: str) -> None:
         self.failures += 1
         self._add({"kind": "fail", "text": text})
-        self._print(f"    FAIL  {text}")
+        self.say(f"    FAIL  {text}")
 
     def info(self, text: str = "") -> None:
         if text:
             self._add({"kind": "note", "text": text})
-        self._print(f"          {text}" if text else "")
+        self.say(f"          {text}" if text else "")
 
     def reading(self, label: str, value: str, width: int = 13, indent: str = "") -> None:
-        """A labelled value printed in a column. The dashboard shows an all-caps label as ``Solar``."""
+        """A value with its label, in a column. The dashboard gets ``SOLAR`` as ``Solar``."""
         shown = label.capitalize() if label.isupper() else label
         self._add({"kind": "reading", "label": shown, "value": value})
-        self._print(f"          {indent}{label:<{width}}{value}")
+        self.say(f"          {indent}{label:<{width}}{value}")
 
     def help(self, text: str) -> None:
-        """Advice on fixing the problem just reported, printed as the indented block it is written as."""
+        """How to fix the problem just reported. ``text`` is laid out for the terminal."""
         self._add({"kind": "help", "text": " ".join(text.split())})
-        self._print(text)
+        self.say(text)
 
     def panels(self, rows: list[dict], total_w: float, lines: list[str]) -> None:
-        """The panel list: ``lines`` is its printed table, ``rows`` the same panels for the dashboard."""
+        """The panels: ``rows`` for the dashboard, and ``lines`` as the table to print."""
         self._add({"kind": "panels", "rows": rows, "total_w": total_w})
         for line in lines:
-            self._print(f"          {line}" if line else "")
-
-    def block(self, text: str) -> None:
-        """A line of the command's own output (heading, practice note, result), printed only."""
-        self._print(text)
+            self.say(f"          {line}" if line else "")
 
 
 def fmt_kw(value: float | None) -> str:
-    """``6.86 kW``: two decimal places (see ``api.common.SHOWN_DECIMALS``)."""
+    """``6.86 kW``."""
     return "n/a" if value is None else f"{fmt_precise(value)} kW"
 
 
 def fmt_kwh(value: float | None) -> str:
-    """``12,345.68 kWh``: two decimal places."""
+    """``12,345.68 kWh``."""
     return "n/a" if value is None else f"{fmt_precise(value)} kWh"
 
 
 def fmt_watts(watts: float | None) -> str:
-    """``312 W``: whole watts."""
+    """``312 W``."""
     return "n/a" if watts is None else f"{fmt_precise(watts, SHOWN_WATT_DECIMALS)} W"
 
 
 def fmt_age(seconds: float) -> str:
-    """Describe how long ago something happened, e.g. ``3 min ago`` or ``3 days ago``."""
+    """How long ago something happened: ``3 min ago``."""
     if seconds < 0:
         return "in the future (PVS clock is ahead)"
     if seconds < 3600:
@@ -188,7 +176,7 @@ def fmt_age(seconds: float) -> str:
 
 
 def local_time(iso_utc: str | None) -> str:
-    """Convert a PVS ``msmtEps`` UTC timestamp to this computer's local time."""
+    """An ``msmtEps`` time in this computer's time zone, or as it is if it can't be read."""
     if not iso_utc:
         return "n/a"
     ts = parse_msmt(iso_utc)
@@ -198,7 +186,7 @@ def local_time(iso_utc: str | None) -> str:
 
 
 def grid_phrase(net_kw: float | None) -> str:
-    """Describe grid flow the way the app does: a positive number plus a direction."""
+    """Grid power in words: a positive number and its direction."""
     if net_kw is None:
         return "n/a"
     if round(net_kw, SHOWN_DECIMALS) == 0:
@@ -207,12 +195,9 @@ def grid_phrase(net_kw: float | None) -> str:
     return f"{fmt_kw(abs(net_kw))} {direction}"
 
 
-def run_checks(host: str, serial: str | None, report: Report, mac: str | None) -> dict:
-    """Run every check, printing results. Returns the raw readings collected.
-
-    ``host`` may be empty (scan the network). ``serial`` is already stripped and
-    upper-cased, or None. ``mac`` is ``PVS_MAC``, or None.
-    """
+def run_checks(host: str | None, serial: str | None, report: Report, mac: str | None) -> dict:
+    """Run every step until one fails. Returns the readings so far. Without ``host`` it scans the network."""
+    host, serial = (host or "").strip(), (serial or "").strip().upper()
     readings: dict = {}
     if serial and len(serial) < PASSWORD_LENGTH:
         report.fail("The serial must be the full PVS serial or at least its last 5 characters.")
@@ -250,8 +235,8 @@ def run_checks(host: str, serial: str | None, report: Report, mac: str | None) -
     return readings
 
 
-def _locate(host: str, serial: str | None, report: Report) -> str | None:
-    """Step 1: use the configured address, or scan the network for a PVS with this serial."""
+def _locate(host: str, serial: str, report: Report) -> str | None:
+    """The PVS's address: ``host``, or that of a PVS on the network with this serial."""
     report.step("Finding the PVS")
     if host:
         report.ok(f"Using address {host}")
@@ -284,8 +269,8 @@ def _locate(host: str, serial: str | None, report: Report) -> str | None:
     return matching[0]
 
 
-def _open_client(host: str, serial: str | None, report: Report) -> PVSClient | None:
-    """Step 2: check that the address answers on the HTTPS port."""
+def _open_client(host: str, serial: str, report: Report) -> PVSClient | None:
+    """A client for ``host``, if its HTTPS port answers."""
     try:
         client = PVSClient(host, serial)
     except ValueError as exc:
@@ -304,7 +289,7 @@ def _open_client(host: str, serial: str | None, report: Report) -> PVSClient | N
 
 
 def _read_identity(client: PVSClient, report: Report) -> dict[str, str] | None:
-    """Step 3, first half: read the identity the PVS serves without a password."""
+    """What the device says it is, without a password."""
     report.step("Identifying it (no password sent)")
     try:
         return client.public_info()
@@ -315,8 +300,8 @@ def _read_identity(client: PVSClient, report: Report) -> dict[str, str] | None:
     return None
 
 
-def _accept_identity(info: dict[str, str], host: str, serial: str | None, report: Report) -> bool:
-    """Step 3, second half: True if it is a supported PVS with the configured serial."""
+def _accept_identity(info: dict[str, str], host: str, serial: str, report: Report) -> bool:
+    """Whether it is a PVS with the local API and the configured serial."""
     model = info.get("/sys/info/model", "")
     reported_serial = info.get("/sys/info/serialnum", "")
     sw_rev = info.get("/sys/info/sw_rev", "")
@@ -350,8 +335,8 @@ def _accept_identity(info: dict[str, str], host: str, serial: str | None, report
 
 
 def _show_mac(host: str, mac: str | None, report: Report) -> None:
-    """Step 3, last part: show the PVS's MAC address (for ``PVS_MAC``), if this computer knows it."""
-    found = discover.arp_table().get(_split_host(host)[0])
+    """Show the PVS's MAC address, for ``PVS_MAC``, if this computer knows it."""
+    found = discover.arp_table().get(split_host(host)[0])
     if not found:
         return
     if mac and found != mac:
@@ -361,7 +346,7 @@ def _show_mac(host: str, mac: str | None, report: Report) -> None:
 
 
 def _log_in(client: PVSClient, report: Report) -> bool:
-    """Step 4: log in and prove the session works."""
+    """Log in, and prove that the session works."""
     report.step("Logging in")
     try:
         client.login()
@@ -442,7 +427,7 @@ def show_panels(inverters: list[dict[str, str]], live: dict[str, str], report: R
         else:
             report.warn("No panels reporting. This is normal at night; run again in daylight.")
         return
-    newest = max((i.get("msmtEps", "") for i in inverters), default="")
+    newest = max(i.get("msmtEps", "") for i in inverters)
     report.ok(f"{len(inverters)} panels reporting (latest reading {local_time(newest)})")
     newest_ts = parse_msmt(newest)
     if newest_ts is not None:
@@ -494,25 +479,22 @@ def diagnose(
     practice: bool = False,
     clock: Callable[[], float] = time.time,
 ) -> dict:
-    """Run the connection test without printing, for the dashboard's Troubleshoot window.
+    """Run the connection test for the dashboard: nothing is printed or saved.
 
-    It uses the PVS address, serial and MAC address from ``settings`` (with ``practice``, the
-    practice PVS instead) and never saves readings. The result has every step (see ``Report``),
-    the counts of failures and warnings, whether every step ran (``finished``), ``tips`` when
-    something failed, and ``logger``: what the running ``logger`` (None when it is not running)
-    and the database ``db_path`` say about polls.
+    With ``practice`` it tests the practice PVS. ``finished`` is whether every step ran. ``logger``
+    is the running logger, or None.
     """
     started = time.monotonic()
     report = Report(echo=False)
     with ExitStack() as stack:
-        host, serial, mac = settings.host or "", settings.serial or "", settings.mac
+        host, serial, mac = settings.host, settings.serial, settings.mac
         if practice:
             from .dev.mockpvs import MockPVS
 
             mock = stack.enter_context(MockPVS())
             host, serial, mac = mock.address, mock.state.serial, None
         try:
-            readings = run_checks(host.strip(), serial.strip().upper() or None, report, mac)
+            readings = run_checks(host, serial, report, mac)
         except Exception as exc:
             log.exception("the connection test stopped with an unexpected error")
             report.fail(f"The test stopped with an unexpected error: {exc}")
@@ -531,38 +513,27 @@ def diagnose(
 
 
 def logger_status(db_path: Path, logger, now: int) -> dict:
-    """What the logger is doing and has recorded, for the Troubleshoot window.
-
-    Whether it runs, the PVS address it uses, and from the database its newest and newest good
-    poll and ``home_below_zero``: None, or the stored home usage readings below zero in the
-    ``days`` before ``now`` (``count``, ``lowest_kw``, ``last_ts``) with ``explanation``, the
-    plain-English reason, since such readings mean a current sensor reads backwards.
-    """
+    """What the logger is doing (None: it is not running), and what its database says about polls."""
     status = {
         "running": logger is not None,
-        "address": None,
-        "failures_in_a_row": 0,
+        "address": logger.host if logger else None,
+        "failures_in_a_row": logger.failures if logger else 0,
         "polls": None,
         "home_below_zero": None,
     }
-    if logger is not None:
-        status["address"] = logger.host
-        status["failures_in_a_row"] = logger.failures
     if db_path.exists():
         try:
-            conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=10)
-            try:
+            read_only = f"{db_path.resolve().as_uri()}?mode=ro"
+            with closing(sqlite3.connect(read_only, uri=True, timeout=10)) as conn:
                 status["polls"] = store.poll_status(conn)
                 status["home_below_zero"] = _home_below_zero(conn, now)
-            finally:
-                conn.close()
         except sqlite3.Error as exc:
             status["error"] = f"Could not read the database: {exc}"
     return status
 
 
 def _home_below_zero(conn: sqlite3.Connection, now: int) -> dict | None:
-    """Home usage stored below zero in the past ``HOME_ALERT_DAYS`` days, worded for the dialog."""
+    """The readings of home usage below zero in the past ``HOME_ALERT_DAYS`` days, if any."""
     found = store.home_below_zero(conn, now - HOME_ALERT_DAYS * 86400)
     if found is None:
         return None
@@ -576,21 +547,19 @@ def _home_below_zero(conn: sqlite3.Connection, now: int) -> dict | None:
 
 
 def save_readings(readings: dict) -> Path:
-    """Write readings to ``captures/<timestamp>/``.
+    """Write readings to a new folder in ``captures/``, fit to share.
 
-    The PVS serial is masked (its last five characters are the password), panel
-    and meter serials are replaced with numbered placeholders such as
-    ``inverter-1`` and ``meter-2c``, and session ids are never part of the readings.
+    The PVS's serial is masked, and the others become ``inverter-1`` or ``meter-2c``.
     """
     readings = copy.deepcopy(readings)
     for section in ("identity", "gateway"):
-        values = readings.get(section) or {}
+        values = readings.get(section, {})
         if values.get("/sys/info/serialnum"):
             values["/sys/info/serialnum"] = mask_serial(values["/sys/info/serialnum"])
-    for number, inverter in enumerate(readings.get("inverters") or [], 1):
+    for number, inverter in enumerate(readings.get("inverters", []), 1):
         if inverter.get("sn"):
             inverter["sn"] = f"inverter-{number}"
-    for number, meter in enumerate(readings.get("meters") or [], 1):
+    for number, meter in enumerate(readings.get("meters", []), 1):
         if meter.get("sn"):
             meter["sn"] = f"meter-{number}{METER_SUFFIX.get(meter_role(meter), '')}"
     folder = CAPTURES_DIR / datetime.now().strftime("%Y-%m-%dT%H-%M-%S")
@@ -624,9 +593,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"The settings are not valid ({exc}); fix config.toml or .env.")
         return 1
     report = Report()
-    report.block("Solar connection test")
+    report.say("Solar connection test")
     with ExitStack() as stack:
-        host, serial = args.host, args.serial
+        host = args.host or settings.host
+        serial = args.serial or settings.serial
+        mac = settings.mac
         if practice:
             from .dev.mockpvs import MockPVS
 
@@ -634,28 +605,25 @@ def main(argv: list[str] | None = None) -> int:
             if args.mock_night:
                 mock.state.night = True
                 mock.state.inverters_frozen_at = int(datetime.now(UTC).timestamp()) - PRACTICE_NIGHT_SECONDS
-            host, serial = mock.address, mock.state.serial
-            report.block("(practice mode: talking to a fake PVS built from real sample data)")
-        host = (host or settings.host or "").strip()
-        serial = (serial or settings.serial or "").strip().upper() or None
-        mac = None if practice else settings.mac
+            host, serial, mac = mock.address, mock.state.serial, None
+            report.say("(practice mode: talking to a fake PVS built from real sample data)")
         try:
             readings = run_checks(host, serial, report, mac)
         except KeyboardInterrupt:
-            report.block("\nStopped.")
+            report.say("\nStopped.")
             return 130
 
     if readings and not args.no_save and not practice:
         try:
             path = save_readings(readings)
-            report.block(f"\nSaved the raw readings to {path.relative_to(PROJECT_ROOT)}")
+            report.say(f"\nSaved the raw readings to {path.relative_to(PROJECT_ROOT)}")
         except OSError as exc:
-            report.block(f"\nThe raw readings could not be saved: {exc}")
+            report.say(f"\nThe raw readings could not be saved: {exc}")
     if report.failures:
-        report.block(f"\nRESULT: {report.failures} problem(s) found. See FAIL lines above.")
+        report.say(f"\nRESULT: {report.failures} problem(s) found. See FAIL lines above.")
         return 1
     suffix = f" with {report.warnings} warning(s)" if report.warnings else ""
-    report.block(f"\nRESULT: connection test passed{suffix}.")
+    report.say(f"\nRESULT: connection test passed{suffix}.")
     return 0
 
 
