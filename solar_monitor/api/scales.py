@@ -5,7 +5,6 @@ from __future__ import annotations
 import functools
 import itertools
 import sqlite3
-import threading
 import time
 from datetime import date, timedelta
 from operator import itemgetter
@@ -31,7 +30,6 @@ FULL_SUN_HOURS = {
 """The most hours of full sun that one bucket of each kind of chart gets, about."""
 
 _scale_cache: dict[tuple, tuple[float, object]] = {}
-_scale_cache_lock = threading.Lock()
 
 
 def _cached(conn: sqlite3.Connection, key: tuple, compute):
@@ -41,16 +39,14 @@ def _cached(conn: sqlite3.Connection, key: tuple, compute):
     """
     database = conn.execute("PRAGMA database_list").fetchone()[2]
     full_key = (database, *key)
-    with _scale_cache_lock:
-        hit = _scale_cache.get(full_key)
+    hit = _scale_cache.get(full_key)
     if hit and hit[0] > time.monotonic():
         return hit[1]
     value = compute()
     now = time.monotonic()
-    with _scale_cache_lock:
-        for expired in [k for k, (expires, _) in _scale_cache.items() if expires <= now]:
-            del _scale_cache[expired]
-        _scale_cache[full_key] = (now + SCALE_CACHE_SECONDS, value)
+    for expired in [k for k, (expires, _) in _scale_cache.items() if expires <= now]:
+        del _scale_cache[expired]
+    _scale_cache[full_key] = (now + SCALE_CACHE_SECONDS, value)
     return value
 
 
@@ -64,7 +60,7 @@ def history_extent(conn: sqlite3.Connection, range_kind: str, tz: ZoneInfo, toda
 
     def compute():
         first = first_site_ts(conn)
-        if first is None:
+        if first is None or local_date(first, tz) > today:
             return None
         start = max(local_date(first, tz), today - timedelta(days=SCALE_HISTORY_DAYS))
         if range_kind == "day":

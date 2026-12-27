@@ -364,6 +364,13 @@ class FixedScaleTests(DatabaseTestCase):
         self.assertAlmostEqual(weak["scale"]["max_kwh"], 5.0, places=1)
         self.assertLess(max(b["production"] or 0 for b in weak["buckets"]), 1.1)
 
+    def test_no_scale_while_every_reading_is_from_after_today(self):
+        """The computer's clock was ahead when the first one was stored."""
+        self.poll(NOON + 40 * 86400, pv_kw=1, load_kw=1, pv_en=10.0, load_en=10.0, net_en=0.0)
+        for range_kind in RANGES:
+            with self.subTest(range_kind=range_kind):
+                self.assertIsNone(api.history(self.conn, range_kind, DAY, LA, DAY)["scale"]["max_kwh"])
+
     def test_gap_lumps_do_not_stretch_the_hourly_scale(self):
         self.poll(MIDNIGHT + 6 * 3600, pv_kw=1, load_kw=1, pv_en=10.0, load_en=10.0, net_en=0.0)
         self.poll(MIDNIGHT + 6 * 3600 + 300, pv_kw=1, load_kw=1, pv_en=10.1, load_en=10.1, net_en=0.0)

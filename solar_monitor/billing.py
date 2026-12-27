@@ -40,7 +40,7 @@ from .energy import (
     span_buckets,
 )
 from .outage_fill import SettledPast, add_pieces, fill_outages
-from .store import SETTLED_SECONDS, Version, until_next_poll, version, window_samples
+from .store import SETTLED_SECONDS, Version, version, window_samples
 
 log = logging.getLogger("solar_monitor.billing")
 
@@ -637,6 +637,19 @@ def true_up(conn: sqlite3.Connection, tariff: Tariff, tz: ZoneInfo, now_ts: int)
     }
 
 
+_true_up: tuple[tuple, dict | None] = ((), None)
+
+
+def kept_true_up(conn: sqlite3.Connection, tariff: Tariff, tz: ZoneInfo, now_ts: int) -> dict | None:
+    """``true_up``, worked out again only after a poll or a PG&E pull, and on another day."""
+    global _true_up
+    found = version(conn)
+    inputs = found, repr(tariff.household), tz, local_date(now_ts, tz)
+    if found is None or _true_up[0] != inputs:
+        _true_up = inputs, true_up(conn, tariff, tz, now_ts)
+    return _true_up[1]
+
+
 def money(conn: sqlite3.Connection, household: Household, tz: ZoneInfo, now_ts: int) -> dict | None:
     """Everything Home's money card shows, or None without a grid meter.
 
@@ -660,9 +673,7 @@ def money(conn: sqlite3.Connection, household: Household, tz: ZoneInfo, now_ts: 
         "fixed_today": cents(tariff.fixed_per_day(today)),
         "price_now": price_now(tariff, tz, now_ts),
         "periods_today": periods_today(tariff),
-        "true_up": until_next_poll(
-            conn, "true_up", (repr(household), str(tz), today), lambda: true_up(conn, tariff, tz, now_ts)
-        ),
+        "true_up": kept_true_up(conn, tariff, tz, now_ts),
         "note": f"Estimated with {tariff.label} (NEM 2.0) prices since {since}.",
         "caveats": caveats,
     }

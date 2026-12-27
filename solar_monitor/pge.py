@@ -296,11 +296,7 @@ class OpowerClient:
         self._session = None
         self._opower = None
         self._handler = None
-        self.account_label: str | None = None
         logging.getLogger("opower").setLevel(logging.ERROR)
-
-    def __repr__(self) -> str:
-        return f"OpowerClient(account_label={self.account_label!r})"
 
     async def login(self, login_data: dict | None) -> None:
         """Sign in; ``login_data`` from an earlier ``submit_code`` skips the one-time code."""
@@ -333,12 +329,12 @@ class OpowerClient:
         accounts = await _guarded(self._opower.async_get_accounts())
         electric = [account for account in accounts if account.meter_type == opower.MeterType.ELEC]
         account = pick_account(electric, self._wanted)
-        self.account_label = mask_account(account.utility_account_id)
         coarse = {opower.ReadResolution.DAY: "daily", opower.ReadResolution.BILLING: "monthly"}
         if account.read_resolution in coarse:
             raise PgeUnavailable(
-                f"PG&E has only {coarse[account.read_resolution]} readings for {self.account_label}, "
-                "not hourly ones, so there is nothing to check each hour against.",
+                f"PG&E has only {coarse[account.read_resolution]} readings for "
+                f"{mask_account(account.utility_account_id)}, not hourly ones, "
+                "so there is nothing to check each hour against.",
                 retryable=False,
             )
         reads = self._opower.async_get_cost_reads(account, opower.AggregateType.HOUR, start, end)

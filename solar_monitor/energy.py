@@ -125,7 +125,7 @@ def distribute(
     for t0, t1, delta in deltas:
         gap = t1 - t0 > gap_seconds
         if start <= t0 and t1 <= end and not gap:
-            values[series] += delta * (t1 - t0) / (t1 - t0)
+            values[series] += delta
             continue
         if gap and not spread_gaps:
             index = bisect.bisect_right(starts, t1 - 1) - 1
@@ -144,7 +144,7 @@ def distribute(
             overlap = min(t1, bucket.end) - max(t0, bucket.start)
             if overlap <= 0:
                 continue
-            bucket.values[series] = bucket.values.get(series, 0.0) + delta * overlap / (t1 - t0)
+            bucket.values[series] = bucket.values.get(series, 0.0) + delta * (overlap / (t1 - t0))
             bucket.has_data = True
             if estimated:
                 bucket.estimated = True

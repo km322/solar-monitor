@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import zlib
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
@@ -107,9 +107,6 @@ class Version(NamedTuple):
     polled: int | None
 
 
-_kept: dict[str, tuple[tuple, object]] = {}
-
-
 def connect(path: Path) -> sqlite3.Connection:
     """Open the database, made if needed. A connection is only for the thread that opened it."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -153,18 +150,6 @@ def version(conn: sqlite3.Connection) -> Version | None:
         return None
     poll = conn.execute("SELECT id, ts FROM polls ORDER BY id DESC LIMIT 1").fetchone() or (None, None)
     return Version(path, get_meta(conn, LATE_READINGS), get_meta(conn, PGE_PULLS), *poll)
-
-
-def until_next_poll(conn: sqlite3.Connection, name: str, inputs: tuple, compute: Callable[[], object]):
-    """The result of ``compute``, kept under ``name`` until a poll, a PG&E pull or other ``inputs``."""
-    found = version(conn)
-    if found is None:
-        return compute()
-    key = (found, *inputs)
-    kept = _kept.get(name)
-    if kept is None or kept[0] != key:
-        kept = _kept[name] = (key, compute())
-    return kept[1]
 
 
 def poll_status(conn: sqlite3.Connection) -> dict | None:

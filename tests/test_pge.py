@@ -1174,11 +1174,11 @@ class OpowerClientTests(unittest.TestCase):
         self.run_client(lambda client: client.login({"saved": True}))
 
     def pull(self, account=None, window=(datetime(2026, 11, 1, tzinfo=LA), datetime(2026, 11, 2, tzinfo=LA))):
-        """Sign in and pull ``window``: the hours, and how the account is shown."""
+        """Sign in and pull ``window``: the hours."""
 
         async def steps(client):
             await client.login({"saved": True})
-            return await client.hours(*window), client.account_label
+            return await client.hours(*window)
 
         return self.run_client(steps, account)
 
@@ -1288,8 +1288,7 @@ class OpowerClientTests(unittest.TestCase):
         cost_read = self.opower.CostRead
         self.reads = [cost_read(start + quarter * i, start + quarter * (i + 1), 0.5, 0.1) for i in range(4)]
         window = (datetime(2026, 10, 1, tzinfo=LA), datetime(2026, 11, 20, tzinfo=LA))
-        hours, label = self.pull(window=window)
-        self.assertEqual(label, "account ending 2233")
+        hours = self.pull(window=window)
         self.assertEqual(
             [(h.start, h.net_kwh, h.imported_kwh, h.cost) for h in hours],
             [(local_ts(2026, 11, 10, 8), 2.0, None, 0.4)],
@@ -1302,20 +1301,21 @@ class OpowerClientTests(unittest.TestCase):
     def test_the_account_comes_from_pge_account_or_is_the_first_electric_one(self):
         self.accounts = [self.account("1111222233", "ELEC"), self.account("4444555566", "ELEC")]
         cases = (
-            (None, "account ending 2233"),
-            ("5566", "account ending 5566"),
-            ("4444-5555 66", "account ending 5566"),
-            ("1111222233", "account ending 2233"),
+            (None, "1111222233"),
+            ("5566", "4444555566"),
+            ("4444-5555 66", "4444555566"),
+            ("1111222233", "1111222233"),
         )
-        for wanted, label in cases:
+        for wanted, number in cases:
             with self.subTest(wanted=wanted):
                 if wanted is None:
                     with self.assertLogs("solar_monitor.pge", "WARNING") as logs:
-                        self.assertEqual(self.pull(wanted)[1], label)
+                        self.pull(wanted)
                     self.assertIn("2 electric accounts", logs.output[0])
                     self.assertNotIn("1111222233", logs.output[0])
                 else:
-                    self.assertEqual(self.pull(wanted)[1], label)
+                    self.pull(wanted)
+                self.assertEqual(self.cost_reads_call[0].utility_account_id, number)
 
     def test_an_account_that_does_not_match_is_a_setup_problem(self):
         self.accounts = [self.account("1111222233", "ELEC"), self.account("4444555533", "ELEC")]

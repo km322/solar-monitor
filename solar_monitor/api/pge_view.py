@@ -236,8 +236,8 @@ def pge_report(
 def pge_check(conn: sqlite3.Connection, tz: ZoneInfo, now_ts: int, status: dict, days: int) -> dict | None:
     """What Home warns about: the last ``days`` days' hours that don't match, and trouble with the pulls.
 
-    None while ``status["problem"]`` keeps the check from running. ``status`` leaves out
-    the places PG&E sends a code.
+    None while ``status["problem"]`` keeps the check from running. ``status`` leaves out the places PG&E
+    sends a code.
     """
     if status.get("problem"):
         return None
