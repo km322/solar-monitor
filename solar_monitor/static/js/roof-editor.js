@@ -46,7 +46,7 @@ const SECTION_STEP = 0.5;
 /** Rows and columns of the shapes to start a section with. */
 const SHAPES = [[1, 4], [1, 8], [2, 3], [2, 5], [2, 8], [3, 4], [3, 6], [4, 5]];
 const ARROWS = { ArrowLeft: { right: -1, down: 0 }, ArrowRight: { right: 1, down: 0 }, ArrowUp: { right: 0, down: -1 }, ArrowDown: { right: 0, down: 1 } };
-const HELP = "Drag a panel to its place. Or tap a panel, then tap its place.";
+const HELP = "Drag a panel to its place, or tap the panel and then the place.";
 
 /** The parts of the editor that are drawn again after every change; null while it is closed. */
 let parts = null;
@@ -119,18 +119,15 @@ function close() {
 
 function cancel() {
   if (!isChanged()) close();
-  else roofDialog.ask("Leave without saving?", "The changes you made to the roof will be lost.", "Keep editing", "Leave without saving", close);
+  else roofDialog.ask("Leave without saving?", "Your changes will be lost.", "Keep editing", "Leave without saving", close);
 }
 
 /** Save, also a roof that is right as it started. Ask first when that loses the empty places of a roof with panels still to place. */
 function finish() {
-  const count = sections.flatMap((section) => section.cells).filter((cell) => !cell.sn).length;
+  const hasEmpty = sections.some((section) => section.cells.some((cell) => !cell.sn));
   if (known && !isChanged()) close();
-  else if (!count || !loosePanels().length) save();
-  else {
-    const text = `Only panels are saved. The ${plural(count, "empty place is", `${count} empty places are`)} not kept, but you can add places again later with Add a row or Add a column.`;
-    roofDialog.ask("Save the unfinished roof?", text, "Keep editing", "Save", save);
-  }
+  else if (!hasEmpty || !loosePanels().length) save();
+  else roofDialog.ask("Save the unfinished roof?", "Empty places are not kept.", "Keep editing", "Save", save);
 }
 
 /** Save the roof and close the editor, which stays open for what was changed while the server was saving. */
@@ -160,7 +157,7 @@ function askToReplace(newest) {
     known = newest;
     save();
   };
-  roofDialog.ask("Replace the other roof?", "Somebody changed the saved roof after you opened the editor. If you save yours, their changes are lost.", "Keep editing", "Replace it", replace);
+  roofDialog.ask("Replace the other roof?", "Somebody else changed the roof meanwhile. Saving yours replaces it.", "Keep editing", "Replace it", replace);
 }
 
 /** Take over changed sections, unless they are the same ones. */
@@ -476,7 +473,7 @@ function sectionCard(index) {
     el("div", { className: "re-fields" }, [
       field("Name", name),
       field("Slopes down to the", directionSelect(section.faces, turn, "faces")),
-      field("Exact direction, in degrees", numberInput(section.faces, LIMITS.faces, "degrees", turn), "South is 180, west is 270."),
+      field("Exact direction, in degrees", numberInput(section.faces, LIMITS.faces, "degrees", turn)),
       field("Steepness, in degrees", numberInput(section.tilt, LIMITS.tilt, "tilt", (tilt) => set({ tilt }, `${sections[index].name} has a slope of ${tilt} degrees now.`)), `Not sure? ${USUAL_TILT} is usual.`),
     ]),
     el("div", { className: "re-row" }, [
@@ -502,7 +499,7 @@ function addCard() {
   const shape = ([rows, cols]) => {
     const grid = el("span", { className: "re-shape-grid", "aria-hidden": "true" }, Array.from({ length: rows * cols }, () => el("i")));
     grid.style.setProperty("--cols", cols);
-    return el("button", { type: "button", className: "re-shape", onclick: () => addSection(rows, cols) }, [grid, el("span", { text: `${rows} ${plural(rows, "row", "rows")} of ${cols}` })]);
+    return el("button", { type: "button", className: "re-shape", "aria-label": `${rows} ${plural(rows, "row", "rows")} of ${cols}`, onclick: () => addSection(rows, cols) }, [grid]);
   };
   return el("section", { className: "card re-card", "aria-label": "Add a section" }, [
     el("div", { className: "re-card-head" }, [
@@ -518,10 +515,10 @@ function addCard() {
       field(
         "It slopes down to the",
         directionSelect(addFaces, (faces) => (addFaces = faces), "add-faces"),
-        "Stand in front of this side of the house and look at the panels: this is the direction behind you."
+        "The direction behind you when you look at these panels from the ground."
       ),
     ]),
-    el("p", { className: "re-label", text: "Choose the shape that is the most like it. You can change it later." }),
+    el("p", { className: "re-label", text: "Choose the closest shape." }),
     el("div", { className: "re-shapes" }, SHAPES.map(shape)),
   ]);
 }
@@ -541,11 +538,10 @@ function drawFiles() {
   const isPlaced = serialsOf(sections).length > 0;
   setChildren(parts.files, [
     el("h3", { text: "Or use a file" }),
-    el("p", { text: "Download the file, open it in any spreadsheet program, and move the serial numbers until they look like your roof. Save it as CSV, then choose it here or drop it on this page." }),
-    el("p", { className: "re-help", text: "Each row in the file is a row of panels, seen from the ground in front of that side of the house. An empty cell is a gap, and the word half moves the rest of a row by half a panel." }),
+    el("p", { text: "Download the file, move the serial numbers until they look like the roof from the ground in front of it, save it as CSV and choose it here." }),
     el("div", { className: "re-row" }, [
       button("Choose a file", () => parts.file.click(), { className: "btn", "data-key": "choose-file" }),
-      button("Download a file to start with", () => download("roof-template.csv", templateRoof(allPanels().map((panel) => panel.sn))), { iconName: "down" }),
+      button("Download the file", () => download("roof-template.csv", templateRoof(allPanels().map((panel) => panel.sn))), { iconName: "down" }),
       isPlaced ? button("Download this roof", downloadRoof, { iconName: "down" }) : null,
       sections.length ? button("Remove the whole roof", removeRoof) : null,
     ]),
@@ -570,7 +566,7 @@ function removeRoof() {
     chosen = null;
     change([], "The roof is empty. Press Save to remove it, or Undo to get it back.");
   };
-  roofDialog.ask("Remove the whole roof?", "All sections go, and every panel waits to be placed again. The Panels screen changes when you press Save.", "Keep it", "Remove", clear);
+  roofDialog.ask("Remove the whole roof?", "Every panel will have to be placed again.", "Keep it", "Remove", clear);
 }
 
 async function readFile(file) {

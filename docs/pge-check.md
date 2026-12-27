@@ -61,7 +61,7 @@ The window lists the hours that don't match and by how much. Home's warnings car
 
 PG&E keeps about 3 years of hourly data, also from before you installed Solar Monitor. To see it in History, press **Pull all historical data** at the bottom of the window. Once is enough: what was pulled stays, also after PG&E drops it.
 
-- History then goes back to PG&E's first hour and shows **Net Grid Usage**: what you bought minus what you sent out. Below zero, you sent out more.
+- History then goes back to PG&E's first hour and shows **Grid**: what you bought minus what you sent out. Below zero, you sent out more.
 - Solar and home use stay blank there, because PG&E's meter can't see them. The **$** view has nothing there either.
 - The check doesn't use these hours, since there is nothing to compare them with.
 
@@ -69,7 +69,7 @@ PG&E keeps about 3 years of hourly data, also from before you installed Solar Mo
 
 While the logger is off or the PVS has lost the Wi-Fi, the PVS keeps counting. The totals come back right, but not the hours in between: the charts put everything in the hour the readings return, and the dollars are spread evenly.
 
-Once PG&E has published those hours, the dashboard uses them to share the outage's energy over its hours. These bars are striped in PG&E's colors: gold for solar and blue for home use, or in **$**, gold for the cost without solar and blue for yours.
+Once PG&E has published those hours, the dashboard uses them to share the outage's energy over its hours. These parts are striped in PG&E's colors: gold for solar and blue for home use, or in **$**, gold for the cost without solar and blue for yours.
 
 - The totals stay what the PVS counted. PG&E's data only decides which hour gets how much.
 - PG&E's meter can't see solar that the house uses as it is made. That part is an estimate, limited by what the panels made at the same time of day in the week before and after.

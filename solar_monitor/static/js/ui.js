@@ -137,16 +137,6 @@ export function infoButton(title, build) {
   return wirePopover(button, title, build);
 }
 
-/** The "Same scale" mark on a chart with a fixed axis; it is also the chart's info button. */
-export function scalePill(title, build) {
-  const button = el(
-    "button",
-    { type: "button", className: "scale-pill", "aria-label": `Same scale. About ${title}`, "aria-expanded": "false" },
-    [icon("lock"), el("span", { text: "Same scale" })]
-  );
-  return wirePopover(button, title, build);
-}
-
 /** Close or move the popover and the tooltip on any click, Escape or scroll. onClose runs after the popover closes. */
 export function initOverlays(onClose) {
   onPopoverClosed = onClose;
@@ -183,17 +173,18 @@ export function verdictCard(kind, title, text, { mark = CHECK_MARK[kind], note =
   ]);
 }
 
+/** The line under a window's title. heard is only for screen readers, because the window shows the same below. */
+export function setDialogStatus(id, heard, shown = "") {
+  setChildren($(id), [shown ? el("span", { text: shown }) : null, el("span", { className: "sr-only", text: shown ? `: ${heard}` : heard })]);
+}
+
 /** What a window shows while it waits for its answer. */
-export function loadingView(title, note) {
+export function loadingView(title, isSlow = true) {
   return el("div", { className: "cd-loading" }, [
     el("span", { className: "spinner", "aria-hidden": "true" }),
     el("p", { className: "cd-loading-title", text: title }),
-    note ? el("p", { className: "cd-loading-note", text: note }) : null,
+    isSlow ? el("p", { className: "cd-loading-note", text: "This can take up to a minute." }) : null,
   ]);
-}
-
-export function dialogSection(title, children) {
-  return el("section", { className: "cd-section" }, [el("h3", { text: title }), ...children]);
 }
 
 /** [term, text] pairs as a window's list of readings. */
@@ -264,7 +255,7 @@ export function setBanner(message) {
 
 export function reportLoadError(error) {
   console.error(error);
-  setBanner("Can't load the latest numbers. Is the solar computer on? Trying again every minute.");
+  setBanner("Can't load new numbers. Is the solar computer on?");
 }
 
 export function setSiteName(now) {

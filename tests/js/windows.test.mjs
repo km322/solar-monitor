@@ -9,12 +9,12 @@ import * as pgeDialog from "../../solar_monitor/static/js/pge-dialog.js";
 
 const RAN_AT = new Date(2026, 11, 24, 12).getTime() / 1000;
 const CHECK = {
-  ran_at: RAN_AT, seconds: 2, failures: 0, warnings: 0, finished: true, tips: [],
+  ran_at: RAN_AT, failures: 0, warnings: 0, finished: true, tips: [],
   steps: [{ title: "Reaching it", items: [{ kind: "ok", text: "<b>It</b> answered." }] }],
   logger: { running: false, polls: null, error: null, failures_in_a_row: 0, address: null, home_below_zero: null },
 };
 const PGE = {
-  status: { state: "idle", options: [], problem: null, last_sync: null, last_attempt: null, last_error: null, account: null, needs_code: false, auth_failed: false },
+  status: { state: "idle", options: [], problem: null, last_sync: null, last_attempt: null, last_error: null, needs_code: false, auth_failed: false },
   has_grid_meter: true, tolerance_kwh: 0.1, tolerance_pct: 10, summary: null, days: [], flagged: [], flagged_total: 0, older_since: null,
 };
 const PANEL = { sn: "A1", number: 1, status: "green", power_w: 200, today_kwh: 1.5 };

@@ -94,14 +94,12 @@ class Household:
         """What limits the estimates for this household, as shown on the money card."""
         notes = []
         if self.provider != "bundled":
-            notes.append("These estimates assume PG&E supplies your power, so your real bill can differ.")
+            notes.append("Your real bill can differ: these prices assume PG&E supplies your power.")
         if self.income_tier != STANDARD_INCOME_TIER or self.medical_baseline:
-            notes.append(
-                "These estimates use standard prices, without your CARE, FERA or Medical Baseline discount."
-            )
+            notes.append("Your CARE, FERA or Medical Baseline discount is not included.")
         settings = {"baseline territory": self.baseline_territory, "heat source": self.heat_source}
         if defaults := [name for name, value in settings.items() if not value]:
-            notes.append(f"Some settings use defaults ({', '.join(defaults)}).")
+            notes.append(f"Using the default {' and '.join(defaults)}.")
         return notes
 
 
@@ -176,15 +174,12 @@ class Tariff:
         charge = epoch.get("base_services_per_day", {}).get(f"tier{self.household.income_tier}", 0.0)
         return charge * (1 + self.household.utility_users_tax_pct / 100)
 
-    def nsc_rate(self, month: str | None) -> tuple[float | None, bool]:
-        """The NSC rate ($/kWh) for a true-up month, or the latest posted one, and whether it is that one."""
+    def nsc_rate(self, month: str | None) -> float | None:
+        """The NSC rate ($/kWh) for a true-up month, or the latest posted one."""
         rates = self.program.get("nsc", {}).get("rates", [])
         if not rates:
-            return None, True
-        for entry in rates:
-            if entry["true_up_month"] == month:
-                return entry["rate"], False
-        return rates[-1]["rate"], True
+            return None
+        return next((entry["rate"] for entry in rates if entry["true_up_month"] == month), rates[-1]["rate"])
 
 
 @dataclass
@@ -407,7 +402,7 @@ def true_up(conn: sqlite3.Connection, tariff: Tariff, tz: ZoneInfo, now_ts: int)
     floor = max(ytd_nbc, ytd_mdc)
     due_pretax = max(ytd_nem, floor) - ytd_mdc
     due_taxed = due_pretax * (1 + tax_rate) + surcharge * sum(h.net_import for h in priced)
-    nsc_rate, nsc_estimated = tariff.nsc_rate(f"{end_month:%Y-%m}")
+    nsc_rate = tariff.nsc_rate(f"{end_month:%Y-%m}")
     nsc = max(0.0, -ytd_kwh) * nsc_rate if nsc_rate and household.provider == "bundled" else 0.0
     return {
         "month": f"{end_month:%B %Y}",
@@ -417,7 +412,6 @@ def true_up(conn: sqlite3.Connection, tariff: Tariff, tz: ZoneInfo, now_ts: int)
         "estimated_due": cents(max(0.0, due_taxed - nsc)),
         "credit_may_expire": cents(max(0.0, floor - ytd_nem)),
         "nsc_paid_out": cents(max(0.0, nsc - due_taxed)),
-        "surplus_rate_estimated": nsc_estimated,
         "partial": not priced or priced[0].start > midnight(logger_from, tz) + 86400,
     }
 
@@ -436,7 +430,7 @@ def money(conn: sqlite3.Connection, household: Household, tz: ZoneInfo, now_ts: 
     since = long_date(tariff.rates_as_of)
     caveats = household.caveats
     if today > tariff.review_by:
-        caveats.insert(0, "Prices may be out of date; PG&E usually changes them in January.")
+        caveats.insert(0, "Prices may be out of date.")
     return {
         "saved_today": totals.get("savings"),
         "earned_today": totals.get("solar_credit"),
@@ -446,7 +440,7 @@ def money(conn: sqlite3.Connection, household: Household, tz: ZoneInfo, now_ts: 
         "price_now": price_now(tariff, tz, now_ts),
         "periods_today": periods_today(tariff),
         "true_up": true_up(conn, tariff, tz, now_ts),
-        "note": f"Estimate using {tariff.label} (NEM 2.0) rates in effect since {since}.",
+        "note": f"Estimated with {tariff.label} (NEM 2.0) prices since {since}.",
         "caveats": caveats,
     }
 

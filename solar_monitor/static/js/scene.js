@@ -1,449 +1,151 @@
-/** Home's picture of the energy's way between the panels, the house and the grid, and the numbers under it on a phone. */
+/** Home's picture of the energy's way between the panels, the house and the grid, with its numbers. */
 
-import { el, ICONS, icon, svgEl, svgText, uid } from "./dom.js";
-import { fmtKw, fmtKwh, isNum, localHour } from "./format.js";
+import { el, icon } from "./dom.js";
+import { fmtKw, fmtKwh, isNum } from "./format.js";
 import { panelIssues } from "./panel-status.js";
+import { layoutOf, paintArt } from "./scene/art.js";
+import { mix, times } from "./scene/paint.js";
 
-const LAYOUTS = {
-  wide: {
-    w: 960,
-    h: 400,
-    ground: 330,
-    sun: { x: 146, y: 90, r: 34, r1: 47, r2: 60 },
-    duskSun: { x: 350, y: 352, r: 40 },
-    moon: { x: 906, y: 70, r: 28 },
-    clouds: [[150, 92, 1.25], [420, 56, 0.85], [780, 96, 1]],
-    array: { cx: 142, face: [[58, 238], [226, 238], [248, 300], [36, 300]], posts: [86, 198], postW: 8 },
-    house: { cx: 530, body: [462, 240, 136, 90], roof: [[444, 246], [530, 172], [616, 246]], chimney: [570, 188, 18, 40], door: [514, 280, 32, 50], windows: [[476, 260, 30, 28], [554, 260, 30, 28]] },
-    tower: { cx: 852, base: 330, top: 150, peak: 126, legBase: 30, legTop: 8, arms: [[168, 44], [206, 32]] },
-    solarPath: [258, 454, 300],
-    gridPath: [606, 818, 300],
-    chips: { solar: [350, 206], home: [530, 76], grid: [712, 206], h: 80 },
-    labelY: 376,
-    flowW: 8,
-    stars: [[48, 40, 1.6], [230, 34, 2], [300, 82, 1.4], [372, 30, 1.8], [610, 40, 1.6], [668, 96, 1.4], [720, 34, 2.2], [790, 70, 1.6], [940, 150, 1.6], [840, 30, 1.4], [92, 150, 1.4], [26, 220, 1.6], [430, 110, 1.3], [940, 250, 1.3]],
-  },
-  compact: {
-    w: 400,
-    h: 272,
-    ground: 236,
-    sun: { x: 58, y: 54, r: 22, r1: 31, r2: 41 },
-    duskSun: { x: 128, y: 254, r: 22 },
-    moon: { x: 352, y: 46, r: 18 },
-    clouds: [[70, 56, 0.7], [250, 40, 0.5]],
-    array: { cx: 67, face: [[27, 172], [107, 172], [119, 214], [15, 214]], posts: [38, 90], postW: 6 },
-    house: { cx: 200, body: [164, 168, 72, 68], roof: [[152, 172], [200, 126], [248, 172]], chimney: [218, 136, 11, 24], door: [191, 204, 18, 32], windows: [[172, 182, 16, 15], [212, 182, 16, 15]] },
-    tower: { cx: 333, base: 236, top: 112, peak: 94, legBase: 16, legTop: 5, arms: [[124, 25], [152, 19]] },
-    solarPath: [124, 158, 222],
-    gridPath: [242, 314, 222],
-    chips: null,
-    labelY: null,
-    flowW: 6,
-    badge: { y: 70, r: 26 },
-    stars: [[24, 30, 1.2], [120, 22, 1.5], [168, 64, 1.1], [236, 26, 1.4], [270, 78, 1.1], [300, 30, 1.2], [384, 98, 1.2], [110, 96, 1.1], [20, 120, 1.2]],
-  },
-};
-
-/** From this width on the wide layout is used. */
-const WIDE_SCENE_PX = 620;
-/** Panels that rest between these hours do so because of clouds, not because it is night. */
-const CLOUDY_HOURS = [8, 16];
-/** Below this solar power (kW) the sun is low. */
-const DUSK_KW = 0.15;
+/** From this width on the wide layout is used, with the numbers in the picture. */
+const WIDE_PX = 700;
 /** Above this solar power (kW) it is drawn as flowing. */
 const FLOWING_KW = 0.01;
-/** The width of the color key before a chip's label, with the gap after it. */
-const CHIP_KEY_W = 22;
-/** The size of a chip's number and unit, and the width at which they start to shrink. */
-const CHIP_VALUE_SIZE = 34;
-const CHIP_UNIT_SIZE = 20;
-const CHIP_VALUE_MAX_W = 170;
+/** A drop's time from end to end at no power, and how a change of the picture fades in, in milliseconds. */
+const FLOW_MS = 6000;
+const FADE_MS = 1500;
+const OFF_ICONS = { offline: ["wifiOff", "serious"], waiting: ["hourglass", "neutral"] };
 
-export function scenePhase(now) {
-  if (now.state === "offline") return "offline";
-  if (now.state === "waiting") return "waiting";
-  const hour = localHour(now.now);
-  if (now.state === "resting") return hour >= CLOUDY_HOURS[0] && hour < CLOUDY_HOURS[1] ? "cloudy" : "night";
-  if ((now.solar_kw || 0) < DUSK_KW) return "dusk";
-  return "day";
+const calm = matchMedia("(prefers-reduced-motion: reduce)");
+const arts = el("div");
+const ways = el("div");
+const over = el("div");
+const picture = el("div", { role: "img" }, [arts, ways, over]);
+/** What each layer shows now, by its name; for a flow also its element and motions. */
+const drawn = { flows: {} };
+let isSeen = true;
+
+/** Clouds and all else that repeats go by the page's clock, so a new drawing goes on where the last one was. A start time would set still ones in motion. */
+function keepTime() {
+  for (const motion of arts.getAnimations({ subtree: true })) if (motion.playState !== "paused") motion.startTime = 0;
 }
 
-const isLive = (phase) => phase !== "offline" && phase !== "waiting";
+function runFlows() {
+  const act = isSeen && !calm.matches ? "play" : "pause";
+  for (const { motions } of Object.values(drawn.flows)) for (const motion of motions) motion[act]();
+}
+
+/** Nothing moves while the picture is off the screen or on a hidden view. */
+new IntersectionObserver((entries) => {
+  isSeen = entries.at(-1).isIntersecting;
+  picture.classList.toggle("is-away", !isSeen);
+  if (isSeen) keepTime();
+  runFlows();
+}).observe(picture);
+
 const madeTodayMode = (now) => now.state === "resting" && now.today && isNum(now.today.production);
 
-function flowWords(now) {
-  return {
-    solar: madeTodayMode(now) ? "Made today" : "Making",
-    home: "Using",
-    grid: { exporting: "Sending", importing: "Buying", idle: "Idle" }[now.grid_direction] || "Grid",
-  };
-}
-
-function sceneLabel(now, phase) {
-  if (phase === "offline") return "No connection to the solar system. No live numbers.";
-  if (phase === "waiting") return "Waiting for the first reading.";
-  const parts = [now.message];
-  parts.push(madeTodayMode(now) ? `Solar made ${fmtKwh(now.today.production)} kilowatt hours today` : `Solar making ${fmtKw(now.solar_kw)} kilowatts`);
+function sceneLabel(now) {
+  if (now.state === "offline") return "No connection to the solar system. No live numbers.";
+  if (now.state === "waiting") return "Waiting for the first reading.";
+  const parts = [madeTodayMode(now) ? `Solar made ${fmtKwh(now.today.production)} kilowatt hours today` : `Solar making ${fmtKw(now.solar_kw)} kilowatts`];
   if (now.has_consumption) {
     parts.push(`home using ${fmtKw(now.home_kw)} kilowatts`);
     if (now.grid_direction === "exporting") parts.push(`sending ${fmtKw(now.grid_kw)} kilowatts to the grid`);
     else if (now.grid_direction === "importing") parts.push(`buying ${fmtKw(now.grid_kw)} kilowatts from the grid`);
   }
-  return parts.filter(Boolean).join(" ");
+  return `${now.message} ${parts.join(", ")}.`;
 }
 
-function drawSky(svg, L, phase, id) {
-  svg.append(
-    svgEl("defs", {}, [
-      svgEl("linearGradient", { id: `${id}-sky`, x1: 0, y1: 0, x2: 0, y2: 1 }, [
-        svgEl("stop", { offset: "0", class: "sky-1" }),
-        svgEl("stop", { offset: "0.62", class: "sky-2" }),
-        svgEl("stop", { offset: "1", class: "sky-3" }),
-      ]),
-      svgEl("radialGradient", { id: `${id}-glow` }, [svgEl("stop", { offset: "0.35", class: "glow-1" }), svgEl("stop", { offset: "1", class: "glow-2" })]),
-      svgEl("mask", { id: `${id}-moon` }, [
-        svgEl("rect", { x: 0, y: 0, width: L.w, height: L.h, fill: "#fff" }),
-        svgEl("circle", { cx: L.moon.x + L.moon.r * 0.5, cy: L.moon.y - L.moon.r * 0.32, r: L.moon.r * 0.88, fill: "#000" }),
-      ]),
-    ]),
-    svgEl("rect", { x: 0, y: 0, width: L.w, height: L.h, fill: `url(#${id}-sky)` })
-  );
-
-  if (phase === "night" || phase === "dusk") {
-    const stars = svgEl("g");
-    L.stars.forEach(([x, y, r], i) => {
-      if (phase === "dusk" && y > L.h * 0.3) return;
-      stars.append(svgEl("circle", { cx: x, cy: y, r, class: i % 3 === 0 ? "star twinkle" : "star", style: `animation-delay:${(i % 5) * 0.7}s` }));
-    });
-    svg.append(stars, svgEl("circle", { cx: L.moon.x, cy: L.moon.y, r: L.moon.r, class: "moon", mask: `url(#${id}-moon)` }));
-  }
-  if (phase === "day") {
-    const { x, y, r, r1, r2 } = L.sun;
-    const rays = svgEl("g", { class: "sun-rays" });
-    for (let i = 0; i < 12; i++) {
-      const a = (i * Math.PI) / 6;
-      rays.append(svgEl("line", { x1: x + Math.cos(a) * r1, y1: y + Math.sin(a) * r1, x2: x + Math.cos(a) * r2, y2: y + Math.sin(a) * r2 }));
-    }
-    svg.append(svgEl("circle", { cx: x, cy: y, r: r * 2.1, fill: `url(#${id}-glow)` }), rays, svgEl("circle", { cx: x, cy: y, r, class: "sun" }));
-  }
-  if (phase === "dusk") {
-    const { x, y, r } = L.duskSun;
-    svg.append(svgEl("circle", { cx: x, cy: y, r: r * 2.4, fill: `url(#${id}-glow)` }), svgEl("circle", { cx: x, cy: y, r, class: "sun" }));
-  }
-  if (phase === "cloudy") {
-    for (const [cx, cy, s] of L.clouds) {
-      svg.append(svgEl("path", { class: "cloud", d: `M${cx - 50 * s} ${cy + 16 * s}a${22 * s} ${22 * s} 0 0 1 ${10 * s}-${36 * s}a${30 * s} ${30 * s} 0 0 1 ${56 * s}-${6 * s}a${22 * s} ${22 * s} 0 0 1 ${34 * s} ${42 * s}Z` }));
-    }
-  }
+/** The numbers as [kind, word, value, unit]. */
+function figures(now) {
+  const solar = madeTodayMode(now) ? ["solar", "Made today", fmtKwh(now.today.production), "kWh"] : ["solar", "Making", fmtKw(now.solar_kw), "kW"];
+  if (!now.has_consumption) return [solar];
+  const grid = { exporting: "Sending", importing: "Buying", idle: "Idle" }[now.grid_direction] || "Grid";
+  return [solar, ["home", "Using", fmtKw(now.home_kw), "kW"], ["grid", grid, fmtKw(now.grid_kw), "kW"]];
 }
 
-function drawChips(stage, L, now, phase) {
-  const live = isLive(phase);
-  const words = flowWords(now);
-  const chips = svgEl("g");
-  const off = live ? null : phase === "offline" ? "wifiOff" : "hourglass";
-  if (!live) chips.append(sceneChip(L, "solar", "No data", "--", "", off));
-  else if (madeTodayMode(now)) chips.append(sceneChip(L, "solar", words.solar, fmtKwh(now.today.production), "kWh"));
-  else chips.append(sceneChip(L, "solar", words.solar, fmtKw(now.solar_kw), "kW"));
-  if (now.has_consumption) {
-    chips.append(live ? sceneChip(L, "home", words.home, fmtKw(now.home_kw), "kW") : sceneChip(L, "home", "No data", "--", "", off));
-    chips.append(live ? sceneChip(L, "grid", words.grid, fmtKw(now.grid_kw), "kW") : sceneChip(L, "grid", "No data", "--", "", off));
-  }
-  stage.append(chips);
-}
+const at = (L, [x, y]) => `left:${(x / L.w) * 100}%;top:${(y / L.h) * 100}%`;
 
-function drawNodeLabels(stage, L, now) {
-  const labels = [[L.array.cx, "Solar"], [L.house.cx, "Home"]];
-  if (now.has_consumption) labels.push([L.tower.cx, "Grid"]);
-  for (const [x, text] of labels) stage.append(svgText({ x, y: L.labelY, "text-anchor": "middle", class: "node-label", "font-size": 24 }, text));
-}
+const figure = ([kind, word, value, unit], style = null) =>
+  el("div", { className: "figure", style }, [
+    el("span", { className: "figure-word" }, [el("span", { className: `key key-${kind}`, "aria-hidden": "true" }), word]),
+    el("span", { className: "figure-value" }, [value, el("span", { className: "unit", text: unit })]),
+  ]);
 
-/** Why there are no numbers, over the house; the wide layout says it in its chips. */
-function drawStatusBadge(svg, L, phase, shift) {
-  const { y, r } = L.badge;
-  const cx = L.house.cx + shift;
-  const s = r * 1.15;
-  const glyph = svgEl("svg", { x: cx - s / 2, y: y - s / 2, width: s, height: s, viewBox: "0 0 24 24", class: "scene-badge-icon" }, [svgEl("path", { d: ICONS[phase === "offline" ? "wifiOff" : "hourglass"] })]);
-  svg.append(svgEl("circle", { cx, cy: y, r: r + 4, class: "scene-badge-ring" }), svgEl("circle", { cx, cy: y, r, class: `scene-badge tone-${phase === "offline" ? "serious" : "neutral"}` }), glyph);
-}
-
-/**
- * The whole picture. problems: serial number to {tone, iconName} of the panels to mark. panels: sorted by number, or null
- * when they are unknown. Without a consumption meter there is no grid, and the array and the house are centered.
- */
-function buildScene(now, mode, problems, panels) {
-  const L = LAYOUTS[mode];
-  const phase = scenePhase(now);
-  const live = isLive(phase);
-  const svg = svgEl("svg", { viewBox: `0 0 ${L.w} ${L.h}`, class: `scene scene-${mode} phase-${phase}`, role: "img", "aria-label": sceneLabel(now, phase) });
-  drawSky(svg, L, phase, uid("s"));
-
-  svg.append(svgEl("rect", { x: 0, y: L.ground, width: L.w, height: L.h - L.ground, class: "ground" }));
-  svg.append(svgEl("rect", { x: 0, y: L.ground, width: L.w, height: 4, class: "ground-edge" }));
-
-  const stage = svgEl("g");
-  const left = Math.min(...L.array.face.map((p) => p[0]));
-  const right = Math.max(...L.house.roof.map((p) => p[0]));
-  const shift = now.has_consumption ? 0 : L.w / 2 - (left + right) / 2;
-  if (shift) stage.setAttribute("transform", `translate(${shift.toFixed(1)} 0)`);
-  svg.append(stage);
-
-  drawArray(stage, L, phase, live ? problems : null, panels);
-  drawHouse(stage, L);
-  if (now.has_consumption) drawTower(stage, L);
-
-  drawFlow(stage, L, L.solarPath, "solar", solarFlowing(now, live), false, now.solar_kw);
-  if (now.has_consumption) {
-    const gridOn = live && (now.grid_direction === "exporting" || now.grid_direction === "importing");
-    drawFlow(stage, L, L.gridPath, "grid", gridOn, now.grid_direction === "importing", now.grid_kw);
-  }
-
-  if (L.chips) drawChips(stage, L, now, phase);
-  if (L.labelY) drawNodeLabels(stage, L, now);
-  if (!live && !L.chips) drawStatusBadge(svg, L, phase, shift);
-  return svg;
-}
-
-/** The array as two rows of cells, one for each panel, up to 20. A marked panel is dark, with an outline and an icon. */
-function drawArray(svg, L, phase, problems, panels) {
-  const A = L.array;
-  const [tl, tr, br, bl] = A.face;
-  const g = svgEl("g");
-  for (const px of A.posts) g.append(svgEl("rect", { x: px - A.postW / 2, y: br[1] - 2, width: A.postW, height: L.ground - br[1] + 2, class: "post" }));
-  const face = A.face.map((p) => p.join(",")).join(" ");
-  g.append(svgEl("polygon", { points: face, class: "pv-face" }));
-  const rows = 2;
-  const cols = panels ? Math.max(3, Math.min(10, Math.ceil(panels.length / rows))) : 4;
-  const at = (u, v) => {
-    const top = [tl[0] + (tr[0] - tl[0]) * u, tl[1] + (tr[1] - tl[1]) * u];
-    const bottom = [bl[0] + (br[0] - bl[0]) * u, bl[1] + (br[1] - bl[1]) * u];
-    return [top[0] + (bottom[0] - top[0]) * v, top[1] + (bottom[1] - top[1]) * v];
+/** The arrow at the end of a path and the drops that move on it, smaller where the ground is farther away. */
+function drawFlow(L, kind, path) {
+  const point = (t) => mix(mix(path[0], path[1], t), mix(path[1], path[2], t), t);
+  const place = (t) => {
+    const [[x, y], [a, b]] = [point(t), point(t + 0.01)];
+    const angle = Math.atan((b - y) / (a - x)) + (a < x ? Math.PI : 0);
+    return `translate(${(x / L.w) * 100}cqw, ${(y / L.w) * 100}cqw) rotate(${angle}rad) scale(${L.shrink(y)})`;
   };
-  const alerts = [];
-  if (problems) {
-    panels.forEach((panel, index) => {
-      const problem = problems.get(panel.sn);
-      if (!problem) return;
-      const i = index % cols;
-      const j = Math.floor(index / cols);
-      if (j >= rows) return;
-      const quad = [at(i / cols, j / rows), at((i + 1) / cols, j / rows), at((i + 1) / cols, (j + 1) / rows), at(i / cols, (j + 1) / rows)];
-      g.append(svgEl("polygon", { points: quad.map((p) => p.map((n) => n.toFixed(1)).join(",")).join(" "), class: "pv-dead" }));
-      alerts.push({ quad, ...problem });
-    });
-  }
-  let d = "";
-  for (let i = 1; i < cols; i++) {
-    const [x1, y1] = at(i / cols, 0);
-    const [x2, y2] = at(i / cols, 1);
-    d += `M${x1.toFixed(1)} ${y1}L${x2.toFixed(1)} ${y2}`;
-  }
-  const [mx1, my] = at(0, 0.5);
-  const [mx2] = at(1, 0.5);
-  d += `M${mx1} ${my}H${mx2}`;
-  g.append(svgEl("path", { d, class: "pv-cells" }));
-  if (phase === "day") {
-    const w = tr[0] - tl[0];
-    g.append(svgEl("polygon", { class: "pv-glare", points: `${tl[0] + w * 0.1},${tl[1] + 2} ${tl[0] + w * 0.3},${tl[1] + 2} ${tl[0] + w * 0.12},${br[1] - 2} ${bl[0] + w * 0.02},${br[1] - 2}` }));
-  }
-  g.append(svgEl("polygon", { points: face, class: "pv-frame" }));
-  for (const { quad, tone, iconName } of alerts) {
-    const inset = L.flowW > 6 ? 2.5 : 1.5;
-    const [p0, p1, p2, p3] = quad;
-    const box = [[p0[0] + inset, p0[1] + inset], [p1[0] - inset, p1[1] + inset], [p2[0] - inset, p2[1] - inset], [p3[0] + inset, p3[1] - inset]];
-    g.append(svgEl("polygon", { points: box.map((p) => p.map((n) => n.toFixed(1)).join(",")).join(" "), class: `pv-alert pv-alert-${tone}` }));
-    const cx = (p0[0] + p1[0] + p2[0] + p3[0]) / 4;
-    const cy = (p0[1] + p1[1] + p2[1] + p3[1]) / 4;
-    const s = Math.min(p1[0] - p0[0], p3[1] - p0[1]) * 0.78;
-    g.append(svgEl("svg", { x: cx - s / 2, y: cy - s / 2, width: s, height: s, viewBox: "0 0 24 24", class: `pv-glyph pv-alert-${tone}` }, [svgEl("path", { d: ICONS[iconName] })]));
-  }
-  svg.append(g);
+  const frames = times(25, (i) => ({ transform: place(0.12 + (0.83 * i) / 24), opacity: i % 24 ? 1 : 0 }));
+  const drops = times(L.drops, () => el("i", { className: "drop" }));
+  const node = el("div", { className: `flow flow-${kind}`, style: `font-size:${(L.flow / L.w) * 50}cqw` }, [...drops, el("i", { className: "tip", style: `transform:${place(0.98)}` })]);
+  const motions = drops.map((drop, i) => drop.animate(frames, { duration: FLOW_MS, iterations: Infinity, delay: (-FLOW_MS * i) / L.drops }));
+  return { node, motions };
 }
 
-function drawHouse(svg, L) {
-  const H = L.house;
-  const g = svgEl("g");
-  const [cx, cy, cw, ch] = H.chimney;
-  g.append(svgEl("rect", { x: cx, y: cy, width: cw, height: ch, class: "chimney" }));
-  const [bx, by, bw, bh] = H.body;
-  g.append(svgEl("rect", { x: bx, y: by, width: bw, height: bh, class: "wall" }));
-  g.append(svgEl("polygon", { points: H.roof.map((p) => p.join(",")).join(" "), class: "roof" }));
-  const [dx, dy, dw, dh] = H.door;
-  g.append(svgEl("rect", { x: dx, y: dy, width: dw, height: dh, rx: 3, class: "door" }));
-  for (const [wx, wy, ww, wh] of H.windows) {
-    g.append(svgEl("rect", { x: wx, y: wy, width: ww, height: wh, rx: 3, class: "win" }));
-    g.append(svgEl("path", { d: `M${wx + ww / 2} ${wy}V${wy + wh}M${wx} ${wy + wh / 2}H${wx + ww}`, class: "win-bars" }));
+/** Show the flows as [kind, path, kW]. One that goes on only changes its speed. */
+function showFlows(L, flows) {
+  const before = drawn.flows;
+  drawn.flows = {};
+  for (const [kind, path, kw] of flows) {
+    const key = `${L.w} ${path}`;
+    const flow = before[kind]?.key === key ? before[kind] : { key, ...drawFlow(L, kind, path) };
+    for (const motion of flow.motions) motion.updatePlaybackRate(1 + 0.3 * Math.min(8, Math.abs(kw)));
+    drawn.flows[kind] = flow;
   }
-  svg.append(g);
+  const nodes = Object.values(drawn.flows).map(({ node }) => node);
+  if (nodes.length !== ways.children.length || nodes.some((node, i) => node !== ways.children[i])) ways.replaceChildren(...nodes);
+  runFlows();
 }
 
-function drawTower(svg, L) {
-  const T = L.tower;
-  const { cx, base, top, peak, legBase, legTop } = T;
-  const xl = (y) => cx - legTop - ((legBase - legTop) * (y - top)) / (base - top);
-  const xr = (y) => 2 * cx - xl(y);
-  let d = `M${cx - legBase} ${base}L${cx - legTop} ${top}L${cx} ${peak}L${cx + legTop} ${top}L${cx + legBase} ${base}`;
-  const lastArm = T.arms.at(-1)[0];
-  const levels = [top, ...T.arms.map((a) => a[0]), (lastArm + base) / 2, base];
-  for (let i = 0; i < levels.length - 1; i++) {
-    const y0 = levels[i];
-    const y1 = levels[i + 1];
-    d += `M${xl(y0)} ${y0}L${xr(y1)} ${y1}M${xr(y0)} ${y0}L${xl(y1)} ${y1}`;
-  }
-  let wires = "";
-  for (const [y, half] of T.arms) {
-    d += `M${cx - half} ${y}H${cx + half}M${cx - half} ${y}v7M${cx + half} ${y}v7`;
-    const sx = cx + half;
-    wires += `M${sx} ${y + 7}Q${(sx + L.w) / 2} ${y + 30} ${L.w + 2} ${y + 10}`;
-  }
-  svg.append(svgEl("path", { d: wires, class: "wire" }), svgEl("path", { d, class: "pylon" }));
+/** Paint the landscape again only when it looks different, and fade over to it unless the layout changed. Moving a drawing in the page would start its clouds again. */
+function showArt(L, view) {
+  const key = JSON.stringify(view);
+  if (drawn.key === key) return;
+  const art = el("div", { className: "art" }, paintArt(view, L));
+  const fades = drawn.w === L.w && !calm.matches;
+  Object.assign(drawn, { key, w: L.w });
+  if (!fades) arts.replaceChildren(art);
+  else arts.append(art);
+  keepTime();
+  if (!fades) return;
+  art.animate([{ opacity: 0 }, { opacity: 1 }], FADE_MS).onfinish = () => {
+    while (art.previousSibling) art.previousSibling.remove();
+  };
 }
 
-/** What the meter reads while the panels rest is noise, not power. */
-function solarFlowing(now, live) {
-  return live && now.state !== "resting" && (now.solar_kw || 0) > FLOWING_KW;
+/** The panels to mark, none while offline: [place in the array, tone, icon]. */
+function marks({ state, panels }) {
+  if (state === "offline") return [];
+  const order = [...panels].sort((a, b) => a.number - b.number);
+  return panelIssues({ panels }).filter((issue) => issue.tone !== "neutral").map((issue) => [order.indexOf(issue.panel), issue.tone, issue.icon]);
 }
 
-function drawFlow(svg, L, [x1, x2, y], kind, active, reverse, kw) {
-  const g = svgEl("g", { class: `flow-${kind}` });
-  g.append(svgEl("path", { d: `M${x1} ${y}H${x2}`, class: "track", "stroke-width": L.flowW + 6 }));
-  if (active) {
-    const [a, b] = reverse ? [x2, x1] : [x1, x2];
-    const duration = Math.max(0.55, 1.5 - 0.3 * (kw || 0));
-    g.append(svgEl("path", { d: `M${a} ${y}H${b}`, class: "flow", "stroke-width": L.flowW, style: `animation-duration:${duration.toFixed(2)}s` }));
-    const dir = b > a ? 1 : -1;
-    const s = L.flowW * 1.3;
-    const tip = b - dir * 2;
-    g.append(svgEl("path", { d: `M${tip - dir * s} ${y - s}L${tip} ${y}L${tip - dir * s} ${y + s}`, class: "chev", "stroke-width": L.flowW * 0.62 }));
-  }
-  svg.append(g);
-}
+/** Draw the picture and, on a phone, the numbers under it. now: /api/now or the live numbers. moment: see moment.js. */
+export function drawScene(holder, readout, now, moment, panelsData) {
+  const isWide = holder.clientWidth >= WIDE_PX;
+  const off = OFF_ICONS[now.state];
+  const L = layoutOf(isWide, now.has_consumption);
+  const panels = panelsData?.panels ?? [];
+  picture.className = `scene ${moment.look === "night" ? "is-dark" : ""} ${off ? "is-off" : ""} ${isSeen ? "" : "is-away"}`;
+  showArt(L, { isWide, hasGrid: now.has_consumption, ...moment, count: panels.length || 16, marks: off ? [] : marks({ ...panelsData, panels }) });
 
-/** A value in the wide layout. glyph: an icon in place of the color key. fitChips sets its width once it can be measured. */
-function sceneChip(L, kind, word, value, unit, glyph = null) {
-  const [cx, top] = L.chips[kind];
-  const g = svgEl("g", { class: `chip chip-${kind}`, "data-cx": cx });
-  g.append(svgEl("rect", { y: top, height: L.chips.h, rx: 20, class: "chip-bg" }));
-  if (glyph) {
-    g.append(svgEl("svg", { y: top + 15, width: 20, height: 20, viewBox: "0 0 24 24", class: "key chip-glyph" }, [svgEl("path", { d: ICONS[glyph] })]));
-  } else {
-    g.append(svgEl("circle", { cy: top + 25, r: 7, class: `key key-${kind}` }));
-  }
-  g.append(svgText({ y: top + 32, class: "chip-label", "font-size": 20 }, word));
-  const valueText = svgText({ x: cx, y: top + 67, "text-anchor": "middle", class: "chip-value" }, value);
-  if (unit) {
-    const unitSpan = svgEl("tspan", { class: "chip-unit", dx: 6 });
-    unitSpan.textContent = unit;
-    valueText.append(unitSpan);
-  }
-  g.append(valueText);
-  return g;
-}
+  const flows = [];
+  if (now.state === "producing" && now.solar_kw > FLOWING_KW) flows.push(["solar", L.solar, now.solar_kw]);
+  if (!off && now.has_consumption && now.grid_direction === "exporting") flows.push(["grid", L.grid, now.grid_kw]);
+  if (!off && now.has_consumption && now.grid_direction === "importing") flows.push(["grid", [...L.grid].reverse(), now.grid_kw]);
+  showFlows(L, flows);
 
-/** Shrink a chip's value until it fits; returns its width. */
-function fitChipValue(value) {
-  const unit = value.querySelector(".chip-unit");
-  value.setAttribute("font-size", CHIP_VALUE_SIZE);
-  if (unit) unit.setAttribute("font-size", CHIP_UNIT_SIZE);
-  const fullW = value.getComputedTextLength();
-  if (fullW <= CHIP_VALUE_MAX_W) return fullW;
-  const shrink = CHIP_VALUE_MAX_W / fullW;
-  value.setAttribute("font-size", CHIP_VALUE_SIZE * shrink);
-  if (unit) unit.setAttribute("font-size", CHIP_UNIT_SIZE * shrink);
-  return value.getComputedTextLength();
-}
-
-/** Fit each chip to its text. The browser can only measure text that is on the page. */
-function fitChips(svg) {
-  for (const chip of svg.querySelectorAll(".chip")) {
-    const label = chip.querySelector(".chip-label");
-    const value = chip.querySelector(".chip-value");
-    const labelW = label.getComputedTextLength();
-    const valueW = labelW ? fitChipValue(value) : 0;
-    if (!labelW || !valueW) continue;
-    const cx = Number(chip.dataset.cx);
-    const w = Math.max(labelW + CHIP_KEY_W, valueW) + 40;
-    const rect = chip.querySelector(".chip-bg");
-    rect.setAttribute("x", cx - w / 2);
-    rect.setAttribute("width", w);
-    const startX = cx - (labelW + CHIP_KEY_W) / 2;
-    const key = chip.querySelector(".key");
-    if (key.tagName === "circle") key.setAttribute("cx", startX + 7);
-    else key.setAttribute("x", startX - 3);
-    label.setAttribute("x", startX + CHIP_KEY_W);
-  }
-}
-
-/** The numbers under the compact picture. */
-function buildReadout(box, now) {
-  const live = isLive(scenePhase(now));
-  const words = flowWords(now);
-  const cell = (kind, name, value, unit, word) =>
-    el("div", { className: `ro ro-${kind}` }, [
-      el("span", { className: "ro-name" }, [el("span", { className: `key key-${kind}`, "aria-hidden": "true" }), name]),
-      el("span", { className: "ro-value" }, live ? [value, el("span", { className: "unit", text: unit })] : ["--"]),
-      el("span", { className: "ro-word", text: live ? word : "No data" }),
-    ]);
-  const arrow = (name, slot) => el("span", { className: `ro-arrow ro-arrow-${slot}`, "aria-hidden": "true" }, [icon(name)]);
-  const children = [
-    madeTodayMode(now)
-      ? cell("solar", "Solar", fmtKwh(now.today.production), "kWh", words.solar)
-      : cell("solar", "Solar", fmtKw(now.solar_kw), "kW", words.solar),
-  ];
-  if (now.has_consumption) {
-    children.push(cell("home", "Home", fmtKw(now.home_kw), "kW", words.home), cell("grid", "Grid", fmtKw(now.grid_kw), "kW", words.grid));
-    if (solarFlowing(now, live)) children.push(arrow("arrowRight", 1));
-    if (live && now.grid_direction === "exporting") children.push(arrow("arrowRight", 2));
-    if (live && now.grid_direction === "importing") children.push(arrow("arrowLeft", 2));
-  }
-  box.className = `readout${now.has_consumption ? "" : " readout-solo"}`;
-  box.replaceChildren(...children);
-}
-
-/** The panels to mark on the array, none while offline: serial number to {tone, iconName}. */
-function sceneProblems(panelsData) {
-  if (!panelsData?.panels.length || panelsData.state === "offline") return null;
-  return new Map(panelIssues(panelsData).filter((issue) => issue.tone !== "neutral").map((issue) => [issue.panel.sn, { tone: issue.tone, iconName: issue.icon }]));
-}
-
-const sceneMode = (holder) => (holder.clientWidth >= WIDE_SCENE_PX ? "wide" : "compact");
-
-/** Everything about the picture but its numbers. While it stays the same, new numbers can be written into the picture. */
-function sceneShape(now, mode) {
-  const phase = scenePhase(now);
-  return [mode, phase, now.has_consumption, madeTodayMode(now), now.grid_direction, solarFlowing(now, isLive(phase))].join("|");
-}
-
-/** Draw the picture for /api/now, and on a phone the numbers under it. */
-export function drawScene(holder, readout, now, panelsData) {
-  if (!now) return;
-  const mode = sceneMode(holder);
-  const panels = panelsData?.panels.length ? [...panelsData.panels].sort((a, b) => a.number - b.number) : null;
-  const svg = buildScene(now, mode, sceneProblems(panelsData), panels);
-  holder.replaceChildren(svg);
-  holder.dataset.shape = sceneShape(now, mode);
-  fitChips(svg);
-  readout.hidden = mode !== "compact";
-  if (mode === "compact") buildReadout(readout, now);
-}
-
-/** Show new power numbers, in the same picture when only they changed, so its animations run on. */
-export function updateScene(holder, readout, now, panelsData) {
-  const mode = sceneMode(holder);
-  const svg = holder.querySelector("svg.scene");
-  if (!svg || holder.dataset.shape !== sceneShape(now, mode)) {
-    drawScene(holder, readout, now, panelsData);
-    return;
-  }
-  const phase = scenePhase(now);
-  svg.setAttribute("aria-label", sceneLabel(now, phase));
-  const values = { home: fmtKw(now.home_kw), grid: fmtKw(now.grid_kw) };
-  if (!madeTodayMode(now)) values.solar = fmtKw(now.solar_kw);
-  for (const [kind, text] of Object.entries(values)) {
-    const chipValue = svg.querySelector(`.chip-${kind} .chip-value`);
-    if (chipValue) chipValue.firstChild.nodeValue = text;
-    const readoutValue = readout.querySelector(`.ro-${kind} .ro-value`);
-    if (readoutValue) readoutValue.firstChild.nodeValue = text;
-  }
-  fitChips(svg);
+  const numbers = off ? [] : figures(now);
+  const badge = off && el("span", { className: `scene-badge tone-${off[1]}`, style: at(L, [L.house[0], L.h * 0.27]) }, [icon(off[0])]);
+  over.replaceChildren(...(isWide ? numbers.map((number) => figure(number, at(L, L.figures[number[0]]))) : []), ...(badge ? [badge] : []));
+  picture.style.aspectRatio = `${L.w} / ${L.h}`;
+  picture.setAttribute("aria-label", sceneLabel(now));
+  if (!holder.contains(picture)) holder.replaceChildren(picture);
+  readout.hidden = isWide || Boolean(off);
+  readout.replaceChildren(...(isWide ? [] : numbers.map((number) => figure(number))));
 }

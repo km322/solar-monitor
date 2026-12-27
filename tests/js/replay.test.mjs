@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
 import { $, fire, nextFrame, page, settled } from "./roof_page.mjs";
 import * as replay from "../../solar_monitor/static/js/replay.js";
+import { state } from "../../solar_monitor/static/js/state.js";
 
 const TODAY = "2026-12-24";
 const YESTERDAY = "2026-12-23";
@@ -43,6 +44,21 @@ test("it opens on today, at the last reading", async () => {
   serve({ [TODAY]: day(TODAY, 5) });
   await click("replay-open");
   assert.deepEqual([$("replay-date").value, slider.value, painted, $("replay-power").textContent], [TODAY, 4, [104], "104 W"]);
+});
+
+test("it opens at the strongest moment, or at the end for energy, and plays from the start", async () => {
+  const sunny = day(TODAY, 5);
+  sunny.frames.forEach((frame, i) => (frame.power_w = [[0, 200, 300, 100, 0][i]]));
+  serve({ [TODAY]: sunny });
+  await click("replay-open");
+  assert.equal(slider.value, 2);
+  fire($("replay-play"), "click");
+  assert.equal(slider.value, 0);
+  fire($("replay-close"), "click");
+  state.metric = "today";
+  await click("replay-open");
+  state.metric = "power";
+  assert.equal(slider.value, 4);
 });
 
 test("before today's first reading it opens on the last day that has some", async () => {

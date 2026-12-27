@@ -4,15 +4,14 @@ import { el, icon, setChildren, svgEl, uid } from "./dom.js";
 import { fmtKwh, fmtSince, fmtWatts, isNum, median, plural } from "./format.js";
 
 export const STATUS = {
-  green: { label: "Normal", icon: "check", tone: "good", long: "Working normally." },
-  grey: { label: "Paused", icon: "dash", tone: "neutral", long: "Not producing or not reporting for now. This is usually normal; allow 48 hours." },
-  orange: { label: "No signal", icon: "exclaim", tone: "serious", long: "Has stopped talking to the solar system." },
-  red: { label: "Not producing", icon: "cross", tone: "critical", long: "Has stopped making power." },
-  resting: { label: "Resting", icon: "moon", tone: "neutral", long: "Resting until the sun is up." },
-  waking: { label: "Waking up", icon: "sunrise", tone: "neutral", long: "Waking up with the sun." },
-  unknown: { label: "No recent data", icon: "question", tone: "neutral", long: "No recent reading from the solar system." },
+  green: { label: "Normal", icon: "check", tone: "good" },
+  grey: { label: "Paused", icon: "dash", tone: "neutral" },
+  orange: { label: "No signal", icon: "exclaim", tone: "serious" },
+  red: { label: "Not producing", icon: "cross", tone: "critical" },
+  resting: { label: "Resting", icon: "moon", tone: "neutral" },
+  waking: { label: "Waking up", icon: "sunrise", tone: "neutral" },
+  unknown: { label: "No recent data", icon: "question", tone: "neutral" },
 };
-export const STATUS_ORDER = ["red", "orange", "grey", "unknown", "waking", "resting", "green"];
 export const PROBLEM_STATUSES = new Set(["red", "orange", "grey"]);
 export const FLAGS = {
   zero: { label: "Made nothing today", short: "Made nothing", icon: "down", tone: "serious" },
@@ -86,13 +85,13 @@ export function panelsAsOf(data, nowTs) {
   return isNum(ts) ? fmtSince(ts, nowTs) : null;
 }
 
-const GROUP_ORDER = ["green", "resting", "waking", "grey", "unknown"];
-const GROUP_WORDS = { green: "working normally", resting: "resting", waking: "waking up", grey: "paused", unknown: "with no recent data" };
+/** What the card's last line says about the panels that are not listed, in this order. Those that work are left out. */
+const GROUP_WORDS = { resting: "resting", waking: "waking up", grey: "paused", unknown: "with no recent data" };
 
 /** The card's head when nothing needs a look. */
 function calmLook(groups, n) {
   const paused = groups.find(([status]) => status === "grey");
-  const only = groups.length === 1 ? groups[0][0] : null;
+  const only = groups.find(([, count]) => count === n)?.[0];
   if (paused) return { icon: "dash", tone: "neutral", text: `${paused[1]} ${plural(paused[1], "panel", "panels")} paused` };
   if (only === "resting") return { icon: "moon", tone: "night", text: `All ${n} panels resting` };
   if (only === "waking") return { icon: "sunrise", tone: "neutral", text: "Panels waking up" };
@@ -115,7 +114,7 @@ export function renderHealth(container, data, { linkToPanels, onOpenPanel, nowTs
   const urgent = panels ? panelIssues(data).filter((issue) => issue.tone === "critical" || issue.tone === "serious") : [];
   const listed = new Set(urgent.map((issue) => issue.panel.sn));
   const rest = panels ? panels.filter((p) => !listed.has(p.sn)) : [];
-  const groups = GROUP_ORDER.map((s) => [s, rest.filter((p) => p.status === s).length]).filter(([, count]) => count > 0);
+  const groups = Object.keys(GROUP_WORDS).map((s) => [s, rest.filter((p) => p.status === s).length]).filter(([, count]) => count > 0);
   const foot = () => el("p", { className: "health-foot" }, groups.map(([status, count]) => el("span", { className: "health-group" }, [badge(status, "badge-sm"), `${count} ${GROUP_WORDS[status]}`])));
   const asOf = panels ? panelsAsOf(data, nowTs) : null;
   const panelRow = (issue) => {
@@ -135,7 +134,6 @@ export function renderHealth(container, data, { linkToPanels, onOpenPanel, nowTs
           el("span", { className: "hr-text" }, [
             el("span", { className: "hr-name", text: `Panel ${issue.panel.number}` }),
             el("span", { className: "hr-label", text: issue.label }),
-            asOf ? el("span", { className: "hr-asof", text: `as of ${asOf}` }) : null,
           ]),
           icon("chevron", "icon chev"),
         ]
@@ -160,7 +158,7 @@ export function renderHealth(container, data, { linkToPanels, onOpenPanel, nowTs
     container.className = `health health-${look.tone}`;
     setChildren(container, [
       linkToPanels ? el("a", { className: "health-head health-link", href: "#panels" }, [...head, icon("chevron", "icon chev")]) : el("div", { className: "health-head" }, head),
-      groups.some(([status]) => status === "grey") ? foot() : null,
+      groups.length > 1 && groups.some(([status]) => status === "grey") ? foot() : null,
     ]);
     return;
   }

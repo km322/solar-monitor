@@ -3,7 +3,7 @@
 import { $, el, icon, setChildren } from "./dom.js";
 import { fmtKw, fmtKwh, fmtSince, fmtWatts, isNum, plural } from "./format.js";
 import { postJSON } from "./state.js";
-import { CHECK_MARK, CHECK_TONE, closeOnOutsideClick, dialogSection, loadingView, readings, verdictCard } from "./ui.js";
+import { CHECK_MARK, CHECK_TONE, closeOnOutsideClick, loadingView, readings, setDialogStatus, verdictCard } from "./ui.js";
 
 const dialog = $("check-dialog");
 let checkRequest = 0;
@@ -37,22 +37,10 @@ function worst(items) {
   return "ok";
 }
 
-/** "just now", "12 min ago", "3 hours ago" or "2 days ago". */
-function fmtAgo(seconds) {
-  if (seconds < 60) return "just now";
-  if (seconds < 7200) return `${Math.round(seconds / 60)} min ago`;
-  if (seconds < 172800) return `${Math.round(seconds / 3600)} hours ago`;
-  return `${Math.round(seconds / 86400)} days ago`;
-}
-
-const at = (ts, nowTs) => `${fmtSince(ts, nowTs)} (${fmtAgo(Math.max(0, nowTs - ts))})`;
-
 function showLoading() {
   $("cd-body").setAttribute("aria-busy", "true");
-  setChildren($("cd-status"), [el("span", { text: "Checking..." })]);
-  setChildren($("cd-body"), [
-    loadingView("Checking the connection to the solar system", "This takes a few seconds, or up to a minute when it has to search the network for the PVS."),
-  ]);
+  setDialogStatus("cd-status", "Checking...");
+  setChildren($("cd-body"), [loadingView("Checking the connection to the solar system")]);
 }
 
 function showError(error) {
@@ -60,7 +48,7 @@ function showError(error) {
   const text = error.status
     ? "The solar computer answered with an error. Try again; if it keeps happening, look at its log (logs/solar.log, or docker compose logs in Docker)."
     : "The solar computer did not answer. Check that it is on and connected to the Wi-Fi, then try again.";
-  setChildren($("cd-status"), [el("span", { text: "Could not run the check" })]);
+  setDialogStatus("cd-status", "Could not run the check");
   setChildren($("cd-body"), [verdictCard("fail", "Could not run the check", text), foot()]);
 }
 
@@ -75,12 +63,12 @@ function verdict(result, logger) {
   }
   if (logger.headline) return ["warn", ...logger.headline];
   if (result.logger.home_below_zero) {
-    return ["warn", "Working, but home use read below zero", "The connection test passed, but a sensor has been reading wrong. The background service section below says what that means."];
+    return ["warn", "Working, but home use read below zero"];
   }
   if (warnings) {
-    return ["warn", `Working, with ${warnings} ${plural(warnings, "warning", "warnings")}`, "The solar computer reached the PVS and read its data. Some warnings are normal at night."];
+    return ["warn", `Working, with ${warnings} ${plural(warnings, "warning", "warnings")}`, "Some warnings are normal at night."];
   }
-  return ["ok", "Everything is working", "The solar computer reached the PVS, signed in, and read the live numbers and every panel."];
+  return ["ok", "Everything is working"];
 }
 
 function render(result) {
@@ -89,16 +77,20 @@ function render(result) {
   const logger = loggerSummary(result.logger, nowTs);
   const [kind, title, text] = verdict(result, logger);
   const practice = result.practice ? el("p", { className: "cd-verdict-note", text: "Practice run: demo mode talks to a fake PVS." }) : null;
-  setChildren($("cd-status"), [el("span", { text: `Checked ${fmtSince(nowTs, nowTs)}` }), el("span", { className: "sr-only", text: `: ${title}` })]);
+  setDialogStatus("cd-status", title, `Checked ${fmtSince(nowTs, nowTs)}`);
   setChildren($("cd-body"), [
     verdictCard(kind, title, text, { note: practice }),
-    dialogSection("Background service", [loggerRow(logger), belowZeroRow(result.logger.home_below_zero, nowTs)]),
-    dialogSection("Connection test", [
-      el("ol", { className: "cd-steps" }, result.steps.map((step, index) => stepRow(step, index, nowTs))),
-      result.finished === false ? el("p", { className: "cd-stopped", text: "The test stopped here, so the remaining steps did not run." }) : null,
+    loggerRow(logger),
+    belowZeroRow(result.logger.home_below_zero, nowTs),
+    el("details", { className: "table-view", open: result.failures + result.warnings > 0 }, [
+      el("summary", { text: "Connection test" }),
+      el("div", {}, [
+        el("ol", { className: "cd-steps" }, result.steps.map((step, index) => stepRow(step, index, nowTs))),
+        result.finished === false ? el("p", { className: "cd-stopped", text: "The test stopped here, so the remaining steps did not run." }) : null,
+      ]),
     ]),
-    result.tips.length ? dialogSection("Still stuck?", [el("ul", { className: "cd-tips" }, result.tips.map((tip) => el("li", { text: tip })))]) : null,
-    foot(`Took ${seconds(result.seconds)}.`),
+    result.tips.length ? el("section", { className: "cd-section" }, [el("h3", { text: "Still stuck?" }), el("ul", { className: "cd-tips" }, result.tips.map((tip) => el("li", { text: tip })))]) : null,
+    foot(),
   ]);
 }
 
@@ -173,16 +165,16 @@ function loggerSummary(logger, nowTs) {
   } else if (logger.error && !polls) {
     kind = "fail";
     title = "Could not read what the logger recorded";
-    headline = ["Working now, but the logger's records could not be read", "The connection test passed. The background service section below says what went wrong."];
+    headline = ["Working now, but the logger's records could not be read", "The connection test passed."];
   } else if (!polls) {
     title = "Waiting for the first reading";
   } else if (polls.ok) {
-    facts.push(["Last reading", `OK, ${at(polls.ts, nowTs)}`]);
+    facts.push(["Last reading", `OK, ${fmtSince(polls.ts, nowTs)}`]);
   } else {
     kind = "fail";
     title = "The last reading failed";
     headline = ["Working now, but the last reading failed", "The connection test passed, so the problem has cleared or comes and goes. The logger tries again on its own."];
-    facts.push(["Last try", at(polls.ts, nowTs)], ["Error", polls.error || "--"], ["Last good reading", polls.last_good ? at(polls.last_good, nowTs) : "None yet"]);
+    facts.push(["Last try", fmtSince(polls.ts, nowTs)], ["Error", polls.error || "--"], ["Last good reading", polls.last_good ? fmtSince(polls.last_good, nowTs) : "None yet"]);
   }
   if (logger.failures_in_a_row) facts.push(["Failed in a row", String(logger.failures_in_a_row)]);
   if (logger.address) facts.push(["PVS address", logger.address]);
@@ -211,17 +203,14 @@ function belowZeroRow(found, nowTs) {
     facts: [
       [`Times in the ${period}`, String(found.count)],
       ["Lowest", `${fmtKw(found.lowest_kw).replace("-", "\u2212")} kW`],
-      ["Last seen", at(found.last_ts, nowTs)],
+      ["Last seen", fmtSince(found.last_ts, nowTs)],
     ],
     note: found.explanation,
   });
 }
 
-const seconds = (count) => (count < 1 ? "under a second" : `${Math.round(count)} ${plural(Math.round(count), "second", "seconds")}`);
-
-function foot(took = "") {
+function foot() {
   return el("div", { className: "cd-foot" }, [
-    el("p", { className: "cd-took", text: took }),
     el("button", { type: "button", className: "btn", onclick: runCheck }, [icon("refresh"), el("span", { text: "Run again" })]),
   ]);
 }

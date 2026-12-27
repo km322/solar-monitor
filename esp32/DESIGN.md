@@ -86,8 +86,8 @@ but not back: it did start over.
 panel remembers `G` when it last had made more than 1 Wh. Red needs 24 h of `G` since then; a panel
 without any interval in those 24 h is not judged.
 
-**Chart scales** read only the 40-byte day totals: best hour and best day that aren't estimated, from
-two years back, with the panels' rating as the floor. They are worked out for each answer, not kept.
+**Chart scales** read only the 40-byte day totals: the best hour and day that aren't estimated and the best week,
+from two years back, with the panels' rating as the floor. They are worked out for each answer, not kept.
 **Home below zero** keeps the lowest value, last time and count per hour for 169 hours.
 
 ### The replay of a day (`Timelapse`)
@@ -124,15 +124,15 @@ same. Each is a test in `tests/test_energy.cpp`. "Gap" is an interval over 25 mi
 ### How far this is checked
 
 `tools/compare_energy.py` gives the same histories to the Python app and to the board's code (`tests/host`), asks both
-at several moments, and compares every hour, day, month, year, panel day and panel color. The board is restarted
+at several moments, and compares every hour, day, week, month, year, panel day and panel color. The board is restarted
 before every other question.
 
 - 21 situations: normal days, both time changes, outages (20 min, 6 h, 4 days, over midnight), resets at 3:00, 13:00
   and 23:00, one panel's reset, bad reads, missing values, changes of source, no home meter, dead, silent and new
   panels. No difference above 0.000002 kWh.
 - 200 random weeks with 3 to 7 faults each, the same ones in every run: no difference.
-- The hours come from one pass of the Python app over all readings, not from its day chart, and the random bad reads
-  of a panel are kept off the night and off its last readings of a day: the table says why.
+- Hours and days come from one pass of the Python app over all readings, not from its day chart, and the random bad
+  reads of a panel are kept off the night and off its last readings of a day: the table says why.
 
 The chart scales and home below zero are compared by the contract test only.
 
@@ -163,7 +163,7 @@ The chart scales and home below zero are compared by the contract test only.
 | a panel's day says 0 where Python has no value | no reading of that day gave an interval, after one that did the day before | Python sees only the 3 readings before the day. Neither side counts any energy |
 | username: only A to Z in any case | a username with accents | setup is the only place to type it |
 | last poll's error | gone after a restart | the next poll sets it |
-| scale of week and month charts | the time zone was changed | a day already written stays a day of the old zone, so the best day so far may differ a little |
+| scale of week charts | the time zone was changed | a day already written stays a day of the old zone, so the best day so far may differ a little |
 | time zones | only whole-hour ones of the US, Canada, Mexico, by the rules of tzdata 2026f | the PVS is sold in the US; a change of the law needs new firmware |
 
 ## 2. On flash

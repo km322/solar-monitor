@@ -4,7 +4,7 @@ import { $, el, icon } from "./dom.js";
 import { fmtHourTs, fmtTime, isoDate } from "./format.js";
 import { panelFullScale, panelMetricText, valueLook } from "./panel-status.js";
 import { fetchWithNow, serverNow, state } from "./state.js";
-import { daySteps, hourMarks, powerCurve, STEP, stepAt } from "./timelapse.js";
+import { daySteps, hourMarks, powerCurve, STEP, stepAt, strongestStep } from "./timelapse.js";
 import { dayTitle, reportLoadError, setBanner, setSiteName } from "./ui.js";
 
 /** Milliseconds for each step of 5 minutes: a day of sun plays in about 20 seconds. */
@@ -19,6 +19,8 @@ let steps = [];
 let shown;
 /** The next animation frame while the replay plays, else null. */
 let nextFrame = null;
+/** The day shows the moment it opened on, so it plays from its start. */
+let justOpened = false;
 let lastRequest = 0;
 let drawPanels;
 /** Shows other values on the drawn panels. */
@@ -29,7 +31,7 @@ export const isOpen = () => day !== null;
 
 /**
  * Load the wanted day. The one that shows already keeps its moment and goes on playing; another one starts paused at its
- * end. Before today's first reading the replay opens on the last day that has some.
+ * end, or with power at its strongest moment, because a day ends with every panel at zero. Before today's first reading the replay opens on the last day that has some.
  */
 export async function load() {
   const request = ++lastRequest;
@@ -90,7 +92,9 @@ export function redraw() {
   repaint = drawPanels(day.panels, fullScale, lookOf);
   if (!steps.length) return;
   drawClock(panelFullScale(readings, "power") * day.panels.length);
-  show(stepAt(steps, shown?.t));
+  const step = stepAt(steps, shown?.t);
+  if (!step) justOpened = true;
+  show(step || (state.metric === "power" ? strongestStep(steps) : steps.at(-1)));
 }
 
 /** Leaves the date alone while someone is typing one: browsers report every part of it as a change. */
@@ -138,7 +142,8 @@ function uncoverPanels() {
 
 function play() {
   uncoverPanels();
-  if (shown === steps.at(-1)) show(steps[0]);
+  if (justOpened || shown === steps.at(-1)) show(steps[0]);
+  justOpened = false;
   const first = steps.indexOf(shown);
   const started = performance.now();
   $("replay-slider").step = "any";
@@ -167,6 +172,7 @@ function pause() {
 }
 
 function goTo(step) {
+  justOpened = false;
   pause();
   uncoverPanels();
   show(step);

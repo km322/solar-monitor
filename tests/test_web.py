@@ -524,7 +524,7 @@ class JsonContractTests(unittest.TestCase):
             },
         )
         self.assertIsNone(data["pge_check"], "the check against PG&E is off")
-        self.assertKeys(data["home_alert"], {"now", "count", "lowest_kw", "last_ts", "days"})
+        self.assertKeys(data["home_alert"], {"now", "count", "days"})
         self.assertKeys(data["today"], {"production", "consumption", "net", "energy_mix"})
         money = data["money"]
         self.assertKeys(
@@ -556,7 +556,6 @@ class JsonContractTests(unittest.TestCase):
                 "estimated_due",
                 "credit_may_expire",
                 "nsc_paid_out",
-                "surplus_rate_estimated",
                 "partial",
                 "logger_from",
             },
@@ -1232,7 +1231,6 @@ class PgeTests(unittest.TestCase):
         "last_sync",
         "last_attempt",
         "last_error",
-        "account",
         "last_full_sync",
         "needs_code",
         "auth_failed",
@@ -1315,8 +1313,8 @@ class PgeTests(unittest.TestCase):
     def test_home_lists_the_hours_that_dont_match_after_a_pull(self):
         base = self.serve()
         check = self.home_check(base)
-        self.assertEqual(sorted(check), ["days", "flagged", "last_ts", "status"])
-        self.assertEqual((check["days"], check["flagged"], check["last_ts"]), (7, 0, None))
+        self.assertEqual(sorted(check), ["days", "flagged", "status"])
+        self.assertEqual((check["days"], check["flagged"]), (7, 0))
         self.assertEqual(sorted(check["status"]), sorted(self.HOME_STATUS_KEYS))
         self.post(base, "/api/pge/sync")
         self.post(base, "/api/pge/mfa", [("option", "Email")])
@@ -1325,10 +1323,8 @@ class PgeTests(unittest.TestCase):
         _, report = self.post(base, "/api/pge/mfa", [("code", "123456")])
         check = self.home_check(base)
         self.assertGreaterEqual(check["flagged"], 1)
-        newest = report["flagged"][0]["start"]
-        self.assertEqual((check["flagged"], check["last_ts"]), (report["flagged_total"], newest))
+        self.assertEqual(check["flagged"], report["flagged_total"])
         self.assertIsNone(check["status"]["last_error"])
-        self.assertNotIn(report["status"]["account"], json.dumps(check))
 
     def test_home_leaves_out_a_check_that_cant_run(self):
         problem = "Install opower, then restart the service."

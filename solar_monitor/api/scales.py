@@ -17,8 +17,14 @@ PANEL_SCALE_DAYS = 30
 PANEL_RATED_KW = 0.32
 """What a SunPower AC module is rated at, about."""
 SUNNY_DAY_HOURS = 6
-FULL_SUN_HOURS = {"day": 1, "month": SUNNY_DAY_HOURS, "year": SUNNY_DAY_HOURS * 31, "lifetime": 1700}
-SCALE_GRANULARITY = {"day": "day", "week": "month", "month": "month", "year": "year", "lifetime": "lifetime"}
+FULL_SUN_HOURS = {
+    "day": 1,
+    "week": SUNNY_DAY_HOURS,
+    "month": SUNNY_DAY_HOURS * 7,
+    "year": SUNNY_DAY_HOURS * 31,
+    "lifetime": 1700,
+}
+"""The most hours of full sun that one bucket of each kind of chart gets, about."""
 
 _scale_cache: dict[tuple, tuple[float, object]] = {}
 _scale_cache_lock = threading.Lock()
@@ -47,8 +53,9 @@ def _cached(conn: sqlite3.Connection, key: tuple, compute):
 def history_extent(conn: sqlite3.Connection, range_kind: str, tz: ZoneInfo, today: date) -> float | None:
     """The most energy (kWh) of any bucket of this kind of chart in the last ``SCALE_HISTORY_DAYS`` days.
 
-    An estimated hour or day is left out: it can hold the energy of a whole outage. The result is at least
-    ``system_floor_kwh``, so that a new install doesn't start with a tiny scale.
+    An estimated hour or day is left out: it can hold the energy of a whole outage. The longer buckets count
+    all the same. The result is at least ``system_floor_kwh``, so that a new install doesn't start with a
+    tiny scale.
     """
 
     def compute():
@@ -56,10 +63,9 @@ def history_extent(conn: sqlite3.Connection, range_kind: str, tz: ZoneInfo, toda
         if first is None:
             return None
         start = max(local_date(first, tz), today - timedelta(days=SCALE_HISTORY_DAYS))
-        granularity = SCALE_GRANULARITY[range_kind]
-        buckets = span_buckets(granularity, start, today, tz)
+        buckets = span_buckets(range_kind, start, today, tz)
         fill_site_buckets(conn, buckets)
-        counted = [b for b in buckets if not (granularity in ("day", "month") and b.estimated)]
+        counted = [b for b in buckets if not (range_kind in ("day", "week") and b.estimated)]
         values = [
             b.values[series]
             for b in counted
@@ -68,7 +74,7 @@ def history_extent(conn: sqlite3.Connection, range_kind: str, tz: ZoneInfo, toda
         ]
         if not values:
             return None
-        return precise(max(max(values), system_floor_kwh(conn, granularity)))
+        return precise(max(max(values), system_floor_kwh(conn, range_kind)))
 
     return _cached(conn, ("history", range_kind, str(tz), today.isoformat()), compute)
 
@@ -79,16 +85,16 @@ def older_grid_extent(
     """The highest and lowest net grid energy (kWh) of any bucket, from before the first reading."""
 
     def compute():
-        buckets = span_buckets(SCALE_GRANULARITY[range_kind], first_day, last_day, tz)
+        buckets = span_buckets(range_kind, first_day, last_day, tz)
         nets = [net for net in older_grid(conn, buckets, tz) if net is not None]
         return {"max_kwh": precise(max(nets)), "min_kwh": precise(min(nets))}
 
     return _cached(conn, ("older", range_kind, str(tz), first_day.isoformat()), compute)
 
 
-def system_floor_kwh(conn: sqlite3.Connection, granularity: str) -> float:
-    """What all panels on the roof make at their rating in a sunny hour, day, month or year."""
-    return len(panel_numbers(conn)) * PANEL_RATED_KW * FULL_SUN_HOURS[granularity]
+def system_floor_kwh(conn: sqlite3.Connection, range_kind: str) -> float:
+    """What all panels on the roof make at their rating in one sunny bucket of this kind of chart."""
+    return len(panel_numbers(conn)) * PANEL_RATED_KW * FULL_SUN_HOURS[range_kind]
 
 
 def panel_scale(conn: sqlite3.Connection, tz: ZoneInfo, now_ts: int) -> dict:

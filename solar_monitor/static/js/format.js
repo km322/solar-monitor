@@ -54,15 +54,6 @@ export function fmtWhen(ts, nowTs) {
   return `${fmtShortDay(new Date(ts * 1000))} at ${fmtTime(ts)}`;
 }
 
-/** "today at 5:40 AM", "yesterday at 5:40 AM", or "Tue, Dec 9 at 5:40 AM". */
-export function fmtRecent(ts, nowTs) {
-  if (isSameDay(ts, nowTs)) return `today at ${fmtTime(ts)}`;
-  const yesterday = new Date(nowTs * 1000);
-  yesterday.setDate(yesterday.getDate() - 1);
-  if (isSameDay(ts, yesterday.getTime() / 1000)) return `yesterday at ${fmtTime(ts)}`;
-  return `${new Date(ts * 1000).toLocaleDateString(LOCALE, { weekday: "short", month: "short", day: "numeric" })} at ${fmtTime(ts)}`;
-}
-
 /** "10:08 AM" on nowTs's day, "Nov 26, 10:08 AM" otherwise. */
 export function fmtSince(ts, nowTs) {
   if (isSameDay(ts, nowTs)) return fmtTime(ts);
@@ -78,10 +69,6 @@ export function median(list) {
 
 export function plural(n, one, many) {
   return n === 1 ? one : many;
-}
-
-export function localHour(ts) {
-  return new Date(ts * 1000).getHours();
 }
 
 /** Minutes since local midnight for a timestamp. */
@@ -101,11 +88,11 @@ export function minutesLabel(minutes) {
   return `${h % 12 || 12} ${h < 12 ? "AM" : "PM"}`;
 }
 
-/** "4-9 PM" (or "10 AM-2 PM" when the halves differ); joiner " to " gives "4 to 9 PM". */
-export function hourRange(startMin, endMin, joiner = "-") {
+/** "4-9 PM", or "10 AM-2 PM" when the halves differ. */
+export function hourRange(startMin, endMin) {
   const a = minutesLabel(startMin);
   const b = minutesLabel(endMin);
-  return `${a.slice(-2) === b.slice(-2) ? a.slice(0, -3) : a}${joiner}${b}`;
+  return `${a.slice(-2) === b.slice(-2) ? a.slice(0, -3) : a}-${b}`;
 }
 
 /** "2026-11-20" in the browser's local time. */
@@ -120,7 +107,7 @@ export const midDate = (bucket) => new Date(((bucket.start + bucket.end) / 2) * 
 export const RANGE_WORDS = {
   day: { piece: "hour", period: "day" },
   week: { piece: "day", period: "week" },
-  month: { piece: "day", period: "month" },
+  month: { piece: "week", period: "month" },
   year: { piece: "month", period: "year" },
   lifetime: { piece: "year", period: "year" },
 };

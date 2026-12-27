@@ -1,4 +1,4 @@
-"""Turn lifetime energy counters into energy per hour, day, month or year.
+"""Turn lifetime energy counters into energy per hour, day, week, month or year.
 
 Energy over a period is the change in a counter (lifetime kWh), so an outage loses only when the energy
 flowed, not how much:
@@ -169,8 +169,8 @@ def add_months(day: date, months: int) -> date:
 def make_buckets(range_kind: str, anchor: date, tz: ZoneInfo, first_year: int | None = None) -> list[Bucket]:
     """The buckets of the range that contains ``anchor``, in local time.
 
-    ``day`` gives hours, ``week`` (from Sunday) and ``month`` days, ``year`` months, and ``lifetime`` the
-    years from ``first_year`` to ``anchor``'s.
+    ``day`` gives hours, ``week`` days from Sunday, ``month`` those weeks cut at the month's ends, ``year``
+    months, and ``lifetime`` the years from ``first_year`` to ``anchor``'s.
     """
     if range_kind == "day":
         end = midnight(anchor + timedelta(days=1), tz)
@@ -182,23 +182,25 @@ def make_buckets(range_kind: str, anchor: date, tz: ZoneInfo, first_year: int | 
             t += 3600
         return buckets
     if range_kind == "week":
-        sunday = anchor - timedelta(days=(anchor.weekday() + 1) % 7)
-        days = [sunday + timedelta(days=i) for i in range(7)]
-        return [_day_bucket(day, tz, f"{day:%a}") for day in days]
+        days = [_sunday(anchor) + timedelta(days=i) for i in range(7)]
+        return [_days_bucket(day, day + timedelta(days=1), tz, f"{day:%a}") for day in days]
     if range_kind == "month":
-        first = anchor.replace(day=1)
-        days = [first + timedelta(days=i) for i in range((add_months(first, 1) - first).days)]
-        return [_day_bucket(day, tz, str(day.day)) for day in days]
+        buckets = []
+        first, following = anchor.replace(day=1), add_months(anchor, 1)
+        while first < following:
+            end = min(_sunday(first) + timedelta(days=7), following)
+            last = end - timedelta(days=1)
+            label = str(first.day) if first == last else f"{first.day}-{last.day}"
+            buckets.append(_days_bucket(first, end, tz, label))
+            first = end
+        return buckets
     if range_kind == "year":
         months = [date(anchor.year, month, 1) for month in range(1, 13)]
-        return [
-            Bucket(midnight(first, tz), midnight(add_months(first, 1), tz), first.strftime("%b"))
-            for first in months
-        ]
+        return [_days_bucket(first, add_months(first, 1), tz, f"{first:%b}") for first in months]
     if range_kind == "lifetime":
         start_year = min(first_year or anchor.year, anchor.year)
         return [
-            Bucket(midnight(date(year, 1, 1), tz), midnight(date(year + 1, 1, 1), tz), str(year))
+            _days_bucket(date(year, 1, 1), date(year + 1, 1, 1), tz, str(year))
             for year in range(start_year, anchor.year + 1)
         ]
     raise ValueError(f"unknown range {range_kind!r}")
@@ -206,29 +208,24 @@ def make_buckets(range_kind: str, anchor: date, tz: ZoneInfo, first_year: int | 
 
 def span_buckets(range_kind: str, first_day: date, last_day: date, tz: ZoneInfo) -> list[Bucket]:
     """The buckets ``make_buckets`` gives for every range from ``first_day``'s to ``last_day``'s, in turn."""
+    if range_kind == "lifetime":
+        return make_buckets("lifetime", last_day, tz, first_day.year)
     buckets: list[Bucket] = []
-    if range_kind == "day":
-        day = first_day
-        while day <= last_day:
-            buckets += make_buckets("day", day, tz)
-            day += timedelta(days=1)
-    elif range_kind == "month":
-        month = first_day.replace(day=1)
-        while month <= last_day:
-            buckets += make_buckets("month", month, tz)
-            month = add_months(month, 1)
-    elif range_kind == "year":
-        for year in range(first_day.year, last_day.year + 1):
-            buckets += make_buckets("year", date(year, 1, 1), tz)
-    elif range_kind == "lifetime":
-        buckets = make_buckets("lifetime", last_day, tz, first_day.year)
-    else:
-        raise ValueError(f"unknown span {range_kind!r}")
+    anchor = _sunday(first_day) if range_kind == "week" else first_day
+    while anchor <= last_day:
+        buckets += make_buckets(range_kind, anchor, tz)
+        anchor = shift_anchor(range_kind, anchor, 1)
     return buckets
 
 
-def _day_bucket(day: date, tz: ZoneInfo, label: str) -> Bucket:
-    return Bucket(midnight(day, tz), midnight(day + timedelta(days=1), tz), label)
+def _sunday(day: date) -> date:
+    """The Sunday that starts ``day``'s week."""
+    return day - timedelta(days=(day.weekday() + 1) % 7)
+
+
+def _days_bucket(first: date, end: date, tz: ZoneInfo, label: str) -> Bucket:
+    """The whole days from ``first`` up to, but without, ``end``."""
+    return Bucket(midnight(first, tz), midnight(end, tz), label)
 
 
 def shift_anchor(range_kind: str, anchor: date, steps: int) -> date:

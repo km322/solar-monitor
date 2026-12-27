@@ -1,9 +1,9 @@
 """Compare the board's energy math with the Python app's over made-up and random histories.
 
 ``make -C esp32/components/solar_core host`` builds the board's side. Both get every history and are asked at
-several moments for every hour, every day and every panel's days. The hours are compared with one pass of the
-Python app over all readings, because its day chart is less exact next to midnight. ``DESIGN.md`` section 1
-lists the faults where the energy may differ; the random histories stay clear of them.
+several moments for every hour, every day and every panel's days. Hours and days are compared with one pass of
+the Python app over all readings, because its day chart is less exact next to midnight. ``DESIGN.md`` section
+1 lists the faults where the energy may differ; the random histories stay clear of them.
 """
 
 import json
@@ -237,8 +237,8 @@ class Comparison:
                     self.expect(f"{place} {name}", value, found[name])
 
 
-def python_hours(python: PythonApp, first: date, last: date) -> list[dict]:
-    buckets = span_buckets("day", first, last, ZONE)
+def python_buckets(python: PythonApp, kind: str, first: date, last: date) -> list[dict]:
+    buckets = span_buckets(kind, first, last, ZONE)
     covered = fill_site_buckets(python.conn, buckets)
     return [
         {
@@ -261,10 +261,12 @@ def compare_answers(result: Comparison, python: PythonApp, board: Board, now: in
     def ask_board(path: str) -> dict:
         return json.loads(board.ask(now, path)[2])
 
-    hours = []
-    for number in range((today - first).days + 1):
-        hours += ask_board(f"/api/history?range=day&date={first + timedelta(days=number)}")["buckets"]
-    result.buckets(f"{asked}, hour", python_hours(python, first, today), hours)
+    days = [first + timedelta(days=number) for number in range((today - first).days + 1)]
+    sundays = sorted({day - timedelta(days=(day.weekday() + 1) % 7) for day in days})
+    for kind, starts in (("day", days), ("week", sundays)):
+        answers = [ask_board(f"/api/history?range={kind}&date={start}") for start in starts]
+        found = [bucket for answer in answers for bucket in answer["buckets"]]
+        result.buckets(f"{asked}, {kind}", python_buckets(python, kind, first, today), found)
     for kind in ("month", "year", "lifetime"):
         path = f"/api/history?range={kind}"
         expected, found = python.ask(now, path), ask_board(path)

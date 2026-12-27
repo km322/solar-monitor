@@ -15,7 +15,7 @@ You can save an unfinished roof and go on later. Its empty places are not kept.
 
 ## With a file
 
-1. Press **Download a file to start with** and open it in any spreadsheet program.
+1. Press **Download the file** and open it in any spreadsheet program.
 2. Move the serial numbers until they look like your roof, and save the file as CSV.
 3. Choose it in the editor. The app shows the roof it understood, and what to fix in which row.
 
@@ -33,7 +33,7 @@ In the rows below `Layout`, write the last characters of each serial number, eno
 
 ## Which panel is where?
 
-Every panel has a small box under it, the microinverter. Installers stick a label with each one's serial number on a paper map of the roof. If you don't have the map, ask your installer or SunStrong support for it. The app lists the same numbers under **Troubleshoot > Show all panels**.
+Every panel has a small box under it, the microinverter. Installers stick a label with each one's serial number on a paper map of the roof. If you don't have the map, ask your installer or SunStrong support for it. The app lists the same numbers under **Troubleshoot > Connection test > Show all panels**.
 
 Without a map, place the panels as well as you can and swap them later.
 

@@ -85,7 +85,7 @@ void test_everything_works() {
                        R"~("panels", "rows": [{"number": 1, "serial": "E00000000000001", "watts": 381.52, )~"
                        R"~("lifetime_kwh": 5279.367676, "temp_c": 56.0, "last_report": 1794476700, "older": false}, )~"
                        R"~({"number": 2, )~");
-    expect_has(answer, R"~("older": false}], "total_w": 764.66}]}], "ran_at": 1794476746, "seconds": 0.7, )~"
+    expect_has(answer, R"~("older": false}], "total_w": 764.66}]}], "ran_at": 1794476746, )~"
                        R"~("practice": false, "failures": 0, "warnings": 0, "finished": true, "tips": [], "logger": )~"
                        R"~({"running": true, "address": "192.168.1.50", "failures_in_a_row": 0, "polls": )~"
                        R"~({"ts": 1794476745, "ok": true, "error": null, "last_good": 1794476745}, )~"
@@ -243,7 +243,7 @@ void test_logger_status() {
                R"~("failures_in_a_row": 1, "polls": {"ts": 1794476745, "ok": false, "error": )~"
                R"~("PVSUnreachable: could not talk to the PVS at 192.168.1.50", "last_good": null}, )~"
                R"~("home_below_zero": {"count": 3, "lowest_kw": -0.25, "last_ts": 1794476685, "days": 7, )~"
-               R"~("explanation": "A home can't use less than nothing)~");
+               R"~("explanation": "A sensor is reading wrong)~");
     EXPECT(world.history.below_zero_since == world.clock.time - 7 * 86'400);
 }
 

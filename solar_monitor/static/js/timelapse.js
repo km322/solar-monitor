@@ -35,8 +35,11 @@ export function daySteps({ panels, frames }) {
   return steps;
 }
 
-/** The step at a time, else the last one. */
-export const stepAt = (steps, t) => steps.find((step) => step.t === t) || steps.at(-1);
+/** The step at a time, if there is one. */
+export const stepAt = (steps, t) => steps.find((step) => step.t === t);
+
+/** The step with the most power. */
+export const strongestStep = (steps) => steps.reduce((best, step) => (step.power_w > best.power_w ? step : best));
 
 /** How far into the day a step is, in percent. */
 const share = (steps, index) => (100 * index) / Math.max(1, steps.length - 1);

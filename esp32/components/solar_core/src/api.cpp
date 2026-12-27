@@ -30,9 +30,9 @@ bool reads_below_zero(std::optional<Micro> home_kw) { return home_kw && *home_kw
 const char* status_sentence(bool producing, std::optional<Micro> grid, std::optional<Micro> home) {
     if (reads_below_zero(home)) {
         return producing ? "Your panels are producing power. "
-                           "The home and grid readings look wrong right now (see the warning above)."
+                           "The home and grid readings look wrong right now (see the warning below)."
                          : "Your panels are resting. "
-                           "The home and grid readings look wrong right now (see the warning above).";
+                           "The home and grid readings look wrong right now (see the warning below).";
     }
     if (producing) {
         if (!grid) return "Your panels are producing power.";
@@ -78,7 +78,8 @@ void write_home_alert(Json& json, const ApiContext& context, bool now) {
     }
     json.begin_object();
     json.key("now").boolean(now);
-    write_below_zero(json, *below);
+    json.key("count").integer(below->count);
+    json.key("days").integer(kBelowZeroDays);
     json.end_object();
 }
 
@@ -138,9 +139,12 @@ Date shift_anchor(Range range, Date anchor, int steps) {
 }
 
 Date next_bucket(Range range, Date date) {
-    if (range == Range::kYear) return add_months(date, 1);
-    if (range == Range::kLifetime) return add_months(date, 12);
-    return add_days(date, 1);
+    switch (range) {
+        case Range::kMonth: return std::min(add_days(date, 7 - weekday(date)), add_months(date, 1));
+        case Range::kYear: return add_months(date, 1);
+        case Range::kLifetime: return add_months(date, 12);
+        default: return add_days(date, 1);
+    }
 }
 
 Title range_title(Range range, Date anchor, const Span& span) {
@@ -164,11 +168,17 @@ Title range_title(Range range, Date anchor, const Span& span) {
     return Title(text);
 }
 
-Text<8> bucket_label(Range range, Date date) {
-    if (range == Range::kWeek) return Text<8>(weekday_name(weekday(date)).substr(0, 3));
-    if (range == Range::kYear) return Text<8>(month_name(date.month).substr(0, 3));
+Text<8> bucket_label(Range range, Date first, Date last) {
+    if (range == Range::kWeek) return Text<8>(weekday_name(weekday(first)).substr(0, 3));
+    if (range == Range::kYear) return Text<8>(month_name(first.month).substr(0, 3));
     char text[8];
-    std::snprintf(text, sizeof text, "%d", range == Range::kMonth ? date.day : date.year);
+    if (range == Range::kLifetime) {
+        std::snprintf(text, sizeof text, "%d", first.year);
+    } else if (first == last) {
+        std::snprintf(text, sizeof text, "%d", first.day);
+    } else {
+        std::snprintf(text, sizeof text, "%d-%d", first.day, last.day);
+    }
     return Text<8>(text);
 }
 
@@ -199,8 +209,8 @@ void write_bucket(Json& json, const HistoryReader& history, Time start, Time end
 int full_sun_hours(Range range) {
     switch (range) {
         case Range::kDay: return 1;
-        case Range::kWeek:
-        case Range::kMonth: return kSunnyDayHours;
+        case Range::kWeek: return kSunnyDayHours;
+        case Range::kMonth: return kSunnyDayHours * 7;
         case Range::kYear: return kSunnyDayHours * 31;
         case Range::kLifetime: break;
     }
@@ -209,15 +219,14 @@ int full_sun_hours(Range range) {
 
 std::optional<Micro> best_bucket(const ApiContext& context, Range range, Date from, Date today) {
     const TimeZone& zone = context.zone;
-    if (range == Range::kDay) {
-        return context.history.peaks(zone.midnight(from), zone.midnight(add_days(today, 1))).hour;
-    }
-    if (range == Range::kWeek || range == Range::kMonth) {
-        return context.history.peaks(zone.midnight(add_months(from, 0)), zone.midnight(add_days(today, 1))).day;
+    Date date = span_of(range, from, from).first;
+    Time start = zone.midnight(date);
+    if (range == Range::kDay || range == Range::kWeek) {
+        const Peaks peaks = context.history.peaks(start, zone.midnight(add_days(today, 1)));
+        return range == Range::kDay ? peaks.hour : peaks.day;
     }
     std::optional<Micro> best;
-    Time start = zone.midnight({from.year, 1, 1});
-    for (Date date{from.year, 1, 1}; date.year <= today.year;) {
+    while (!(today < date)) {
         date = next_bucket(range, date);
         const Time end = zone.midnight(date);
         const Energy energy = context.history.energy(start, end);
@@ -402,8 +411,8 @@ void write_now(Json& json, const ApiContext& context) {
     } else {
         write_no_power(json, "offline",
                        age > kPowerCycleHintSeconds
-                           ? "Still no connection after a day. Restarting the solar monitoring box often fixes this: "
-                             "switch its breaker off for 10 seconds, then back on."
+                           ? "This often helps: switch the solar monitoring box's breaker off for 30 seconds, then "
+                             "back on."
                            : nullptr);
     }
     Totals today;
@@ -464,8 +473,9 @@ void write_history(Json& json, const ApiContext& context, const HistoryQuery& qu
         }
     } else {
         for (Date date = span.first; date < span.end;) {
-            const Text<8> label = bucket_label(range, date);
-            date = next_bucket(range, date);
+            const Date next = next_bucket(range, date);
+            const Text<8> label = bucket_label(range, date, add_days(next, -1));
+            date = next;
             const Time end = zone.midnight(date);
             write_bucket(json, context.history, start, end, label, totals);
             start = end;
@@ -559,13 +569,6 @@ void write_panel(Json& json, const ApiContext& context, const PanelInfo& panel) 
     json.key("dc_volts").number(panel.last.dc_volts10, 1);
     json.end_object();
     json.end_object();
-}
-
-void write_below_zero(Json& json, const BelowZero& below) {
-    json.key("count").integer(below.count);
-    json.key("lowest_kw").micro(below.lowest_kw);
-    json.key("last_ts").integer(below.last);
-    json.key("days").integer(kBelowZeroDays);
 }
 
 void write_panel_scale(Json& json, const ApiContext& context) {

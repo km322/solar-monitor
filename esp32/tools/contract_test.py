@@ -902,14 +902,10 @@ def full_rings() -> Problems:
         c.skip(f"{day} 11:50", step=6 * 3600)
         c.polls(3)
     c.run(c.now + 86400)
-    first = c.answer("/api/history?range=lifetime")["buckets"][0]["start"]
-    kept = next(
-        bucket["start"]
-        for month in c.answer(f"/api/history?range=year&date={c.day(first)}")["buckets"]
-        if month["has_data"]
-        for bucket in c.answer(f"/api/history?range=month&date={c.day(month['start'])}")["buckets"]
-        if bucket["has_data"]
-    )
+    kept = c.now
+    for kind in ("lifetime", "year", "month", "week"):
+        buckets = c.answer(f"/api/history?range={kind}&date={c.day(kept)}")["buckets"]
+        kept = next(bucket["start"] for bucket in buckets if bucket["has_data"])
     c.expect(c.first + 365 * 86400 < kept < c.now - 3 * 365 * 86400, True, "the first day moved on")
     before = c.python.conn.execute("SELECT MAX(ts) FROM site WHERE ts < ?", (kept,)).fetchone()[0]
     c.python.conn.execute("DELETE FROM site WHERE ts < ?", (before,))
@@ -938,7 +934,7 @@ def another_time_zone(zone: str) -> Problems:
     best_day = c.answer("/api/history?range=week")["scale"]
 
     def keep_best_day(answer: dict) -> None:
-        if answer.get("range") in ("week", "month"):
+        if answer.get("range") == "week":
             answer["scale"] = best_day
 
     c.compare("/api/history?range=week")

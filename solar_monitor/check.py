@@ -52,10 +52,8 @@ STALE_SECONDS = 15 * 60
 PRACTICE_NIGHT_SECONDS = 4 * 3600
 METER_SUFFIX = {"production": "p", "consumption": "c"}
 HOME_BELOW_ZERO_EXPLANATION = (
-    "A home can't use less than nothing, so a sensor is reading wrong. This usually means a "
-    "current sensor on the PVS is reading backwards, often while something big like the car "
-    "charger runs. The Home and Grid numbers are off while it happens; PG&E's own meter and "
-    "your bill are not affected."
+    "A sensor is reading wrong. Usually it reads backwards, often while the car charger runs. "
+    "The Home and Grid numbers are wrong while it happens. Your bill is not affected."
 )
 
 GUEST_NETWORK_HELP = """\
@@ -484,7 +482,6 @@ def diagnose(
     With ``practice`` it tests the practice PVS. ``finished`` is whether every step ran. ``logger``
     is the running logger, or None.
     """
-    started = time.monotonic()
     report = Report(echo=False)
     with ExitStack() as stack:
         host, serial, mac = settings.host, settings.serial, settings.mac
@@ -501,7 +498,6 @@ def diagnose(
             readings = {}
     return {
         "ran_at": int(clock()),
-        "seconds": round(time.monotonic() - started, 1),
         "practice": practice,
         "failures": report.failures,
         "warnings": report.warnings,

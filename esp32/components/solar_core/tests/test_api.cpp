@@ -91,7 +91,7 @@ void test_now_gets_old() {
     EXPECT(has(after(1'200), R"("state": "resting")"));
     EXPECT(has(after(1'201), R"("state": "offline", "message": null)"));
     EXPECT(has(after(86'400), R"("message": null)"));
-    EXPECT(has(after(86'401), "switch its breaker off for 10 seconds"));
+    EXPECT(has(after(86'401), "breaker off for 30 seconds"));
 }
 
 void test_day_with_25_hours() {
@@ -119,6 +119,34 @@ void test_titles_and_neighbours() {
                                                       R"("next": "2026-11-01")"));
     EXPECT(has(answer(Range::kYear, kToday), R"("title": "2026", "prev": null, "next": null)"));
     EXPECT(has(answer(Range::kLifetime, kToday), R"("title": "Since the logger started", "prev": null, "next": null)"));
+}
+
+void test_months_by_week() {
+    FakeHistory history = history_with_a_reading();
+    const auto month = [&](Date anchor) {
+        return json_text([&](Json& json) { write_history(json, context(history), {Range::kMonth, anchor}); });
+    };
+    const auto weeks = [&](Date anchor) {
+        const std::string text = month(anchor);
+        const std::string_view key = R"("label": ")";
+        std::string labels;
+        for (size_t at = text.find(key); at != std::string::npos; at = text.find(key, at + 1)) {
+            const size_t from = at + key.size();
+            labels += text.substr(from, text.find('"', from) - from) + " ";
+        }
+        return labels;
+    };
+    EXPECT(weeks({2026, 8, 1}) == "1 2-8 9-15 16-22 23-29 30-31 ");
+    EXPECT(weeks({2026, 2, 14}) == "1-7 8-14 15-21 22-28 ");
+    EXPECT(weeks({2026, 12, 31}) == "1-5 6-12 13-19 20-26 27-31 ");
+    const std::string clocks_back = month(kToday);
+    EXPECT(has(clocks_back, R"("label": "1-7", "start": 1793516400, "end": 1794124800, "production": 169.0)"));
+    EXPECT(has(clocks_back, R"("totals": {"production": 721.0)"));
+    EXPECT(has(clocks_back, R"("scale": {"max_kwh": 338.0})"));
+    for (int i = 0; i < 25; ++i) history.panels.push_back({});
+    EXPECT(has(month(kToday), R"("scale": {"max_kwh": 338.0})"));
+    history.panels.push_back({});
+    EXPECT(has(month(kToday), R"("scale": {"max_kwh": 349.44})"));
 }
 
 void test_panels() {
@@ -170,6 +198,7 @@ int main() {
     test_now_gets_old();
     test_day_with_25_hours();
     test_titles_and_neighbours();
+    test_months_by_week();
     test_panels();
     test_panel_detail();
 }

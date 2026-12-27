@@ -4,7 +4,7 @@ export const state = {
   view: "home",
   range: "day",
   anchor: null,
-  metric: "today",
+  metric: "power",
   histMode: "energy",
   now: null,
   /** The newest live reading and receivedAt (this browser's clock, ms), or null. live.js says whether it still counts. */

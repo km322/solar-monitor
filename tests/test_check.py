@@ -304,7 +304,7 @@ class DiagnoseTests(unittest.TestCase):
                 "explanation": check.HOME_BELOW_ZERO_EXPLANATION,
             },
         )
-        self.assertIn("reading backwards", status["explanation"])
+        self.assertIn("reads backwards", status["explanation"])
 
     def test_live_home_usage_below_zero_is_a_warning_with_the_reason(self):
         with MockPVS() as pvs:

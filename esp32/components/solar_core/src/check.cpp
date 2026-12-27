@@ -21,9 +21,8 @@ constexpr char kGuestNetworkHelp[] =
     "GHz, so turn on your router's 2.4 GHz or \"legacy devices\" option if it cannot find the network). Then run "
     "this test again.";
 constexpr char kHomeBelowZeroExplanation[] =
-    "A home can't use less than nothing, so a sensor is reading wrong. This usually means a current sensor on the "
-    "PVS is reading backwards, often while something big like the car charger runs. The Home and Grid numbers are "
-    "off while it happens; PG&E's own meter and your bill are not affected.";
+    "A sensor is reading wrong. Usually it reads backwards, often while the car charger runs. The Home and Grid "
+    "numbers are wrong while it happens. Your bill is not affected.";
 constexpr const char* kTips[] = {
     "To change the Wi-Fi network, the PVS serial number or the PVS address, hold the board's BOOT button for 5 "
     "seconds and join its own Wi-Fi network, \"Solar Monitor setup\".",
@@ -476,7 +475,10 @@ void write_logger(const CheckTools& tools, Json& json, Time now) {
     json.key("home_below_zero");
     if (below_zero) {
         json.begin_object();
-        write_below_zero(json, *below_zero);
+        json.key("count").integer(below_zero->count);
+        json.key("lowest_kw").micro(below_zero->lowest_kw);
+        json.key("last_ts").integer(below_zero->last);
+        json.key("days").integer(kBelowZeroDays);
         json.key("explanation").string(kHomeBelowZeroExplanation).end_object();
     } else {
         json.null();
@@ -487,7 +489,6 @@ void write_logger(const CheckTools& tools, Json& json, Time now) {
 }
 
 void run_check(const CheckTools& tools, Json& json) {
-    const uint64_t started_ms = tools.clock.uptime_ms();
     json.begin_object();
     Report report(json);
     const bool finished = Check(tools, report).run();
@@ -496,9 +497,7 @@ void run_check(const CheckTools& tools, Json& json) {
     tools.client.use(tools.logger.host(), tools.serial);
 
     const Time now = tools.clock.now();
-    const auto spent_ms = static_cast<int64_t>(tools.clock.uptime_ms() - started_ms);
     json.key("ran_at").integer(now);
-    json.key("seconds").number(python_round(spent_ms, 3, 1), 1);
     json.key("practice").boolean(false);
     json.key("failures").integer(report.failures());
     json.key("warnings").integer(report.warnings());

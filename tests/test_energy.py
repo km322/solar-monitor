@@ -6,6 +6,7 @@ import unittest
 from datetime import date, timedelta
 
 from solar_monitor.energy import (
+    RANGES,
     SITE_MAX_KW,
     Bucket,
     add_months,
@@ -212,8 +213,25 @@ class BucketTests(unittest.TestCase):
         for day in (date(2026, 11, 22), date(2026, 11, 28)):
             self.assertEqual(make_buckets("week", day, LA), week, day)
 
-    def test_month_and_year(self):
-        self.assertEqual(len(make_buckets("month", date(2026, 2, 14), LA)), 28)
+    def test_month_has_its_weeks_from_sunday(self):
+        for anchor, labels in (
+            (date(2026, 12, 26), ["1-5", "6-12", "13-19", "20-26", "27-31"]),
+            (date(2026, 8, 31), ["1", "2-8", "9-15", "16-22", "23-29", "30-31"]),
+            (date(2026, 2, 14), ["1-7", "8-14", "15-21", "22-28"]),
+            (date(2026, 5, 1), ["1-2", "3-9", "10-16", "17-23", "24-30", "31"]),
+        ):
+            with self.subTest(anchor=anchor):
+                weeks = make_buckets("month", anchor, LA)
+                self.assertEqual([b.label for b in weeks], labels)
+                self.assertEqual(weeks[0].start, midnight(anchor.replace(day=1), LA))
+                self.assertEqual(weeks[-1].end, midnight(add_months(anchor, 1), LA))
+
+    def test_a_week_with_a_clock_change_has_an_hour_less_or_more(self):
+        for anchor, hours in ((date(2026, 3, 9), 167), (date(2026, 11, 2), 169)):
+            week = next(b for b in make_buckets("month", anchor, LA) if b.end > midnight(anchor, LA))
+            self.assertEqual(week.end - week.start, hours * 3600)
+
+    def test_year_has_its_months(self):
         year = make_buckets("year", date(2026, 5, 1), LA)
         self.assertEqual([b.label for b in year][:3], ["Jan", "Feb", "Mar"])
         self.assertEqual(year[0].end, year[1].start)
@@ -271,6 +289,12 @@ class SpanBucketTests(unittest.TestCase):
             while day <= last:
                 buckets += make_buckets("day", day, LA)
                 day += timedelta(days=1)
+        elif range_kind == "week":
+            end = midnight(last, LA)
+            day = first
+            while not buckets or buckets[-1].end <= end:
+                buckets += make_buckets("week", day, LA)
+                day += timedelta(days=7)
         elif range_kind == "month":
             month = first.replace(day=1)
             while month <= last:
@@ -284,7 +308,7 @@ class SpanBucketTests(unittest.TestCase):
         return buckets
 
     def test_matches_one_range_at_a_time_across_daylight_saving(self):
-        for range_kind in ("day", "month", "year", "lifetime"):
+        for range_kind in RANGES:
             for first, last in self.SPANS:
                 with self.subTest(range_kind=range_kind, first=first, last=last):
                     self.assertEqual(
@@ -293,7 +317,7 @@ class SpanBucketTests(unittest.TestCase):
 
     def test_spans_are_contiguous_and_cover_the_days(self):
         first, last = date(2025, 10, 28), date(2026, 3, 10)
-        for range_kind in ("day", "month", "year", "lifetime"):
+        for range_kind in RANGES:
             with self.subTest(range_kind=range_kind):
                 parts = span_buckets(range_kind, first, last, LA)
                 self.assertLessEqual(parts[0].start, midnight(first, LA))
@@ -308,7 +332,7 @@ class SpanBucketTests(unittest.TestCase):
 
     def test_unknown_span(self):
         with self.assertRaises(ValueError):
-            span_buckets("week", date(2026, 3, 7), date(2026, 3, 9), LA)
+            span_buckets("decade", date(2026, 3, 7), date(2026, 3, 9), LA)
 
 
 if __name__ == "__main__":

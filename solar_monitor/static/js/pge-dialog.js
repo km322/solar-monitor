@@ -7,20 +7,20 @@ import { $, el, icon, setChildren } from "./dom.js";
 import { LOCALE, fmtFullDay, fmtKwh, fmtMoney, fmtShortDay, fmtWhen, hourRange, isNum, isZeroPrecise, minutesOfDay, parseLocalDate, plural } from "./format.js";
 import { statusWarnings } from "./pge-warnings.js";
 import { getJSON, postJSON, serverNow } from "./state.js";
-import { closeOnOutsideClick, dialogSection, loadingView, readings, verdictCard } from "./ui.js";
+import { closeOnOutsideClick, loadingView, readings, setDialogStatus, verdictCard } from "./ui.js";
 
 const dialog = $("pge-dialog");
 /** While a pull that was started elsewhere runs, look again this often, for about 4 minutes. */
 const POLL_MS = 3000;
 const POLL_LIMIT = 80;
-/** The title and the note that each request shows while it waits. */
+/** What each request shows while it waits. */
 const LOADING = {
-  open: ["Loading", ""],
-  pull: ["Pulling from PG&E", "Signing in to PG&E and downloading your hourly meter data. This can take up to a minute."],
-  full: ["Pulling all historical data", "Signing in to PG&E and downloading every hour of meter data it has. This can take up to a minute."],
-  wait: ["Pulling from PG&E", "A pull from PG&E is already running. This can take up to a minute."],
-  option: ["Asking PG&E to send a code", "This takes a few seconds."],
-  code: ["Checking the code", "Then downloading your hourly meter data from PG&E. This can take up to a minute."],
+  open: "Loading",
+  pull: "Pulling from PG&E",
+  full: "Pulling all historical data",
+  wait: "A pull from PG&E is already running",
+  option: "Asking PG&E to send a code",
+  code: "Checking the code",
 };
 let pgeRequest = 0;
 let pollTimer = null;
@@ -94,15 +94,10 @@ function waitForPull(id, polls) {
   pollTimer = setTimeout(() => answer(id, "open", getReport, polls + 1), POLL_MS);
 }
 
-function setStatus(text, title = null) {
-  setChildren($("pg-status"), [el("span", { text }), title ? el("span", { className: "sr-only", text: `: ${title}` }) : null]);
-}
-
 function showLoading(kind) {
-  const [title, note] = LOADING[kind];
   $("pg-body").setAttribute("aria-busy", "true");
-  setStatus(`${title}...`);
-  setChildren($("pg-body"), [loadingView(title, note)]);
+  setDialogStatus("pg-status", `${LOADING[kind]}...`);
+  setChildren($("pg-body"), [loadingView(LOADING[kind], kind !== "open")]);
 }
 
 /** Try again repeats only a pull. Anything else starts over from where the check stands, so no code is sent twice. */
@@ -127,7 +122,7 @@ function showError(error, kind) {
     text = "The solar computer did not answer. Check that it is on and connected to the Wi-Fi, then try again.";
   }
   const retry = (!(status >= 400 && status < 500) && { pull, full: pullAll }[kind]) || open;
-  setStatus(title);
+  setDialogStatus("pg-status", title);
   setChildren($("pg-body"), [
     verdictCard("fail", title, text),
     el("div", { className: "cd-foot" }, [
@@ -147,12 +142,12 @@ function warnBlock(title, text, note = null) {
 /** Asks where PG&E should send the code. top: a node to show first, or null. */
 function renderChoose(status, top) {
   const { options } = status;
-  setStatus("PG&E wants a sign-in code");
+  setDialogStatus("pg-status", "PG&E wants a sign-in code");
   if (!options.length) {
     setChildren($("pg-body"), [
       top,
       verdictCard("none", "PG&E wants to confirm it's you", "But it didn't say where it can send a code. Try again in a few minutes.", { mark: "lock" }),
-      foot(status, serverNow()),
+      foot(status),
     ]);
     return;
   }
@@ -175,10 +170,10 @@ function renderChoose(status, top) {
 
 /**
  * The form for the code. problem: why the last one was not accepted, or null. Pulling again starts the sign-in over with a
- * new code; the server's messages name that button.
+ * new code.
  */
 function renderCode(problem, top = null) {
-  setStatus("Waiting for the code from PG&E");
+  setDialogStatus("pg-status", "Waiting for the code from PG&E");
   const input = el("input", {
     id: "pg-code",
     className: "pg-code-input",
@@ -202,19 +197,17 @@ function renderCode(problem, top = null) {
       },
     },
     [
-      el("label", { className: "pg-code-label", for: "pg-code", text: "Enter the code PG&E sent" }),
+      el("label", { className: "pg-code-label", for: "pg-code", text: "Code" }),
       el("div", { className: "pg-code-row" }, [input, el("button", { type: "submit", className: "btn", text: "Submit" })]),
     ]
   );
   setChildren($("pg-body"), [
     top,
-    verdictCard("none", "PG&E sent you a code", "Look for an email or text message from PG&E with a short number in it.", { mark: "lock" }),
+    verdictCard("none", "PG&E sent you a code", "Check your email or texts.", { mark: "lock" }),
     problem ? warnBlock("Code not accepted", problem) : null,
     form,
-    el("p", { className: "cd-note pg-later", text: "You won't need a code again for about 6 months." }),
     el("div", { className: "cd-foot" }, [
-      el("p", { className: "cd-took", text: "No code after a few minutes? Get a new one." }),
-      el("button", { type: "button", className: "btn btn-quiet", onclick: pull }, [icon("refresh"), el("span", { text: "Pull from PG&E now" })]),
+      el("button", { type: "button", className: "btn btn-quiet", onclick: pull }, [icon("refresh"), el("span", { text: "Get a new code" })]),
     ]),
   ]);
   input.focus();
@@ -267,16 +260,16 @@ function verdict(report) {
   if (!summary) {
     if (status.problem) return ["none", "Not checked yet", "The check can't run until the problem above is fixed."];
     if (isNum(status.last_sync)) {
-      return ["none", "No hourly data from PG&E yet", "PG&E hasn't published hourly meter data for these days yet. It is usually 1 to 2 days behind, so check again tomorrow."];
+      return ["none", "No hourly data from PG&E yet", "PG&E is usually 1 to 2 days behind. Check again tomorrow."];
     }
-    return ["none", "Not checked yet", "Press Pull from PG&E now to download PG&E's hourly meter data and compare it with the PVS."];
+    return ["none", "Not checked yet", "Press Pull from PG&E now to compare its meter with the PVS."];
   }
   const { flagged } = summary;
   if (flagged > 0) {
     const reversed = report.flagged.some((hour) => hour.kind === "reversed");
     const text = reversed
-      ? "In some of them the PVS has the power going the wrong way. A current sensor that reads backwards does this."
-      : "The PVS reading is off for these hours. They are listed below.";
+      ? "The PVS has power going the wrong way. A sensor that reads backwards does this."
+      : "PG&E's meter is the one on your bill, so the PVS is off.";
     return ["warn", `${flagged} ${plural(flagged, "hour doesn't", "hours don't")} match PG&E`, text];
   }
   const checked = checkedHours(summary);
@@ -286,120 +279,73 @@ function verdict(report) {
   const when = checkedWhen(report.days);
   let text = checked === 1 ? `The one hour checked${when} matches.` : `All ${checked} hours checked${when} match.`;
   const unchecked = summary.no_pvs + summary.estimated;
-  if (unchecked) {
-    text += ` ${unchecked} more ${plural(unchecked, "hour", "hours")} from PG&E couldn't be checked, because the PVS has no reading of its own for ${plural(unchecked, "it", "them")}.`;
-  }
+  if (unchecked) text += ` ${unchecked} more couldn't be checked.`;
   return ["ok", "PG&E's meter and the PVS agree", text];
 }
 
 /** The comparison. top: a node to show first, or null. */
 function renderReport(report, top) {
-  const { status, summary, days, flagged } = report;
+  const { status, summary, flagged } = report;
   const nowTs = serverNow();
   const [kind, title, text] = verdict(report);
-  setStatus(isNum(status.last_sync) ? `Last pulled ${fmtWhen(status.last_sync, nowTs)}` : "Not pulled from PG&E yet", title);
+  setDialogStatus("pg-status", title, isNum(status.last_sync) ? `Last pulled ${fmtWhen(status.last_sync, nowTs)}` : "");
   setChildren($("pg-body"), [
     top,
     ...statusWarnings(status, nowTs).map((warning) => warnBlock(warning.title, warning.text, warning.note)),
     verdictCard(kind, title, text),
-    explanation(report),
-    summary ? summarySection(report) : null,
-    days.length ? daysSection(days) : null,
     flagged.length ? flaggedSection(report) : null,
+    summary ? daysSection(report) : null,
     status.problem ? null : allDataSection(report),
-    foot(status, nowTs),
+    foot(status),
   ]);
 }
 
-function explanation(report) {
-  return dialogSection("What this checks", [
-    el(
-      "ul",
-      { className: "cd-tips" },
-      [
-        "PG&E's meter records how much power your home takes from the grid or sends to it, hour by hour. This compares each hour with what the PVS measured.",
-        `An hour counts as off when the two differ by more than ${fmtKwh(report.tolerance_kwh)} kWh or ${report.tolerance_pct}%, whichever is bigger.`,
-        "PG&E's data is 1 to 2 days behind, so the last day or two aren't here yet.",
-        "PG&E's meter is the one on the bill, so when they disagree, the PVS reading is the one that's off.",
-      ].map((text) => el("li", { text }))
-    ),
-  ]);
-}
-
-/** The kWh add up only the hours checked, and are null, not 0, when there are none. */
-function summarySection({ summary, status }) {
-  const count = (n) => `${n} ${plural(n, "hour", "hours")}`;
-  const facts = [
+/** The kWh and the costs add up only the hours checked, and are null, not 0, when there are none. */
+function summaryFacts(summary) {
+  const unchecked = summary.no_pvs + summary.estimated;
+  return [
     ["Hours checked", String(checkedHours(summary))],
-    ["Hours that match", String(summary.matched)],
     ["Hours off", String(summary.flagged)],
-    summary.no_pvs ? ["No PVS reading", count(summary.no_pvs)] : null,
-    summary.estimated ? ["Skipped, gap in PVS data", count(summary.estimated)] : null,
+    unchecked ? ["Not checked", `${unchecked} ${plural(unchecked, "hour", "hours")}, not counted here`] : null,
     ["Dates", dateRange(new Date(summary.first * 1000), new Date(summary.last * 1000))],
-    ["Latest PG&E hour", hourLabel(summary.last)],
-    isNum(summary.pge_net) ? ["PG&E's meter, hours checked", gridWords(summary.pge_net, "net ")] : null,
-    isNum(summary.pvs_net) ? ["The PVS, hours checked", gridWords(summary.pvs_net, "net ")] : null,
+    isNum(summary.pge_net) ? ["PG&E's meter", gridWords(summary.pge_net, "net ")] : null,
+    isNum(summary.pvs_net) ? ["The PVS", gridWords(summary.pvs_net, "net ")] : null,
     isNum(summary.pge_cost) ? ["PG&E's cost", fmtMoney(summary.pge_cost)] : null,
-    isNum(summary.app_cost) ? ["This app's estimate", fmtMoney(summary.app_cost)] : null,
-    status.account ? ["Signed in to", `PG&E, ${status.account}`] : null,
-  ];
-  const costs = isNum(summary.pge_cost) || isNum(summary.app_cost);
-  return dialogSection("Summary", [
-    readings(facts.filter(Boolean)),
-    costs ? el("p", { className: "cd-note", text: "Costs are shown for reference; a minus amount is a credit. Only kWh are checked." }) : null,
-  ]);
+    isNum(summary.app_cost) ? ["App estimate", fmtMoney(summary.app_cost)] : null,
+  ].filter(Boolean);
 }
 
-function daysSection(days) {
+function daysSection({ summary, days }) {
   const costs = days.some((day) => isNum(day.pge_cost) || isNum(day.app_cost));
   const cell = (text, className = null) => el("td", { className, text });
-  const head = ["Day", "Hours checked", "PG&E kWh", "PVS kWh", "Difference", "Hours off", costs ? "PG&E cost" : null, costs ? "App estimate" : null];
-  const rows = days.map((day) => {
-    const checked = checkedHours(day);
-    return el("tr", { className: day.flagged ? "pg-day-off" : null }, [
+  const head = ["Day", "PG&E kWh", "PVS kWh", "Difference", "Hours off", ...(costs ? ["PG&E cost", "App estimate"] : [])];
+  const rows = days.map((day) =>
+    el("tr", { className: day.flagged ? "pg-day-off" : null }, [
       el("th", { scope: "row" }, [
         el("span", { className: "pg-day", text: weekDay(parseLocalDate(day.date)) }),
         day.no_pvs ? el("span", { className: "cd-serial", text: `No PVS reading for ${day.no_pvs} ${plural(day.no_pvs, "hour", "hours")}` }) : null,
         day.estimated ? el("span", { className: "cd-serial", text: `Gap in PVS data for ${day.estimated} ${plural(day.estimated, "hour", "hours")}` }) : null,
       ]),
-      cell(checked === day.hours ? String(checked) : `${checked} of ${day.hours}`),
       cell(fmtKwh(day.pge_net)),
       cell(fmtKwh(day.pvs_net)),
       cell(signedKwh(day.diff)),
       cell(String(day.flagged), day.flagged ? "pg-off" : null),
       costs ? cell(fmtMoney(day.pge_cost)) : null,
       costs ? cell(fmtMoney(day.app_cost)) : null,
-    ]);
-  });
+    ])
+  );
   const table = el("table", { className: "pg-days" }, [
-    el("thead", {}, el("tr", {}, head.filter((text) => text !== null).map((text) => el("th", { scope: "col", text })))),
+    el("thead", {}, el("tr", {}, head.map((text) => el("th", { scope: "col", text })))),
     el("tbody", {}, rows),
   ]);
-  return dialogSection("Day by day", [
-    el("p", {
-      className: "cd-note",
-      text: "The kWh add up only the hours checked. Positive numbers are power taken from the grid, negative numbers are power sent to it. Difference is the PVS minus PG&E.",
-    }),
-    el("div", { className: "pg-table" }, [table]),
+  return el("details", { className: "table-view pg-details" }, [
+    el("summary", { text: "Day by day" }),
+    el("div", {}, [
+      readings(summaryFacts(summary)),
+      el("p", { className: "cd-note", text: "PG&E's data is 1 to 2 days behind. Minus means sent to the grid. Difference is the PVS minus PG&E." }),
+      el("div", { className: "pg-table" }, [table]),
+    ]),
   ]);
-}
-
-/** Why an hour is off, in words. Net amounts count power from the grid, so while power goes out a higher one is less. */
-function why(hour) {
-  if (hour.kind === "reversed") {
-    const pgeIn = hour.pge_net > 0;
-    const pge = pgeIn ? "coming in from" : "going out to";
-    const pvs = pgeIn ? "going out" : "coming in";
-    return `PG&E's meter shows power ${pge} the grid, but the PVS counted it as ${pvs}. A current sensor that reads backwards does this.`;
-  }
-  const amount = `${fmtKwh(Math.abs(hour.diff))} kWh`;
-  if (hour.pge_net >= 0 && hour.pvs_net >= 0) {
-    return `The PVS counted ${amount} ${hour.diff > 0 ? "more" : "less"} coming in from the grid than PG&E's meter did.`;
-  }
-  if (hour.pge_net <= 0 && hour.pvs_net <= 0) {
-    return `The PVS counted ${amount} ${hour.diff < 0 ? "more" : "less"} going out to the grid than PG&E's meter did.`;
-  }
-  return `The PVS reading is ${amount} off from PG&E's meter for this hour.`;
 }
 
 function flaggedRow(hour) {
@@ -411,16 +357,16 @@ function flaggedRow(hour) {
         ["PG&E's meter", gridWords(hour.pge_net)],
         ["The PVS", gridWords(hour.pvs_net)],
       ]),
-      el("p", { className: "cd-note", text: why(hour) }),
     ]),
   ]);
 }
 
 /** The hours that don't match. The server sends only the newest ones when there are many. */
-function flaggedSection({ flagged: hours, flagged_total: total }) {
-  return el("details", { className: "table-view pg-flagged" }, [
+function flaggedSection({ flagged: hours, flagged_total: total, tolerance_kwh: kwh, tolerance_pct: pct }) {
+  return el("details", { className: "table-view pg-details" }, [
     el("summary", { text: total === 1 ? "Show the hour that doesn't match" : `Show the ${total} hours that don't match` }),
     el("div", {}, [
+      el("p", { className: "cd-note", text: `Off means a difference of more than ${fmtKwh(kwh)} kWh or ${pct}%, whichever is bigger.` }),
       total > hours.length ? el("p", { className: "cd-note", text: `Showing the newest ${hours.length} of ${total}.` }) : null,
       el("ul", { className: "cd-steps" }, hours.map(flaggedRow)),
     ]),
@@ -429,22 +375,20 @@ function flaggedSection({ flagged: hours, flagged_total: total }) {
 
 /** The button for every hour PG&E has, and what History has of them. */
 function allDataSection({ status, older_since: since }) {
-  let text = "Adds every hour of grid use that PG&E still has, usually about 3 years, to History. Once is enough.";
+  let text = "Adds about 3 years of PG&E's hourly grid use to History.";
   if (isNum(status.last_full_sync) && isNum(since)) text = `History has PG&E's hourly grid use since ${fmtFullDay(new Date(since * 1000))}.`;
   else if (isNum(status.last_full_sync)) text = "PG&E has no hourly data from before Solar Monitor started.";
-  return dialogSection("All historical data", [
+  return el("section", { className: "cd-section" }, [
     el("p", { className: "cd-note", text }),
-    el("p", { className: "cd-note", text: "Solar and home use stay blank before Solar Monitor started, because PG&E's meter can't see them." }),
     el("button", { type: "button", className: "btn btn-quiet pg-later", onclick: pullAll }, [icon("chart"), el("span", { text: "Pull all historical data" })]),
   ]);
 }
 
 /** The Pull button is left out while a problem stops every pull. */
-function foot(status, nowTs) {
-  const pulled = isNum(status.last_sync) ? `Last pulled from PG&E ${fmtWhen(status.last_sync, nowTs)}.` : "Not pulled from PG&E yet.";
+function foot(status) {
+  if (status.problem) return null;
   return el("div", { className: "cd-foot" }, [
-    el("p", { className: "cd-took", text: pulled }),
-    status.problem ? null : el("button", { type: "button", className: "btn", onclick: pull }, [icon("down"), el("span", { text: "Pull from PG&E now" })]),
+    el("button", { type: "button", className: "btn", onclick: pull }, [icon("down"), el("span", { text: "Pull from PG&E now" })]),
   ]);
 }
 

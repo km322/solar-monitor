@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { daySteps, hourMarks, powerCurve, stepAt } from "../../solar_monitor/static/js/timelapse.js";
+import { daySteps, hourMarks, powerCurve, stepAt, strongestStep } from "../../solar_monitor/static/js/timelapse.js";
 
 const at = (hour, minute = 0) => new Date(2026, 11, 24, hour, minute).getTime() / 1000;
 const frame = (t, power_w, energy_kwh) => ({ t, power_w, energy_kwh });
@@ -34,8 +34,8 @@ test("the totals add up the panels that are known, and are not known without any
 
 test("a moment is found by its time, else it is the last one", () => {
   assert.equal(stepAt(outage, at(9, 15)), outage[3]);
-  assert.equal(stepAt(outage, undefined), outage[4]);
-  assert.equal(stepAt(outage, at(9, 25)), outage[4]);
+  assert.equal(stepAt(outage, undefined), undefined);
+  assert.equal(stepAt(outage, at(9, 25)), undefined);
 });
 
 test("a day without readings has no steps", () => {
@@ -57,4 +57,9 @@ test("the hours below the curve are as many as fit, at their place in the day", 
   assert.deepEqual(hours(dayOf(at(5, 45), at(19, 55))), [6, 9, 12, 15, 18]);
   assert.deepEqual(hours(dayOf(at(5), at(21))), [6, 12, 18]);
   assert.deepEqual(hourMarks(dayOf(at(8), at(16))), [{ t: at(9), at: 12.5 }, { t: at(12), at: 50 }, { t: at(15), at: 87.5 }]);
+});
+
+test("the strongest step is the one with the most power, also next to missing readings", () => {
+  const steps = [null, 40, 90, 60, null].map((power_w) => ({ power_w }));
+  assert.equal(strongestStep(steps), steps[2]);
 });

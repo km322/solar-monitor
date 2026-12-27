@@ -69,7 +69,6 @@ export function previewFile(name, text, panels, onUse, chooseAgain) {
         : [verdictCard("ok", "The app understood the whole file", `${found.size} ${plural(found.size, "panel", "panels")} in ${sections.length} ${plural(sections.length, "section", "sections")}.`)]),
       el("div", { className: "roof-scroll rd-roof" }, [canvas]),
       left ? el("p", { className: "cd-note", text: `${left} ${plural(left, "panel is", "panels are")} not in the file. You can place ${plural(left, "it", "them")} by hand.` }) : null,
-      el("p", { className: "cd-note", text: "Nothing is saved until you press Save in the editor." }),
     ],
     [again, ["Use this file", () => onUse(sections)]]
   );

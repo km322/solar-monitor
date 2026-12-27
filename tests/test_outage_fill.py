@@ -320,7 +320,7 @@ class DaysTestCase(DatabaseTestCase):
 
     def snapshot(self):
         """Hourly and daily energy buckets over Nov 10-12, their covered seconds, and billing's hours."""
-        hourly, daily = (span_buckets(span, FIRST_DAY, LAST_DAY, LA) for span in ("day", "month"))
+        hourly, daily = (span_buckets(span, FIRST_DAY, LAST_DAY, LA) for span in ("day", "week"))
         covered = [common.fill_site_buckets(self.conn, buckets) for buckets in (hourly, daily)]
         return (
             hourly,
@@ -449,9 +449,9 @@ class OtherOutageTests(DaysTestCase):
 
 @needs_jsc
 class PageFilledTests(unittest.TestCase):
-    """The page's drawing rules for chart parts filled from PG&E's hourly data (filled.js and bars.js)."""
+    """The page's rules for bars and their part estimated from PG&E's hourly data (bars.js, filled.js)."""
 
-    def test_bar_pieces_share_one_geometry_and_the_pge_part(self):
+    def test_bar_shapes_and_the_estimated_part(self):
         run_page_checks(self, "filled.mjs")
 
 

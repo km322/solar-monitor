@@ -86,6 +86,20 @@ class PageNode extends EventTarget {
     document.activeElement = this;
   }
 
+  /** The motions the page starts, which only note their speed. */
+  animate(frames, timing) {
+    return { frames, timing, rate: 1, play() {}, pause() {}, updatePlaybackRate(rate) { this.rate = rate; } };
+  }
+
+  getAnimations() {
+    return [];
+  }
+
+  /** Of a canvas: the charts measure their labels with it. */
+  getContext() {
+    return { measureText: (text) => ({ width: 9 * text.length }) };
+  }
+
   /** A mouse click; clicks: which one it is of a double-click. */
   click(clicks = 1) {
     for (const type of ["pointerdown", "click"]) this.dispatchEvent(Object.assign(new Event(type), { detail: clicks }));
@@ -110,6 +124,9 @@ Object.assign(globalThis, {
   window: Object.assign(new EventTarget(), { innerWidth: 1280, innerHeight: 800 }),
   location: { hash: "", assign() {}, reload() {} },
   requestAnimationFrame: (draw) => later(draw),
+  matchMedia: () => ({ matches: false }),
+  IntersectionObserver: class { observe() {} },
+  getComputedStyle: () => ({ fontFamily: "" }),
   localStorage: { getItem: () => null, setItem() {} },
   document: Object.assign(new EventTarget(), {
     body: new PageNode(),

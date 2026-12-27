@@ -3,21 +3,19 @@
 import { el, icon, svgEl, svgText, uid } from "./dom.js";
 import { barParts, barSlots, groupX, segmentPath } from "./bars.js";
 import { filledShare, isFilled } from "./filled.js";
-import { fmtHourTs, fmtKwh, fmtTime, fmtWatts, isNum, LOCALE } from "./format.js";
+import { fmtHourTs, fmtKwh, fmtSince, fmtTime, fmtWatts, isNum, LOCALE } from "./format.js";
 import { hideTooltip, showTooltip } from "./ui.js";
 
 /** The series a chart can draw. filled: the class of the part estimated from PG&E's data: gold, then blue. */
 export const SERIES = {
-  production: { label: "Solar Production", short: "Solar", cls: "solar", color: "var(--solar)", filled: "filled-1" },
-  consumption: { label: "Home Consumption", short: "Home", cls: "home", color: "var(--home)", filled: "filled-2" },
-  net: { label: "Net Grid Usage", short: "Grid", cls: "cost", color: "var(--grid)" },
-  energy: { label: "Energy", short: "Energy", cls: "solar", color: "var(--solar)" },
-  without_solar: { label: "Without solar", short: "Without solar", cls: "nosolar", color: "var(--nosolar)", filled: "filled-1" },
-  net_cost: { label: "Your cost", short: "Your cost", cls: "cost", color: "var(--grid)", filled: "filled-2" },
+  production: { label: "Solar", cls: "solar", color: "var(--solar)", filled: "filled-1" },
+  consumption: { label: "Home use", cls: "home", color: "var(--home)", filled: "filled-2" },
+  net: { label: "Grid", cls: "cost", color: "var(--grid)" },
+  energy: { label: "Energy", cls: "solar", color: "var(--solar)" },
+  without_solar: { label: "Without solar", cls: "nosolar", color: "var(--nosolar)", filled: "filled-1" },
+  net_cost: { label: "Your cost", cls: "cost", color: "var(--grid)", filled: "filled-2" },
 };
 
-/** Below this chart width a legend uses the short names. */
-export const NARROW_CHART_PX = 560;
 const MIN_CHART_W = 100;
 const MIN_CHART_H = 80;
 const TICK_PX = 17;
@@ -107,16 +105,18 @@ export function partialBuckets(buckets, nowTs, cutoffTs) {
   return new Set(buckets.filter((b) => isCurrent(b, nowTs) || (isNum(cutoffTs) && isCurrent(b, cutoffTs))));
 }
 
-/** Shorter weekdays for narrow charts. Two letters, because Tue and Thu, or Sat and Sun, start with the same one. */
-export const WEEKDAY_SHORT = [(b) => b.label.slice(0, 2)];
+/** A shorter weekday, for narrow charts. Two letters, because Tue and Thu, or Sat and Sun, start with the same one. */
+export const shortWeekday = (bucket) => bucket.label.slice(0, 2);
+
+/** The first day of "6-12", for narrow charts. */
+export const weekStart = (bucket) => bucket.label.split("-")[0];
 
 /** The x-axis labels that fit: every Nth one, and a bold one for the current bucket with room around it. */
 function tickLabels(buckets, plotW, nowIndex, nowLabel, labelOf) {
   const band = plotW / buckets.length;
   const maxLabel = Math.max(...buckets.map((b) => tickWidth(labelOf(b))));
-  const needed = Math.max(1, Math.ceil(((maxLabel + 8) * buckets.length) / plotW));
-  const steps = buckets.length >= 23 && buckets.length <= 25 ? [1, 2, 3, 4, 6, 12] : buckets.length === 12 ? [1, 2, 3, 4, 6] : [1, 2, 3, 5, 7, 10, 15];
-  const every = steps.find((s) => s >= needed) || needed;
+  const needed = Math.max(1, Math.ceil(((maxLabel + 7) * buckets.length) / plotW));
+  const every = [1, 2, 3, 4, 6, 12].find((s) => s >= needed) || needed;
   const shown = new Map();
   buckets.forEach((b, i) => {
     if (i % every === 0) shown.set(i, { text: labelOf(b), bold: false });
@@ -125,7 +125,7 @@ function tickLabels(buckets, plotW, nowIndex, nowLabel, labelOf) {
     const nowText = nowLabel || labelOf(buckets[nowIndex]);
     const nowW = tickWidth(nowText, true);
     for (const [i, item] of [...shown]) {
-      if (i !== nowIndex && Math.abs(i - nowIndex) * band < (nowW + tickWidth(item.text)) / 2 + 6) shown.delete(i);
+      if (i !== nowIndex && Math.abs(i - nowIndex) * band < (nowW + tickWidth(item.text)) / 2 + 5) shown.delete(i);
     }
     shown.set(nowIndex, { text: nowText, bold: true });
   }
@@ -168,47 +168,35 @@ function drawXLabels(frame, layout, shown) {
   }
 }
 
-/** Draw every bucket's bars from the segments of barParts. filled: the classes of the parts estimated from PG&E's data. */
+/** Draw every bucket's bars from the segments of barParts. */
 function drawBars(frame, layout, buckets, keys, partial, opts) {
   const { y, margin } = frame;
   const zero = Math.round(frame.baseY);
-  const { band, barW, groupW, gap, frontInset, patternId } = layout;
+  const { band, barW, groupW, gap, patternId } = layout;
   const bars = svgEl("g");
-  const drawn = new Set();
-  const path = (segment, cls) => svgEl("path", { d: segmentPath(segment), class: `bar ${cls}${segment.inset ? " bar-partial" : ""}` });
+  const path = (segment, cls) => svgEl("path", { d: segmentPath(segment), class: `bar bar-${cls}${segment.inset ? " bar-partial" : ""}` });
   buckets.forEach((bucket, index) => {
     const gx = groupX(margin.left, band, index, groupW);
     keys.forEach((key, s) => {
       const value = bucket[key];
       if (!isNum(value) || value === 0) return;
-      const front = opts.overlap && s > 0;
-      const x = front ? gx + frontInset : gx + s * (barW + gap);
-      const width = front ? barW - 2 * frontInset : barW;
+      const { cls, filled } = SERIES[key];
       const parts = barParts({
-        x,
-        width,
+        x: gx + s * (barW + gap),
+        width: barW,
         zero,
         end: y(value),
-        share: filledShare(bucket, key),
+        share: filled ? filledShare(bucket, key) : 0,
+        estimated: bucket.estimated && !opts.manyDays,
         partial: partial.has(bucket),
-        estimated: bucket.estimated,
-        estCap: opts.estCap,
-        front,
       });
       if (!parts) return;
-      const { cls, filled } = SERIES[key];
-      if (parts.halo) bars.append(svgEl("path", { d: segmentPath(parts.halo), class: "bar bar-halo" }));
-      if (parts.own) bars.append(path(parts.own, `bar-${cls}`));
-      if (parts.filled) {
-        bars.append(path(parts.filled, `bar-${filled}`));
-        drawn.add(filled);
-      }
-      for (const stripes of [parts.stripes, parts.filledStripes]) {
-        if (stripes) bars.append(svgEl("path", { d: segmentPath(stripes), class: "bar", style: `fill:url(#${patternId})` }));
-      }
+      if (parts.own) bars.append(path(parts.own, cls));
+      if (parts.filled) bars.append(path(parts.filled, filled));
+      for (const stripes of parts.stripes) bars.append(svgEl("path", { d: segmentPath(stripes), class: "bar", style: `fill:url(#${patternId})` }));
     });
   });
-  return { bars, filled: drawn };
+  return bars;
 }
 
 /** The low-solar bands and triangles and, with labelEmpty, "0" or "--" in place of missing bars. */
@@ -225,26 +213,25 @@ function drawMarks(frame, layout, buckets, keys, low, labelEmpty) {
       else if (keys.every((k) => !isNum(bucket[k]))) marks.append(svgText({ class: "zero-label", x: cx, y: baseY - 8, "text-anchor": "middle" }, "--"));
     }
     if (low.has(bucket)) {
-      lowLayer.append(svgEl("rect", { class: "low-band", x: x0 + 1, y: margin.top, width: Math.max(1, band - 2), height: plotH, rx: Math.min(6, band / 3) }));
-      const s = Math.max(5.5, Math.min(9, band / 2 - 1));
-      marks.append(svgEl("path", { class: "low-mark", d: `M${cx - s} ${margin.top + 5}H${cx + s}L${cx} ${margin.top + 5 + s * 1.5}Z` }));
+      lowLayer.append(svgEl("rect", { class: "low-band", x: x0 + 1, y: margin.top, width: band - 2, height: plotH, rx: 6 }));
+      marks.append(svgEl("path", { class: "low-mark", d: `M${cx - 9} ${margin.top + 5}h18l-9 13.5Z` }));
     }
   });
   return { lowLayer, marks };
 }
 
 /** What the tooltip and the screen reader's label say below a bucket's values. */
-function bucketNotes(bucket, keys, { isPartial, holdsNow, cutoffText, estCap, isLow }) {
+function bucketNotes(bucket, keys, { isPartial, holdsNow, cutoffText, manyDays, isLow }) {
   const notes = [];
   if (bucket.has_data === false || keys.every((k) => !isNum(bucket[k]))) notes.push("No data");
   if (isPartial) {
-    if (holdsNow && !cutoffText) notes.push("So far, still counting");
+    if (holdsNow && !cutoffText) notes.push("So far");
     else if (holdsNow) notes.push(`So far, as of ${cutoffText}`);
-    else notes.push(`Only up to ${cutoffText}, then no connection`);
+    else notes.push(`Only up to ${cutoffText}`);
   }
-  if (bucket.estimated) notes.push(estCap ? "Includes estimated days: the logger lost contact for a while" : "Estimated: includes energy from a gap when the logger lost contact");
-  if (isFilled(bucket)) notes.push("Includes hours estimated from PG&E's hourly data");
-  if (isLow) notes.push("Low solar: less than half of a normal day");
+  if (bucket.estimated) notes.push(manyDays ? "Partly estimated" : "Estimated");
+  if (isFilled(bucket)) notes.push("With estimates from PG&E's data");
+  if (isLow) notes.push("Low solar");
   return notes;
 }
 
@@ -253,10 +240,10 @@ function drawHitAreas(frame, layout, buckets, keys, partial, nowIndex, low, opts
   const { margin, plotH } = frame;
   const { band } = layout;
   const format = opts.format || ((v) => `${fmtKwh(v)} kWh`);
-  const cutoffText = isNum(opts.cutoffTs) ? fmtTime(opts.cutoffTs) : null;
+  const cutoffText = isNum(opts.cutoffTs) ? fmtSince(opts.cutoffTs, opts.nowTs) : null;
   const layer = svgEl("g");
   const hits = buckets.map((bucket, index) => {
-    const notes = bucketNotes(bucket, keys, { isPartial: partial.has(bucket), holdsNow: index === nowIndex, cutoffText, estCap: opts.estCap, isLow: low.has(bucket) });
+    const notes = bucketNotes(bucket, keys, { isPartial: partial.has(bucket), holdsNow: index === nowIndex, cutoffText, manyDays: opts.manyDays, isLow: low.has(bucket) });
     const rows = keys.map((k) => ({ label: SERIES[k].label, value: isNum(bucket[k]) ? format(bucket[k]) : "--", color: SERIES[k].color }));
     if (opts.tooltipExtra) rows.push(...opts.tooltipExtra(bucket));
     const valueText = rows.map((r) => `${r.label} ${r.value}`).join(", ");
@@ -295,15 +282,13 @@ function drawHitAreas(frame, layout, buckets, keys, partial, nowIndex, low, opts
  * - fixedMax, fixedMin: the server's ends of the axis, which stretch only when the data goes beyond them.
  * - nowTs, cutoffTs: the current time and, while offline, the last reading's; both mark an incomplete bucket.
  * - nowLabel: the bold word under the current bucket, empty for its own label in bold.
- * - shortLabels: functions for shorter labels, tried in order while not every label fits.
+ * - shortLabel: gives a bucket's shorter label, used when more of them fit.
  * - low: the Set of buckets with little solar.
- * - estCap: a bucket spans many days, so only the top of an estimated bar is striped.
- * - overlap: the second series is a narrower bar in front of the first.
+ * - manyDays: a bucket holds many days, so it is not striped for the estimated ones: its total is right anyway.
  * - labelEmpty: write "0" or "--" where there is no bar.
  * - unit, format: for other values than kWh.
  * - tooltipExtra: gives more rows for a bucket's tooltip.
  * - emptyIcon, emptyText: what to show when no bucket has a value.
- * Returns the classes of the parts it drew that are estimated from PG&E's data, for chartLegend.
  */
 export function columnChart(container, buckets, keys, opts) {
   const width = container.clientWidth;
@@ -312,7 +297,7 @@ export function columnChart(container, buckets, keys, opts) {
   const focused = [...container.querySelectorAll(".band")].indexOf(document.activeElement);
   hideTooltip();
   if (!buckets.some((b) => keys.some((k) => isNum(b[k])))) {
-    emptyChart(container, opts.emptyIcon || "calendar", opts.emptyText || "No data for this period yet.");
+    emptyChart(container, opts.emptyIcon || "calendar", opts.emptyText || "No data");
     return;
   }
   const patternId = `${uid("c")}-est`;
@@ -320,22 +305,21 @@ export function columnChart(container, buckets, keys, opts) {
   const scale = axisRange(opts.fixedMax, opts.fixedMin, Math.max(0, ...values), Math.min(0, ...values));
   const frame = chartFrame({ width, height, scale, unit: opts.unit || "kWh", right: 8, label: opts.label });
   const band = frame.plotW / buckets.length;
-  const slots = barSlots(band, keys.length, opts.overlap, buckets.length <= 2 ? 40 : 24);
+  const slots = barSlots(band, keys.length, buckets.length <= 6 ? 40 : 24);
   const { barW } = slots;
   const layout = { band, ...slots, patternId };
   const low = opts.low || new Set();
   const nowIndex = buckets.findIndex((b) => isCurrent(b, opts.nowTs));
   const partial = partialBuckets(buckets, opts.nowTs, opts.cutoffTs);
 
-  const hs = Math.max(4, Math.min(7, Math.round(barW * 0.6)));
+  const hs = Math.max(5, Math.min(7, Math.round(barW * 0.6)));
   const pattern = svgEl("pattern", { id: patternId, width: hs, height: hs, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" });
   pattern.append(svgEl("line", { x1: hs / 2, y1: 0, x2: hs / 2, y2: hs, class: "est-line", "stroke-width": (hs * 0.42).toFixed(2) }));
   frame.svg.prepend(svgEl("defs", {}, [pattern]));
 
   let shown = tickLabels(buckets, frame.plotW, nowIndex, opts.nowLabel, (b) => b.label);
-  for (const labelOf of opts.shortLabels || []) {
-    if (shown.size >= buckets.length) break;
-    const short = tickLabels(buckets, frame.plotW, nowIndex, opts.nowLabel, labelOf);
+  if (opts.shortLabel) {
+    const short = tickLabels(buckets, frame.plotW, nowIndex, opts.nowLabel, opts.shortLabel);
     if (short.size > shown.size) shown = short;
   }
   drawXLabels(frame, layout, shown);
@@ -344,11 +328,10 @@ export function columnChart(container, buckets, keys, opts) {
   const { layer: hitLayer, hits } = drawHitAreas(frame, layout, buckets, keys, partial, nowIndex, low, opts);
   const lastWithData = buckets.reduce((last, b, i) => (keys.some((k) => isNum(b[k])) ? i : last), 0);
   roveFocus(hits, focused >= 0 ? focused : nowIndex >= 0 ? nowIndex : lastWithData);
-  const { bars, filled } = drawBars(frame, layout, buckets, keys, partial, opts);
+  const bars = drawBars(frame, layout, buckets, keys, partial, opts);
   frame.svg.append(lowLayer, hitLayer, bars, marks, baseline(frame));
   container.replaceChildren(frame.svg);
   if (focused >= 0 && hits[focused]) hits[focused].focus({ preventScroll: true });
-  return filled;
 }
 
 const DAY_START_HOUR = 6;
@@ -450,19 +433,8 @@ export function lowGlyph() {
   return node;
 }
 
-/** A legend item's picture: small outlined bars for "So far", else what the style sheet has for its kind. */
-function swatch(item) {
-  if (item.kind === "partial") {
-    const keys = item.keys.slice(0, 2);
-    const node = svgEl("svg", { viewBox: "0 0 20 16", class: "sw-glyph", "aria-hidden": "true", focusable: "false" });
-    const w = keys.length > 1 ? 7 : 10;
-    keys.forEach((key, i) => {
-      const x = keys.length > 1 ? 2 + i * 9 : 5;
-      node.append(svgEl("path", { d: segmentPath({ x, width: w, from: 15, to: i ? 3 : 5, round: true, inset: 1 }), class: `bar-partial bar-${SERIES[key].cls}` }));
-    });
-    return node;
-  }
-  return el("span", { className: `sw sw-${item.kind}`, "aria-hidden": "true" }, item.kind === "low" ? [lowGlyph()] : []);
+function swatch({ kind }) {
+  return el("span", { className: `sw sw-${kind}`, "aria-hidden": "true" }, kind === "low" ? [lowGlyph()] : []);
 }
 
 export function legend(container, items) {
@@ -479,14 +451,12 @@ export function loggedSeries(data) {
   return data.has_consumption ? ["production", "consumption"] : ["production"];
 }
 
-/** The legend for a chart. showSeries: name the series even when there is only one. filled: what columnChart returned. */
-export function chartLegend(data, keys, { low, nowTs, cutoffTs, narrow, showSeries, filled = [] }) {
-  const items = keys.length > 1 || showSeries ? keys.map((k) => ({ kind: SERIES[k].cls, label: narrow ? SERIES[k].short : SERIES[k].label })) : [];
-  const partial = partialBuckets(data.buckets, nowTs, cutoffTs);
-  if ([...partial].some((b) => keys.some((k) => b[k] > 0))) items.push({ kind: "partial", keys, label: "So far" });
-  if (data.buckets.some((b) => b.estimated)) items.push({ kind: "est", label: "Estimated" });
-  const shades = [...filled];
-  if (shades.length) items.push({ kind: shades.length > 1 ? "filled-both" : shades[0], label: narrow ? "PG&E estimate" : "Estimated from PG&E" });
+/** The legend for a chart. showSeries: name the series even when there is only one. manyDays: as for columnChart. */
+export function chartLegend(data, keys, { low, showSeries, manyDays } = {}) {
+  const items = keys.length > 1 || showSeries ? keys.map((k) => ({ kind: SERIES[k].cls, label: SERIES[k].label })) : [];
+  if (!manyDays && data.buckets.some((b) => b.estimated)) items.push({ kind: "est", label: "Estimated" });
+  const filled = keys.filter((key) => SERIES[key].filled && data.buckets.some((b) => filledShare(b, key))).map((key) => SERIES[key].filled);
+  if (filled.length) items.push({ kind: filled.length > 1 ? "filled-both" : filled[0], label: "PG&E estimate" });
   if (low?.size) items.push({ kind: "low", label: "Low solar day" });
   return items;
 }

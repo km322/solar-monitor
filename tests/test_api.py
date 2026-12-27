@@ -57,7 +57,7 @@ class NowTests(DatabaseTestCase):
         result = api.now(self.conn, LA, NOON + 25 * 3600)
         self.assertEqual(result["state"], "offline")
         self.assertEqual(result["message"], POWER_CYCLE_HINT)
-        self.assertIn("breaker off for 10 seconds", result["message"])
+        self.assertIn("breaker off for 30 seconds", result["message"])
 
     def test_reading_just_inside_twenty_minutes_is_live(self):
         self.poll(NOON, pv_kw=3.0, load_kw=1.0, pv_en=100, load_en=50, net_en=-50)
@@ -76,9 +76,7 @@ class NowTests(DatabaseTestCase):
             self.poll(NOON - 3 * 86400 + i * 300, pv_kw=0.0, load_kw=load, pv_en=100, load_en=50, net_en=-50)
         self.poll(NOON, pv_kw=2.0, load_kw=1.0, pv_en=100, load_en=50, net_en=-50)
         alert = api.now(self.conn, LA, NOON + 60)["home_alert"]
-        self.assertEqual(
-            alert, {"now": False, "count": 3, "lowest_kw": -7.5, "last_ts": NOON - 3 * 86400 + 600, "days": 7}
-        )
+        self.assertEqual(alert, {"now": False, "count": 3, "days": 7})
 
     def test_home_alert_now_shows_the_negative_number_as_read(self):
         self.poll(NOON, pv_kw=0.0, load_kw=-6.86, pv_en=100, load_en=50, net_en=-50)
@@ -101,7 +99,7 @@ class NowTests(DatabaseTestCase):
         self.assertIsNone(api.now(self.conn, LA, NOON + 60)["pge_check"])
         idle = {"state": "idle", "problem": None}
         check = api.now(self.conn, LA, NOON + 60, read_pge_status=lambda: idle)["pge_check"]
-        self.assertEqual((check["days"], check["flagged"], check["last_ts"]), (7, 0, None))
+        self.assertEqual((check["days"], check["flagged"]), (7, 0))
         problem = {"state": "idle", "problem": "Install opower, then restart."}
         self.assertIsNone(api.now(self.conn, LA, NOON + 60, read_pge_status=lambda: problem)["pge_check"])
         without_problem = api.now(self.conn, LA, NOON, read_pge_status=lambda: {"state": "idle"})
@@ -219,13 +217,10 @@ class HistoryTests(DatabaseTestCase):
         times = [*range(start, local_ts(2026, 6, 8, 11) + 1, 300), *range(resume, NOON + 1, 300)]
         for i, ts in enumerate(times):
             self.poll(ts, pv_kw=1, load_kw=1, pv_en=100 + i * 0.1, load_en=50 + i * 0.1, net_en=0.0)
-        buckets = {b["label"]: b for b in api.history(self.conn, "month", DAY, LA, DAY)["buckets"]}
-        complete = {
-            label: b["complete"] for label, b in buckets.items() if label in ("5", "6", "7", "8", "9", "10")
-        }
-        self.assertEqual(complete, {"5": False, "6": False, "7": True, "8": False, "9": False, "10": False})
-        self.assertTrue(buckets["8"]["has_data"])
-        self.assertTrue(buckets["9"]["estimated"])
+        days = {b["label"]: b for b in api.history(self.conn, "week", DAY, LA, DAY)["buckets"]}
+        self.assertEqual([label for label, day in days.items() if day["complete"]], ["Sun"])
+        self.assertTrue(days["Mon"]["has_data"])
+        self.assertTrue(days["Tue"]["estimated"])
 
     def test_unknown_range_rejected(self):
         with self.assertRaises(ValueError):
@@ -325,6 +320,31 @@ class EnergyIntegrityTests(DatabaseTestCase):
         self.assertAlmostEqual(api.history(self.conn, "day", DAY, LA, DAY)["totals"]["production"], 0.0)
 
 
+class MonthTests(DatabaseTestCase):
+    """November 2026, whose first day has 25 hours: every hour makes 1 kWh and uses 2."""
+
+    def setUp(self):
+        super().setUp()
+        start = local_ts(2026, 11, 1)
+        for ts in range(start, local_ts(2026, 12, 1) + 1, 20 * 60):
+            hours = (ts - start) / 3600
+            self.poll(ts, pv_kw=1, load_kw=2, pv_en=100 + hours, load_en=100 + 2 * hours, net_en=hours)
+
+    def history(self, range_kind):
+        return api.history(self.conn, range_kind, date(2026, 11, 20), LA, date(2026, 11, 30))
+
+    def test_its_weeks_add_up_to_its_totals(self):
+        month = self.history("month")
+        self.assertEqual([b["production"] for b in month["buckets"]], [169, 168, 168, 168, 48])
+        for series in ("production", "consumption", "net"):
+            self.assertAlmostEqual(sum(b[series] for b in month["buckets"]), month["totals"][series])
+        self.assertTrue(all(b["complete"] for b in month["buckets"]))
+
+    def test_the_scale_is_its_best_week_and_that_of_the_week_its_best_day(self):
+        self.assertAlmostEqual(self.history("month")["scale"]["max_kwh"], 2 * 169)
+        self.assertAlmostEqual(self.history("week")["scale"]["max_kwh"], 2 * 25)
+
+
 class FixedScaleTests(DatabaseTestCase):
     def test_day_charts_share_one_scale(self):
         yesterday = DAY - timedelta(days=1)
@@ -349,6 +369,15 @@ class FixedScaleTests(DatabaseTestCase):
         self.poll(MIDNIGHT + 14 * 3600 + 300, pv_kw=1, load_kw=1, pv_en=30.2, load_en=13.2, net_en=-17.0)
         scale = api.history(self.conn, "day", DAY, LA, DAY)["scale"]["max_kwh"]
         self.assertLess(scale, 2.0)
+
+    def test_an_outage_counts_in_the_best_week_but_not_in_the_best_day(self):
+        start = local_ts(2026, 6, 7)
+        for i in range(73):
+            self.poll(start + i * 1200, pv_kw=1, load_kw=0, pv_en=100 + i / 3, load_en=0, net_en=0)
+        self.poll(MIDNIGHT + 300, pv_kw=1, load_kw=0, pv_en=324, load_en=0, net_en=0)
+        for range_kind, kwh in (("week", 24), ("month", 224)):
+            scale = api.history(self.conn, range_kind, DAY, LA, DAY)["scale"]["max_kwh"]
+            self.assertAlmostEqual(scale, kwh, places=5)
 
     def test_empty_database_has_no_scale(self):
         self.assertIsNone(api.history(self.conn, "day", DAY, LA, DAY)["scale"]["max_kwh"])
@@ -402,7 +431,7 @@ class FixedScaleTests(DatabaseTestCase):
                 net_en=0,
                 panels=panels,
             )
-        expected = {"day": 3.2, "month": 19.2, "year": 595.2, "lifetime": 5440.0}
+        expected = {"day": 3.2, "week": 19.2, "month": 134.4, "year": 595.2, "lifetime": 5440.0}
         for range_kind, kwh in expected.items():
             with self.subTest(range_kind=range_kind):
                 scale = api.history(self.conn, range_kind, DAY, LA, DAY)["scale"]["max_kwh"]

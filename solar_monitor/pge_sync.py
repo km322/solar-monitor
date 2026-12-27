@@ -52,13 +52,13 @@ DAILY_FROM_HOUR = 6
 DAILY_GAP_SECONDS = 20 * 3600
 CODE_PATTERN = re.compile(r"[0-9]{4,10}")
 AUTH_PAUSE_AFTER = 2
-STATUS_FIELDS = ("last_sync", "last_attempt", "last_error", "account", "last_full_sync")
+STATUS_FIELDS = ("last_sync", "last_attempt", "last_error", "last_full_sync")
 
 AUTH_FAILED = (
     "PG&E did not accept the username or password. Check PGE_USERNAME and PGE_PASSWORD in .env, "
     "then restart the service."
 )
-WRONG_CODE = "That code didn't work. Check it and try again, or press Pull from PG&E now to get a new one."
+WRONG_CODE = "That code didn't work. Check it, or get a new one."
 CODE_TIMED_OUT = "The code request timed out. Pull again to get a new code."
 UNEXPECTED = (
     f"Something went wrong while talking to PG&E. Try again later; {system.log_name()} has the details."
@@ -67,7 +67,7 @@ BUSY = "PG&E is busy with another request. Wait for it to finish, then try again
 NOT_WAITING = {
     "idle": "PG&E is not waiting for a sign-in code. Press Pull from PG&E now to start again.",
     "choose": "First choose where PG&E should send the code.",
-    "code": "PG&E has already sent the code. Enter it, or press Pull from PG&E now to start again.",
+    "code": "PG&E has already sent the code. Enter it, or get a new one.",
 }
 
 
@@ -302,7 +302,6 @@ class PgeSync:
                 needs_code=False,
                 auth_failed=False,
                 auth_rejections=0,
-                account=client.account_label,
             )
         except NeedsCode as need:
             if auto:

@@ -40,8 +40,6 @@ void write_history(Json& json, const ApiContext& context, const HistoryQuery& qu
 void write_panels(Json& json, const ApiContext& context);
 void write_panel(Json& json, const ApiContext& context, const PanelInfo& panel);
 
-/// Adds its members to the object that is being written.
-void write_below_zero(Json& json, const BelowZero& below);
 /// What a panel makes at full color.
 void write_panel_scale(Json& json, const ApiContext& context);
 

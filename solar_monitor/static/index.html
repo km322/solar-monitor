@@ -10,6 +10,7 @@
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png">
   <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/scene.css">
 </head>
 <body>
   <header class="topbar">
@@ -70,12 +71,12 @@
       <article class="card chart-card">
         <div class="card-head">
           <h3 class="card-title">Today by hour</h3>
-          <span id="today-scale"></span>
+          <span id="today-chart-info"></span>
           <div class="legend" id="today-legend"></div>
         </div>
         <div class="chart" id="today-chart"></div>
         <details class="table-view">
-          <summary>Show as a table</summary>
+          <summary>Table</summary>
           <div id="today-table"></div>
         </details>
       </article>
@@ -111,13 +112,13 @@
       <article class="card chart-card" id="hist-card" hidden>
         <div class="card-head">
           <h3 class="card-title" id="hist-chart-title">Energy by hour</h3>
-          <span id="hist-scale"></span>
+          <span id="hist-chart-info"></span>
           <div class="legend" id="hist-legend"></div>
         </div>
         <div class="chart chart-tall" id="hist-chart"></div>
         <p class="muted table-note" id="hist-older" hidden></p>
         <details class="table-view">
-          <summary>Show as a table</summary>
+          <summary>Table</summary>
           <div id="hist-table"></div>
         </details>
       </article>
@@ -148,8 +149,8 @@
         </div>
         <div class="controls-row" id="panel-controls" hidden>
           <div class="segmented" role="group" aria-label="Color the panels by" id="metric-buttons">
-            <button type="button" data-metric="today" aria-pressed="true"><span class="now-only">Energy today</span><span class="replay-only">Energy so far</span></button>
-            <button type="button" data-metric="power" aria-pressed="false"><span class="now-only">Power now</span><span class="replay-only">Power then</span></button>
+            <button type="button" data-metric="power" aria-pressed="true"><span class="now-only">Power now</span><span class="replay-only">Power then</span></button>
+            <button type="button" data-metric="today" aria-pressed="false"><span class="now-only">Energy today</span><span class="replay-only">Energy so far</span></button>
           </div>
           <button type="button" class="btn btn-quiet replay-open now-only" id="replay-open">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 5v14l11-7Z"/></svg>

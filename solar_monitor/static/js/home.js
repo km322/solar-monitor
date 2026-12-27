@@ -3,20 +3,21 @@
  * reading that is fresh enough they are the last stored ones, up to 5 minutes old.
  */
 
-import { chartLegend, columnChart, energySeries, legend, NARROW_CHART_PX } from "./charts.js";
+import { chartLegend, columnChart, energySeries, legend } from "./charts.js";
 import { $, el, icon } from "./dom.js";
-import { fmtKw, fmtKwh, fmtRecent, fmtSince, fmtTime, isNum, LOCALE } from "./format.js";
+import { fmtKw, fmtKwh, fmtSince, fmtTime, isNum, LOCALE } from "./format.js";
+import { isFilled } from "./filled.js";
 import { energyTooltipRows, renderEnergyTable, renderTotals, scaleInfo, totalsDefinitions } from "./energy.js";
-import { showHistoryDay } from "./history.js";
 import { freshReading } from "./live.js";
 import { renderMoney } from "./money.js";
 import { openPanel } from "./panel-dialog.js";
 import { renderHealth } from "./panel-status.js";
 import { open as openPgeWindow } from "./pge-dialog.js";
 import { homeRows } from "./pge-warnings.js";
-import { drawScene, scenePhase, updateScene } from "./scene.js";
+import { drawScene } from "./scene.js";
+import { momentOf } from "./scene/moment.js";
 import { getJSON, loadLatest, offlineCutoffTs, serverNow, state } from "./state.js";
-import { closePopoverIn, infoButton, scalePill, setBanner, setSiteName, wirePopover } from "./ui.js";
+import { closePopoverIn, infoButton, setBanner, setSiteName, wirePopover } from "./ui.js";
 
 /** Only the first load dims the view; a refresh leaves the last numbers as they are until the new ones come. */
 export function load() {
@@ -61,7 +62,7 @@ export function showLive() {
   const shown = shownNow();
   renderWarnings(shown);
   renderStatus(shown);
-  updateScene($("scene-holder"), $("readout"), shown, state.panels);
+  renderScene(shown);
 }
 
 function render() {
@@ -69,23 +70,23 @@ function render() {
   const shown = shownNow();
   setSiteName(now);
   renderStatus(shown);
-  drawScene($("scene-holder"), $("readout"), shown, state.panels);
+  renderScene(shown);
   renderWarnings(shown, true);
   const offline = now.state === "offline" && now.last_update;
   $("today-title").textContent = offline ? `Today, as of ${fmtSince(now.last_update, serverNow())}` : "Today";
-  $("today-info").replaceChildren(infoButton("Today's totals", () => [totalsDefinitions(now.has_consumption)]));
+  $("today-info").replaceChildren(...(now.has_consumption ? [infoButton("Today's totals", totalsDefinitions)] : []));
   if (now.today) renderTotals($("today-tiles"), now.today, now.has_consumption);
   else $("today-tiles").replaceChildren(el("p", { className: "empty-line", text: "No totals yet today." }));
   renderMoney(now.money, now.now);
-  $("today-scale").replaceChildren(scalePill("Today by hour", scaleInfo("day", { openHistory: showHistoryDay, hasConsumption: now.has_consumption })));
+  $("today-chart-info").replaceChildren(infoButton("Today by hour", scaleInfo("day", { filled: day?.buckets.some(isFilled) })));
   drawToday();
   renderEnergyTable($("today-table"), day, "Hour");
   renderLifetime(now);
 }
 
 const BELOW_ZERO_WHY = [
-  "A home can't use less than nothing, so a sensor is reading wrong: usually a current sensor on the PVS reading backwards, often while the car charger runs.",
-  "Home and Grid numbers here are off while it happens. PG&E's meter and your bill are not affected.",
+  "A sensor is reading wrong. Usually it reads backwards, often while the car charger runs.",
+  "The Home and Grid numbers are wrong while it happens. Your bill is not affected.",
 ];
 
 /** kW with a real minus sign. */
@@ -94,14 +95,14 @@ const signedKw = (value) => fmtKw(value).replace("-", "\u2212");
 /** Whether home use reads below zero in the numbers that show. */
 const belowZeroNow = (now) => (now.liveTs ? now.home_below_zero : Boolean(now.home_alert?.now));
 
-/** The sensor warning's label and time, for home use below zero right now or in the past week; null without any. */
+/** The sensor warning's label, for home use below zero right now or in the past week; null without any. */
 function belowZeroText(now) {
   const alert = now.home_alert;
-  if (belowZeroNow(now)) return { label: `${signedKw(now.home_kw)} kW right now`, asOf: "" };
+  if (belowZeroNow(now)) return `${signedKw(now.home_kw)} kW right now`;
   if (!alert) return null;
   const times = alert.count === 1 ? "Once" : `${alert.count} times`;
   const period = alert.days === 7 ? "this week" : `in ${alert.days} days`;
-  return { label: `${times} ${period}, lowest ${signedKw(alert.lowest_kw)} kW`, asOf: `last ${fmtRecent(alert.last_ts, serverNow())}` };
+  return `${times} ${period}`;
 }
 
 /** The label and the help for an ESP32's SD card that is not getting the readings, by /api/now's card. */
@@ -111,32 +112,31 @@ const CARD_PROBLEMS = {
   full: ["Full", "Copy the card's files to a computer, then delete the old ones from the card."],
   failing: ["Not saving", "Check the wires of the card reader, or try another card."],
 };
-const CARD_SAFE = "The board keeps saving your readings in its own memory. Once the card works, it gets what it missed.";
+const CARD_SAFE = "The board still saves your readings and copies them to the card once it works.";
 
 let warningsKey = null;
 
 /** A warning row's button. said: its label for screen readers. data-warning names the row, so focus can return to it. */
-function warningButton({ key, name, label, asOf, said, trailing, ...attrs }) {
+function warningButton({ key, name, label, said, trailing, ...attrs }) {
   return el("button", { type: "button", className: "health-row", "data-warning": key, "aria-label": said, ...attrs }, [
     el("span", { className: "badge tone-serious", "aria-hidden": "true" }, [icon("exclaim")]),
     el("span", { className: "hr-text" }, [
       el("span", { className: "hr-name", text: name }),
       el("span", { className: "hr-label", text: label }),
-      asOf ? el("span", { className: "hr-asof", text: asOf }) : null,
     ]),
     icon(trailing, "icon chev"),
   ]);
 }
 
 /** A warning that explains itself in a popover. */
-function whyRow({ said, ...row }, lines) {
-  const button = warningButton({ ...row, said: `${said}. Why?`, trailing: "info" });
+function whyRow(row, lines) {
+  const button = warningButton({ ...row, said: `${row.name}: ${row.label}. Why?`, trailing: "info" });
   return el("li", {}, [wirePopover(button, row.name, () => lines.map((line) => el("p", { text: line })))]);
 }
 
 /** A warning that opens the PG&E window. */
 function pgeRow(row) {
-  const said = `${row.name}: ${row.label}${row.asOf ? `, ${row.asOf}` : ""}. Open Check against PG&E.`;
+  const said = `${row.name}: ${row.label}. Open Check against PG&E.`;
   return el("li", {}, [warningButton({ ...row, said, trailing: "chevron", "aria-haspopup": "dialog", onclick: openPgeWindow })]);
 }
 
@@ -148,21 +148,17 @@ function refocus(box, key) {
 
 /** The card with every warning, or one calm line. Without force it is drawn again only when the sensor warning changed. */
 function renderWarnings(now, force = false) {
-  const text = belowZeroText(now);
-  const key = JSON.stringify(text);
-  if (!force && key === warningsKey) return;
-  warningsKey = key;
+  const label = belowZeroText(now);
+  if (!force && label === warningsKey) return;
+  warningsKey = label;
   const box = $("home-health");
   closePopoverIn(box);
   const focused = box.contains(document.activeElement) ? document.activeElement : null;
   const warnings = [];
-  if (text) {
-    const said = `Home use below zero: ${text.label}${text.asOf ? `, ${text.asOf}` : ""}`;
-    warnings.push(whyRow({ key: "below-zero", name: "Home use below zero", said, ...text }, BELOW_ZERO_WHY));
-  }
+  if (label) warnings.push(whyRow({ key: "below-zero", name: "Home use below zero", label }, BELOW_ZERO_WHY));
   if (CARD_PROBLEMS[now.card]) {
-    const [label, help] = CARD_PROBLEMS[now.card];
-    warnings.push(whyRow({ key: "card", name: "SD card", label, said: `SD card: ${label}` }, [help, CARD_SAFE]));
+    const [problem, help] = CARD_PROBLEMS[now.card];
+    warnings.push(whyRow({ key: "card", name: "SD card", label: problem }, [help, CARD_SAFE]));
   }
   warnings.push(...homeRows(now.pge_check, serverNow()).map(pgeRow));
   renderHealth(box, now.state === "waiting" ? null : state.panels, { linkToPanels: true, onOpenPanel: openPanel, nowTs: serverNow(), warnings });
@@ -175,51 +171,57 @@ function renderLifetime(now) {
   if (!isNum(now.lifetime_production)) return;
   life.append(
     icon("sun"),
-    el("span", { text: "System lifetime" }),
-    el("strong", { text: `${fmtKwh(now.lifetime_production)} kWh` }),
-    infoButton("System lifetime", () => [
-      el("p", { text: "Everything your panels have made since they were installed, from the solar system's own counter." }),
-      el("p", { text: "History counts solar only since this monitor was set up, so its Lifetime total can be smaller." }),
-    ])
+    el("span", { text: "Solar, all time" }),
+    el("strong", { text: `${fmtKwh(now.lifetime_production)} kWh` })
   );
 }
 
 /** The status line's text. While home use reads below zero the grid's direction is wrong too, so it names none. */
-function statusHeadline(now, phase) {
-  if (phase === "waiting") return "Waiting for the first reading";
-  if (phase === "night") return "Panels resting for the night";
-  if (phase === "cloudy") return "Panels resting";
+function statusHeadline(now) {
+  if (now.state === "waiting") return "Waiting for the first reading";
+  if (now.state === "resting") return now.grid_direction === "importing" && !belowZeroNow(now) ? "Using grid power" : "Panels resting";
   if (!now.has_consumption || belowZeroNow(now)) return "Panels are making power";
   return { exporting: "Making more than you use", importing: "Using solar and grid", idle: "Solar covers your home" }[now.grid_direction] || "Panels are making power";
 }
 
+/** The icon and tone for each look of the picture. */
 const STATUS_LOOKS = {
-  day: { icon: "sun", tone: "solar" },
-  dusk: { icon: "sunset", tone: "solar" },
-  night: { icon: "moon", tone: "night" },
-  cloudy: { icon: "cloud", tone: "neutral" },
-  offline: { icon: "wifiOff", tone: "serious" },
-  waiting: { icon: "hourglass", tone: "neutral" },
+  sunny: ["sun", "solar"],
+  partly: ["partly", "solar"],
+  cloudy: ["cloud", "neutral"],
+  sunrise: ["sunrise", "solar"],
+  sunset: ["sunset", "solar"],
+  night: ["moon", "night"],
+  offline: ["wifiOff", "serious"],
+  waiting: ["hourglass", "neutral"],
 };
 
+/** What the picture shows. It goes by the stored numbers, so that live ones don't make the clouds flicker. */
+function moment() {
+  const working = (state.panels?.panels ?? []).filter((panel) => panel.status !== "red");
+  return momentOf(state.now, state.todayChart?.buckets ?? [], working.length);
+}
+
+const renderScene = (now) => drawScene($("scene-holder"), $("readout"), now, moment(), state.panels);
+
 function renderStatus(now) {
-  const phase = scenePhase(now);
-  const look = STATUS_LOOKS[phase];
+  const isOffline = now.state === "offline";
+  const [name, tone] = STATUS_LOOKS[moment().look];
   const text = el("div", { className: "status-text" });
-  if (phase === "offline") {
+  if (isOffline) {
     text.append(
       el("p", { className: "status-main", text: "No connection" }),
       el("p", { className: "status-sub", text: `${now.last_update ? `Since ${fmtSince(now.last_update, serverNow())}. ` : ""}The panels keep working.` })
     );
     if (now.message) text.append(el("p", { className: "status-sub", text: now.message }));
   } else {
-    text.append(el("p", { className: "status-main", text: statusHeadline(now, phase) }));
+    text.append(el("p", { className: "status-main", text: statusHeadline(now) }));
   }
-  const children = [el("span", { className: `status-icon look-${look.tone}`, "aria-hidden": "true" }, [icon(look.icon)]), text];
+  const children = [el("span", { className: `status-icon look-${tone}`, "aria-hidden": "true" }, [icon(name)]), text];
   if (now.liveTs) {
     const at = new Date(now.liveTs * 1000).toLocaleTimeString(LOCALE, { hour: "numeric", minute: "2-digit", second: "2-digit" });
     children.push(el("p", { className: "status-time", title: `Live numbers from ${at}, updated every few seconds` }, [el("span", { className: "live-dot", "aria-hidden": "true" }), "Live"]));
-  } else if (now.last_update && phase !== "offline") {
+  } else if (now.last_update && !isOffline) {
     children.push(el("p", { className: "status-time" }, [icon("clock"), `Updated ${fmtTime(now.last_update)}`]));
   }
   $("status-line").replaceChildren(...children);
@@ -229,19 +231,17 @@ function drawToday() {
   const day = state.todayChart;
   if (!day || state.view !== "home") return;
   const keys = energySeries(day);
-  const nowTs = serverNow();
-  const cutoffTs = offlineCutoffTs();
-  legend($("today-legend"), chartLegend(day, keys, { nowTs, cutoffTs, narrow: $("today-chart").clientWidth < NARROW_CHART_PX }));
+  legend($("today-legend"), chartLegend(day, keys));
   columnChart($("today-chart"), day.buckets, keys, {
     fixedMax: day.scale.max_kwh,
-    nowTs,
-    cutoffTs,
+    nowTs: serverNow(),
+    cutoffTs: offlineCutoffTs(),
     tooltipExtra: energyTooltipRows,
     label: "Energy by hour today",
   });
 }
 
 export function redraw() {
-  drawScene($("scene-holder"), $("readout"), shownNow(), state.panels);
+  if (state.now) renderScene(shownNow());
   drawToday();
 }

@@ -45,7 +45,6 @@ SSL_CERTIFICATE_ERROR = ("ssl", "SSLCertVerificationError")
 
 DEMO_OPTIONS = {"Email": "d***@example.com", "Phone": "(***) ***-0123"}
 DEMO_CODE = "123456"
-DEMO_ACCOUNT = "account ending 4321"
 DEMO_LAG_SECONDS = 36 * 3600
 DEMO_NOISE = 0.03
 DEMO_CHARGER_KWH = 7.0
@@ -378,7 +377,6 @@ class DemoClient:
         self.db_path = Path(db_path)
         self.tz = tz
         self.clock = clock
-        self.account_label = DEMO_ACCOUNT
 
     async def login(self, login_data: dict | None) -> None:
         if not (login_data or {}).get("demo"):

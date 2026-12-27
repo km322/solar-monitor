@@ -1,11 +1,11 @@
 /** The window with one panel's last 7 days. */
 
-import { columnChart, lineChart, WEEKDAY_SHORT } from "./charts.js";
+import { columnChart, lineChart, shortWeekday } from "./charts.js";
 import { $, el, icon, setChildren } from "./dom.js";
 import { fmtKwh, fmtLongDay, fmtWatts, fmtWhen, isNum, median, parseLocalDate } from "./format.js";
 import { badge, FLAGS, panelFace, panelFlag, panelFullScale, panelIcon, panelsAsOf, peerTypical, PROBLEM_STATUSES, STATUS } from "./panel-status.js";
 import { getJSON, offlineCutoffTs, serverNow, state } from "./state.js";
-import { closeOnOutsideClick, closePopover, dataTable, defList, hideTooltip, returnOverlaysToPage, scalePill, tile } from "./ui.js";
+import { closeOnOutsideClick, closePopover, dataTable, defList, hideTooltip, infoButton, returnOverlaysToPage, tile } from "./ui.js";
 
 const dialog = $("panel-dialog");
 let panelRequest = 0;
@@ -23,7 +23,6 @@ export async function openPanel(panel) {
   $("pd-title").textContent = `Panel ${panel.number}`;
   $("pd-icon").replaceChildren(panelIcon(kind, fill));
   $("pd-status").replaceChildren(badge(panel.status), el("strong", { text: info.label }));
-  $("pd-status").title = info.long;
   const body = $("pd-body");
   drawCharts = null;
   body.replaceChildren(el("p", { className: "muted", text: "Loading..." }));
@@ -40,16 +39,12 @@ export async function openPanel(panel) {
   if (request === panelRequest && dialog.open) renderPanelDetail(panel, detail);
 }
 
-/** Says that the panel is far below the others, or null. others: what those made today (kWh). */
-function flagLine(panel, others) {
+/** Says that the panel is far below the others, or null. */
+function flagLine(panel) {
   const flag = state.panels ? panelFlag(panel, "today", peerTypical(state.panels, "today")) : null;
   if (!flag) return null;
   const asOf = panelsAsOf(state.panels, serverNow());
-  const note = el("span", {}, [
-    others.length ? `Others made about ${fmtKwh(median(others))} kWh. ` : null,
-    asOf ? el("span", { className: "nowrap", text: `As of ${asOf}.` }) : null,
-  ]);
-  return el("p", { className: "pd-flag" }, [badge(flag), el("strong", { text: FLAGS[flag].label }), others.length || asOf ? note : null]);
+  return el("p", { className: "pd-flag" }, [badge(flag), el("strong", { text: FLAGS[flag].label }), asOf ? el("span", { text: `As of ${asOf}.` }) : null]);
 }
 
 function detailTiles(panel, detail, others) {
@@ -105,11 +100,11 @@ function dailyTable(days) {
       isNum(d.kwh) ? `${fmtKwh(d.kwh)} kWh` : "No data",
     ]),
   });
-  return el("details", { className: "table-view" }, [el("summary", { text: "Show as a table" }), el("div", {}, [table])]);
+  return el("details", { className: "table-view" }, [el("summary", { text: "Table" }), el("div", {}, [table])]);
 }
 
-function sectionHead(title, info) {
-  return el("div", { className: "pd-section" }, [el("h3", { text: title }), scalePill(title, info)]);
+function sectionHead(title, info = null) {
+  return el("div", { className: "pd-section" }, [el("h3", { text: title }), info && infoButton(title, info)]);
 }
 
 function renderPanelDetail(panel, detail) {
@@ -120,20 +115,20 @@ function renderPanelDetail(panel, detail) {
   const daily = el("div", { className: "chart chart-sm" });
   const curve = el("div", { className: "chart chart-sm" });
   setChildren($("pd-body"), [
-    flagLine(panel, others),
+    panel.status === "grey" ? el("p", { className: "pd-paused", text: "This is usually normal. Allow 48 hours." }) : null,
+    flagLine(panel),
     detailTiles(panel, detail, others),
     sectionHead("Last 7 days", () => [
-      el("p", { text: "Every panel uses the same scale here, so a weak panel looks small next to a healthy one." }),
+      el("p", { text: "Every panel has the same scale, so a weak one looks small." }),
       defList([
-        ["0", "The panel made nothing that day."],
-        ["--", "No data from the panel that day."],
-        ["Outlined light bar", "Today, so far."],
-        ["Striped bar", "Estimated. The logger lost contact that day."],
+        ["0", "Made nothing."],
+        ["--", "No data."],
+        ["Striped bar", "Estimated."],
       ]),
     ]),
     daily,
     dailyTable(days),
-    sectionHead("Power today", () => [el("p", { text: "Every panel uses the same scale, from 6 AM to 6 PM, so curves can be compared." })]),
+    sectionHead("Power today"),
     curve,
     detailFacts(detail),
   ]);
@@ -144,7 +139,7 @@ function renderPanelDetail(panel, detail) {
       nowTs: buckets.at(-1).start,
       cutoffTs: offlineCutoffTs(),
       nowLabel: "Today",
-      shortLabels: WEEKDAY_SHORT,
+      shortLabel: shortWeekday,
       labelEmpty: true,
       label: "Energy per day, last 7 days",
       emptyText: "No readings in the last 7 days.",
@@ -154,7 +149,7 @@ function renderPanelDetail(panel, detail) {
       fixedMax: detail.scale.power_w_max,
       label: "Power today",
       emptyIcon: silent ? "wifiOff" : "moon",
-      emptyText: silent ? "No readings today. This panel is not reporting." : "No readings today yet.",
+      emptyText: silent ? "No readings today." : "No readings today yet.",
     });
   };
   requestAnimationFrame(drawCharts);

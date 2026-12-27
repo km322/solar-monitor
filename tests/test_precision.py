@@ -81,11 +81,10 @@ class ApiPrecisionTests(DatabaseTestCase):
         self.assertEqual(power, (6.856726, 1.234567, 5.622159))
         self.assertEqual(result["lifetime_production"], 12345.678901)
 
-    def test_below_zero_banner(self):
+    def test_home_use_below_zero(self):
         self.poll(NOON, pv_kw=0.0, load_kw=-6.856726, pv_en=100, load_en=50, net_en=-50)
         result = api.now(self.conn, LA, NOON + 60)
         self.assertEqual((result["home_kw"], result["grid_kw"]), (-6.856726, 6.856726))
-        self.assertEqual(result["home_alert"]["lowest_kw"], -6.856726)
 
     def test_today_totals_and_history_add_up_without_rounding(self):
         self.poll(NOON, pv_kw=1.0, load_kw=1.0, pv_en=100.0, load_en=50.0, net_en=-50.0)

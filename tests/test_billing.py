@@ -116,11 +116,11 @@ class TariffTests(unittest.TestCase):
         )
 
     def test_nsc_rate_lookup(self):
-        self.assertEqual(self.tariff.nsc_rate("2026-12"), (0.02804, False))
+        self.assertEqual(self.tariff.nsc_rate("2026-12"), 0.02804)
         latest = self.tariff.program["nsc"]["rates"][-1]
         year, month = (int(part) for part in latest["true_up_month"].split("-"))
         unposted = add_months(date(year, month, 1), 1).strftime("%Y-%m")
-        self.assertEqual(self.tariff.nsc_rate(unposted), (latest["rate"], True))
+        self.assertEqual(self.tariff.nsc_rate(unposted), latest["rate"])
 
     def test_the_nsc_months_have_no_hole_so_the_last_is_the_latest(self):
         months = [entry["true_up_month"] for entry in self.tariff.program["nsc"]["rates"]]
@@ -275,14 +275,12 @@ class LedgerTests(DatabaseTestCase):
         ytd_nem = -150.0 + LEDGER_NET_COST - LEDGER_BASELINE
         ytd_nbc = 40.0 + 2.0 * NBC
         due = ytd_nbc + SURCHARGE * 2.0
-        rate, estimated = self.nsc_rate("2027-01")
-        surplus = 808.0 * rate
+        surplus = 808.0 * self.nsc_rate("2027-01")
         self.assertAlmostEqual(result["balance"], round(ytd_nem, 2))
         self.assertAlmostEqual(result["balance"], -152.15)
         self.assertAlmostEqual(result["credit_may_expire"], round(ytd_nbc - ytd_nem, 2))
         self.assertAlmostEqual(result["estimated_due"], round(due - surplus, 2))
         self.assertEqual(result["nsc_paid_out"], 0.0)
-        self.assertEqual(result["surplus_rate_estimated"], estimated)
         self.assertEqual(result["month"], "January 2027")
         self.assertFalse(result["partial"])
         self.assertEqual(result["logger_from"], midnight(self.DAY, LA))
@@ -293,13 +291,13 @@ class LedgerTests(DatabaseTestCase):
         self.household.utility_users_tax_pct = 10.0
         result = billing.money(self.conn, self.household, LA, self.end_of_day)["true_up"]
         due = (40.0 + 2.0 * NBC) * 1.1 + SURCHARGE * 2.0
-        self.assertAlmostEqual(result["estimated_due"], round(due - 808.0 * self.nsc_rate("2027-01")[0], 2))
+        self.assertAlmostEqual(result["estimated_due"], round(due - 808.0 * self.nsc_rate("2027-01"), 2))
 
     def test_only_the_surplus_left_after_the_fees_is_paid_out(self):
         self.seed(ytd_nbc=5.0)
         result = billing.money(self.conn, self.household, LA, self.end_of_day)["true_up"]
         due = 5.0 + 2.0 * NBC + SURCHARGE * 2.0
-        surplus = 808.0 * self.nsc_rate("2027-01")[0]
+        surplus = 808.0 * self.nsc_rate("2027-01")
         self.assertAlmostEqual(result["nsc_paid_out"], round(surplus - due, 2))
         self.assertEqual(result["estimated_due"], 0.0)
 
@@ -319,7 +317,7 @@ class LedgerTests(DatabaseTestCase):
         self.assertEqual(result["month"], "January 2028")
         self.assertAlmostEqual(result["balance"], round(LEDGER_NET_COST - LEDGER_BASELINE, 2))
         self.assertAlmostEqual(result["balance"], -2.15)
-        paid_out = 8.0 * self.nsc_rate("2028-01")[0] - 2.0 * NBC - SURCHARGE * 2.0
+        paid_out = 8.0 * self.nsc_rate("2028-01") - 2.0 * NBC - SURCHARGE * 2.0
         self.assertAlmostEqual(result["nsc_paid_out"], round(paid_out, 2))
         self.assertEqual(result["estimated_due"], 0.0)
         self.assertTrue(result["partial"])
@@ -372,7 +370,6 @@ class ViewConsistencyTests(DatabaseTestCase):
         return billing.bucket_money(self.conn, self.household, LA, make_buckets(range_kind, day, LA))
 
     def test_day_buckets_add_up_to_the_week_total(self):
-        month_buckets, _ = self.money("month")
         week_buckets, week_totals = self.money("week")
         week_days = make_buckets("week", LEDGER_DAY, LA)
         day_totals = []
@@ -382,13 +379,24 @@ class ViewConsistencyTests(DatabaseTestCase):
             day_totals.append(totals)
             saved = made * WINTER_OFF_PEAK - NBC * sent
             self.assertAlmostEqual(totals["savings"], round(saved, 2))
-            in_month = month_buckets[day.day - 1]
             in_week = week_buckets[next(i for i, b in enumerate(week_days) if b.start == midnight(day, LA))]
             for key in billing.BUCKET_DOLLAR_KEYS:
-                self.assertEqual(in_month[key], totals[key], key)
                 self.assertEqual(in_week[key], totals[key], key)
         for key in billing.BUCKET_DOLLAR_KEYS:
             self.assertAlmostEqual(sum(t[key] for t in day_totals), week_totals[key], delta=0.015)
+
+    def test_month_buckets_are_its_weeks_and_add_up_to_its_total(self):
+        """Friday, Nov 6 to Monday, Nov 9."""
+        self.conn.execute("DELETE FROM meter_readings")
+        write_meter_days(self.conn, date(2026, 11, 6), [(12.0, 10.0), (6.0, 3.0), (9.0, 7.0), (3.0, 1.0)])
+        month_buckets, month_totals = self.money("month")
+        self.assertEqual(month_buckets[2:], [None] * 3)
+        for bucket, day in zip(month_buckets, (date(2026, 11, 6), date(2026, 11, 9)), strict=False):
+            _, week_totals = self.money("week", day)
+            for key in billing.BUCKET_DOLLAR_KEYS:
+                self.assertEqual(bucket[key], week_totals[key], key)
+        for key in ("bought", "solar_credit", "net_cost"):
+            self.assertAlmostEqual(sum(b[key] for b in month_buckets[:2]), month_totals[key], delta=0.015)
 
     def test_whole_month_saved_and_without_solar_include_the_baseline_correction(self):
         """Home use L = made - sent + 2 per day: 4 + 5 + 4 = 13 kWh, under the 22.5 kWh allowance.
@@ -522,7 +530,6 @@ class SeededStatementTests(DatabaseTestCase):
         self.assertEqual(result["balance"], -300.00)
         self.assertEqual(result["credit_may_expire"], 40.00 + 300.00)
         self.assertEqual(result["estimated_due"], round(40.00 - 10.00 - 1000.0 * 0.02740, 2))
-        self.assertFalse(result["surplus_rate_estimated"])
 
 
 if __name__ == "__main__":

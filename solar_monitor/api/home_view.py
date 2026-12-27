@@ -24,10 +24,9 @@ FLOW_KW = 0.05
 HOME_ALERT_DAYS = 7
 POWER_CYCLE_HINT_SECONDS = 24 * 3600
 POWER_CYCLE_HINT = (
-    "Still no connection after a day. Restarting the solar monitoring box often fixes this: "
-    "switch its breaker off for 10 seconds, then back on."
+    "This often helps: switch the solar monitoring box's breaker off for 30 seconds, then back on."
 )
-READINGS_LOOK_WRONG = "The home and grid readings look wrong right now (see the warning above)."
+READINGS_LOOK_WRONG = "The home and grid readings look wrong right now (see the warning below)."
 
 
 def reads_below_zero(load: float | None) -> bool:
@@ -92,8 +91,6 @@ def home_alert(conn: sqlite3.Connection, now_ts: int, latest_below: bool) -> dic
     return {
         "now": latest_below,
         "count": found["count"],
-        "lowest_kw": precise(found["lowest"]),
-        "last_ts": found["last_ts"],
         "days": HOME_ALERT_DAYS,
     }
 

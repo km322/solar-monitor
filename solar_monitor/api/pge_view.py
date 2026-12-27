@@ -244,17 +244,15 @@ def pge_report(
 def pge_check(conn: sqlite3.Connection, tz: ZoneInfo, now_ts: int, status: dict, days: int) -> dict | None:
     """What Home warns about: the last ``days`` days' hours that don't match, and trouble with the pulls.
 
-    None while ``status["problem"]`` keeps the check from running. ``last_ts`` is the start of the newest
-    hour that doesn't match. ``status`` leaves out the account and the places PG&E sends a code.
+    None while ``status["problem"]`` keeps the check from running. ``status`` leaves out
+    the places PG&E sends a code.
     """
     if status.get("problem"):
         return None
     rows = _utility_rows(conn, first_day_checked(conn, tz, now_ts - days * 86400), now_ts)
-    flagged = [row["start"] for row, outcome, _ in _outcomes(conn, tz, rows) if outcome == "flagged"]
     return {
         "days": days,
-        "flagged": len(flagged),
-        "last_ts": flagged[-1] if flagged else None,
+        "flagged": sum(outcome == "flagged" for _, outcome, _ in _outcomes(conn, tz, rows)),
         "status": {name: status.get(name) for name in HOME_STATUS_FIELDS},
     }
 

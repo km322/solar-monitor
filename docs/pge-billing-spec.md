@@ -356,7 +356,7 @@ savings_year = sum_m savings_m - forfeited + nsc_amount        # forfeited and n
 
 - The BSC and Climate Credit appear on both sides and cancel. [M | LOOKBACK]
 - If the system is leased or under a PPA, net savings must subtract those payments, which are outside PG&E billing.
-- **Display rule.** Every daily figure, including "Saved today" and the days in the Day, Week and Month views, uses `sum sav_h` for the day, so the views always add up. The baseline correction `dbase_m` appears only in month totals (computed with the month-to-date allowance) and in the true-up figures, which also add the projected forfeiture and NSC.
+- **Display rule.** Every daily figure, including "Saved today" and the days in the Week view and in Month's weeks, uses `sum sav_h` for the day, so the views always add up. The baseline correction `dbase_m` appears only in month totals (computed with the month-to-date allowance) and in the true-up figures, which also add the projected forfeiture and NSC.
 
 ### 2.8 (d) Export credit value
 

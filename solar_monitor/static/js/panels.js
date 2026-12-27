@@ -4,7 +4,7 @@ import { lowGlyph } from "./charts.js";
 import { $, el, icon, setChildren, setPressed } from "./dom.js";
 import { fmtKwh, fmtWatts, fmtWhen, isNum } from "./format.js";
 import { openPanel } from "./panel-dialog.js";
-import { badge, panelFullScale, panelIcon, panelLook, panelMetricText, panelsAsOf, RAMP, renderHealth, STATUS, STATUS_ORDER } from "./panel-status.js";
+import { panelFullScale, panelIcon, panelLook, panelMetricText, panelsAsOf, RAMP, renderHealth } from "./panel-status.js";
 import * as replay from "./replay.js";
 import * as roofEditor from "./roof-editor.js";
 import { directionName, serialsOf, startingRoof } from "./roof-layout.js";
@@ -55,17 +55,7 @@ function summaryTiles(data) {
   ];
 }
 
-/** What the rings and badges mean. A replay has none. */
-function statusHelp() {
-  return [
-    el("li", {}, [el("span", { className: "ramp-ring", "aria-hidden": "true" }), el("span", {}, [el("strong", { text: "Orange ring" }), " Needs a look."])]),
-    el("li", {}, [badge("low"), el("span", {}, [el("strong", { text: "Low or nothing" }), " Far below the other panels today."])]),
-    el("li", {}, [badge("nodata"), el("span", {}, [el("strong", { text: "No data today" }), " The others made power; this one sent nothing."])]),
-    ...STATUS_ORDER.map((s) => el("li", {}, [badge(s), el("span", {}, [el("strong", { text: STATUS[s].label }), ` ${STATUS[s].long}`])])),
-  ];
-}
-
-/** The colors from 0 to full brightness, and the button that explains how a panel can look. */
+/** The colors from 0 to full brightness, and the button that explains them. */
 function rampLegend(metric, fullScale) {
   const isNow = !replay.isOpen();
   const { num, unit } = panelMetricText(fullScale, metric);
@@ -76,20 +66,18 @@ function rampLegend(metric, fullScale) {
     el("span", { className: "ramp-zero", "aria-hidden": "true" }),
     el("span", { className: "ramp-end", text: "0" }),
     bar,
-    el("span", { className: "ramp-end" }, [el("strong", { text: refText }), ` ${metric === "today" ? "best day" : "best seen"}`]),
+    el("span", { className: "ramp-end" }, [el("strong", { text: refText })]),
     infoButton("Panel colors", () => [
       el("p", {
         text: metric === "today"
-          ? `Brighter means more energy ${isNow ? "today" : "so far that day"}. Full brightness is ${refText}, the best day one panel has made recently.`
-          : `Brighter means more power ${isNow ? "right now" : "at that moment"}. Full brightness is ${refText}, the most one panel has made recently.`,
+          ? `Brighter means more energy ${isNow ? "today" : "so far that day"}. The brightest is ${refText}, the best day of any panel recently.`
+          : `Brighter means more power ${isNow ? "right now" : "at that moment"}. The brightest is ${refText}, the most any panel made recently.`,
       }),
-      el("p", { text: "Panels are compared with that fixed amount, not with each other, so a cloudy day looks dim and a weak panel stands out." }),
       el("ul", { className: "badge-list" }, [
-        el("li", {}, [el("span", { className: "ramp-zero", "aria-hidden": "true" }), el("span", {}, [el("strong", { text: "Dark panel, 0" }), " Made nothing."])]),
-        el("li", {}, [el("span", { className: "ramp-hatch", "aria-hidden": "true" }), el("span", {}, [el("strong", { text: "Striped panel, --" }), " No data. We don't know."])]),
-        ...(isNow ? statusHelp() : []),
+        el("li", {}, [el("span", { className: "ramp-zero", "aria-hidden": "true" }), el("span", {}, [el("strong", { text: "Dark, 0:" }), " Made nothing."])]),
+        el("li", {}, [el("span", { className: "ramp-hatch", "aria-hidden": "true" }), el("span", {}, [el("strong", { text: "Striped, --:" }), " No data."])]),
       ]),
-      isNow ? el("p", { className: "muted", text: "Tap a panel to see its last 7 days." }) : null,
+      isNow ? el("p", { className: "muted", text: "Tap a panel for its last 7 days." }) : null,
     ]),
   ];
 }

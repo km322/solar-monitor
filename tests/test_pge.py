@@ -409,7 +409,7 @@ class HomeCheckTests(DatabaseTestCase):
 
     def test_nothing_pulled_yet(self):
         status = dict.fromkeys(("last_attempt", "last_error", "needs_code", "auth_failed"))
-        self.assertEqual(self.check(), {"days": 7, "flagged": 0, "last_ts": None, "status": status})
+        self.assertEqual(self.check(), {"days": 7, "flagged": 0, "status": status})
 
     def test_an_hour_eight_days_old_is_left_out(self):
         eight_days_ago, recent = local_ts(2026, 11, 12, 8), local_ts(2026, 11, 18, 8)
@@ -418,15 +418,14 @@ class HomeCheckTests(DatabaseTestCase):
         write_pge(self.conn, eight_days_ago, [3.0])
         write_pge(self.conn, recent, [3.0, 3.0, 2.0])
         check = self.check()
-        self.assertEqual((check["days"], check["flagged"], check["last_ts"]), (7, 2, recent + 3600))
+        self.assertEqual((check["days"], check["flagged"]), (7, 2))
         self.assertEqual(pge_view.pge_report(self.conn, LA, NOW, idle_status())["flagged_total"], 3)
 
     def test_the_days_end_now_and_start_that_many_days_before(self):
         start = NOW - self.WEEK - 2 * 3600
         write_grid(self.conn, start, [(0.0, 0.0)] * 4)
         write_pge(self.conn, start, [3.0] * 4)
-        check = self.check()
-        self.assertEqual((check["flagged"], check["last_ts"]), (2, NOW - self.WEEK + 3600))
+        self.assertEqual(self.check()["flagged"], 2)
         self.assertEqual(self.check(days=1)["flagged"], 0)
         self.assertEqual(self.check(days=8)["flagged"], 4)
 
@@ -443,7 +442,7 @@ class HomeCheckTests(DatabaseTestCase):
         with mock.patch.object(pge_view, "_app_costs") as costs:
             check = self.check()
         costs.assert_not_called()
-        self.assertEqual((check["flagged"], check["last_ts"]), (3, report["flagged"][0]["start"]))
+        self.assertEqual(check["flagged"], 3)
 
     def test_bad_reads_across_the_start_of_the_days_are_sorted_as_the_report_sorts_them(self):
         """Counters that read 0 from just before the midnight Home's days start to past 3 AM.
@@ -467,11 +466,11 @@ class HomeCheckTests(DatabaseTestCase):
         self.assertEqual((report["days"][0]["date"], report["days"][0]["estimated"]), ("2026-11-13", 4))
         self.assertEqual(report["flagged_total"], 0)
         check = pge_view.pge_check(self.conn, LA, now, idle_status(), 7)
-        self.assertEqual((check["flagged"], check["last_ts"]), (0, None))
+        self.assertEqual(check["flagged"], 0)
 
     def test_without_a_grid_meter_nothing_is_flagged(self):
         write_pge(self.conn, local_ts(2026, 11, 18, 8), [3.0, 4.0])
-        self.assertEqual((self.check()["flagged"], self.check()["last_ts"]), (0, None))
+        self.assertEqual(self.check()["flagged"], 0)
 
     def test_nothing_for_home_while_the_check_cant_run(self):
         start = local_ts(2026, 11, 18, 8)
@@ -488,7 +487,6 @@ class HomeCheckTests(DatabaseTestCase):
             "last_sync": NOW - 3600,
             "last_attempt": NOW - 60,
             "last_error": "PG&E is down.",
-            "account": "1234567890",
             "needs_code": False,
             "auth_failed": True,
         }
@@ -537,7 +535,15 @@ class OlderHistoryTests(DatabaseTestCase):
         for name in ("production", "consumption", "net"):
             self.assertIsNone(data["totals"][name])
             self.assertEqual({b[name] for b in data["buckets"]}, {None})
-        self.assertEqual(self.history("month", date(2024, 5, 1))["older"]["net"][0], -0.5)
+
+    def test_older_weeks_and_days_each_have_their_own_scale(self):
+        for day, net in ((1, 2.0), (3, 3.0), (5, -4.0)):
+            write_pge(self.conn, local_ts(2024, 5, day, 8), [net])
+        month = self.history("month", date(2024, 5, 1))["older"]
+        self.assertEqual(month["net"], [5.0, -4.0, None, None, None])
+        self.assertEqual((month["max_kwh"], month["min_kwh"]), (5.0, -4.0))
+        week = self.history("week", date(2024, 5, 1))["older"]
+        self.assertEqual((week["max_kwh"], week["min_kwh"]), (3.0, -4.0))
 
     def test_the_hour_of_the_first_reading_and_later_ones_are_left_out(self):
         write_pge(self.conn, local_ts(2026, 11, 9, 23), [1.0, 2.0, 4.0, 8.0, 16.0])
@@ -663,7 +669,6 @@ class FakeClient:
     def __init__(self, script: Script):
         self.script = script
         self.closed = False
-        self.account_label = None
         script.clients.append(self)
 
     async def login(self, login_data):
@@ -692,7 +697,6 @@ class FakeClient:
         self.script.calls.append(("hours", start, end))
         if self.script.hours_error:
             raise self.script.hours_error
-        self.account_label = "account ending 1234"
         return list(self.script.hours)
 
     async def close(self):
@@ -747,7 +751,6 @@ class PgeSyncTests(unittest.TestCase):
         status = sync.submit_code(" 123 456 ")
         self.assertEqual(status["state"], "idle")
         self.assertEqual(status["last_sync"], int(self.clock.now))
-        self.assertEqual(status["account"], "account ending 1234")
         self.assertIsNone(status["last_error"])
         self.assertEqual(self.stored(), [(local_ts(2026, 11, 10, 8), 1.5, 0.6)])
         calls = self.script.calls
@@ -1643,7 +1646,6 @@ class DemoClientTests(unittest.TestCase):
         start, end = datetime.fromtimestamp(NOW - 5 * 86400, LA), datetime.fromtimestamp(NOW, LA)
         client = self.client()
         hours = asyncio.run(client.hours(start, end))
-        self.assertEqual(client.account_label, pge.DEMO_ACCOUNT)
         self.assertGreater(len(hours), 24 * 3)
         self.assertLessEqual(hours[-1].end, NOW - pge.DEMO_LAG_SECONDS)
         self.assertGreaterEqual(hours[0].start, start.timestamp())

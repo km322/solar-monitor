@@ -26,7 +26,7 @@ Notes under the card say when prices may be out of date, when settings use defau
 
 ## The $ view in History
 
-It shows each period's cost without solar, your cost, the cost with the fixed charge, and what solar saved.
+It shows each period's cost without solar, your cost, the total cost with the fixed charge, and what solar saved.
 
 - The rows of a day or week add up to its total, give or take a few cents.
 - PG&E works out its baseline adjustment per month, so it is only in the totals for whole months and in the true-up balance.

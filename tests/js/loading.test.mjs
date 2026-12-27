@@ -114,14 +114,14 @@ test("History shows PG&E's grid use from before the logger, and says what is mis
   const bucket = (i) => ({ label: `${i} AM`, start: start + i * 3600, end: start + (i + 1) * 3600, has_data: false, estimated: false, complete: false, production: null, consumption: null, net: null });
   const older = { until: new Date(2026, 10, 10, 9).getTime() / 1000, net: [1.5, -2], total: -0.5, max_kwh: 6, min_kwh: -7 };
   const none = { production: null, consumption: null, net: null };
-  for (const [fields, note] of [[{ older }, /^Until Tuesday, Nov 10, 2026 there is only grid use/], [{}, /^$/]]) {
+  for (const [fields, note] of [[{ older }, /^Until Nov 10, 2026 there is only grid use/], [{}, /^$/]]) {
     const load = history.load();
     sent("/api/history?range=day", { ...historyAnswer("day", "Sunday, Jun 1"), totals: none, buckets: [bucket(0), bucket(1)], ...fields }).answer();
     await load;
     assert.match($("hist-older").textContent, note);
     assert.equal($("hist-older").hidden, !fields.older);
-    assert.equal(/0\.50.*Export/.test($("hist-tiles").textContent), Boolean(fields.older));
-    assert.equal(/1\.50 Import.*2\.00 Export/.test($("hist-table").textContent), Boolean(fields.older));
+    assert.equal(/To grid0\.50/.test($("hist-tiles").textContent), Boolean(fields.older));
+    assert.equal(/1\.50 bought.*2\.00 sent/.test($("hist-table").textContent), Boolean(fields.older));
   }
 });
 
