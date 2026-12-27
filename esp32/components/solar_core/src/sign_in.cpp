@@ -231,6 +231,7 @@ void write_signin_page(Out& out, std::string_view error, std::string_view userna
     out.put(R"(<!doctype html><html lang="en"><head><meta charset="utf-8">)"
             R"(<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">)"
             R"(<meta name="color-scheme" content="light dark">)"
+            R"(<meta name="mobile-web-app-capable" content="yes">)"
             R"(<meta name="apple-mobile-web-app-capable" content="yes">)"
             R"(<meta name="apple-mobile-web-app-title" content="Solar">)"
             R"(<title>Sign in - Solar</title>)"

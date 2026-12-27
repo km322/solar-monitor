@@ -48,7 +48,7 @@ Charts by day, week, month, year and lifetime.
 
 Add it to the home screen and it opens like an app. A [sign-in](docs/settings.md#sign-in) is optional.
 
-![Three phone screens side by side: Home, the panels on the roof, and a month of solar energy](docs/images/phone.webp)
+![Three phone screens side by side: Home, the panels on the roof, and a month of solar energy by week](docs/images/phone.webp)
 
 ### Problems found and explained
 

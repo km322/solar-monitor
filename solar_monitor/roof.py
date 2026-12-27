@@ -1,4 +1,4 @@
-"""The roof drawing of the Panels screen, the only thing the dashboard can change.
+"""The roof drawing of the Panels screen, which the page can change.
 
 The page sends ``{"layout": <object or null>}``. It is checked here and kept word for word next to the
 database. The ESP32's ``roof.cpp`` has the same rules, and ``contract_test.py`` compares the two.
