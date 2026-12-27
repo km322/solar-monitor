@@ -124,6 +124,7 @@ void Dashboard::answer_api(const Request& request, std::string_view path, Respon
         json.key("check").boolean(true);
         json.key("pge").boolean(false);
         json.key("live").boolean(true);
+        json.key("update").boolean(false);
         json.key("version").string(settings_.version);
         json.end_object();
         out.finish();

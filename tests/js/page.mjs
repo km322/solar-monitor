@@ -116,19 +116,12 @@ class PageNode extends EventTarget {
   }
 }
 
-const byId = new Map();
 const waiting = [];
+const stored = new Map();
 
-Object.assign(globalThis, {
-  Node: PageNode,
-  window: Object.assign(new EventTarget(), { innerWidth: 1280, innerHeight: 800 }),
-  location: { hash: "", assign() {}, reload() {} },
-  requestAnimationFrame: (draw) => later(draw),
-  matchMedia: () => ({ matches: false }),
-  IntersectionObserver: class { observe() {} },
-  getComputedStyle: () => ({ fontFamily: "" }),
-  localStorage: { getItem: () => null, setItem() {} },
-  document: Object.assign(new EventTarget(), {
+function newDocument() {
+  const byId = new Map();
+  return Object.assign(new EventTarget(), {
     body: new PageNode(),
     hidden: false,
     activeElement: null,
@@ -141,11 +134,41 @@ Object.assign(globalThis, {
     createTextNode: (text) => Object.assign(new PageNode(), { textContent: text }),
     querySelector: () => null,
     querySelectorAll: () => [],
-  }),
-  fetch: (url) => new Promise((resolve, reject) => waiting.push({ url, resolve, reject })),
+  });
+}
+
+Object.assign(globalThis, {
+  Node: PageNode,
+  window: Object.assign(new EventTarget(), { innerWidth: 1280, innerHeight: 800 }),
+  location: { hash: "", assign() {}, reload() {} },
+  requestAnimationFrame: (draw) => later(draw),
+  matchMedia: () => ({ matches: false }),
+  IntersectionObserver: class { observe() {} },
+  getComputedStyle: () => ({ fontFamily: "" }),
+  localStorage: { getItem: () => null, setItem() {} },
+  sessionStorage: {
+    getItem: (key) => stored.get(key) ?? null,
+    setItem: (key, value) => stored.set(key, value),
+    removeItem: (key) => stored.delete(key),
+  },
+  document: newDocument(),
+  fetch: (url, { body, signal } = {}) =>
+    new Promise((resolve, reject) => {
+      const sent = { url, body, resolve, reject };
+      waiting.push(sent);
+      signal?.addEventListener("abort", () => {
+        if (waiting.includes(sent)) waiting.splice(waiting.indexOf(sent), 1);
+        reject(signal.reason);
+      });
+    }),
 });
 
 export const $ = (id) => document.getElementById(id);
+
+/** Start with an empty page, as the browser does when it loads one. The modules have to be loaded again too. */
+export function clearPage() {
+  globalThis.document = newDocument();
+}
 
 /** The addresses that wait for an answer, oldest first. */
 export const requested = () => waiting.map(({ url }) => url);
@@ -156,12 +179,13 @@ export async function failAll() {
   await settle();
 }
 
-/** Take the request to this address that waits the longest; a test answers or fails it. */
+/** Take the request to this address that waits the longest, with the body it sent; a test answers or fails it. */
 export function request(url) {
   const index = waiting.findIndex((sent) => sent.url === url);
   if (index < 0) throw new Error(`No request to ${url} is waiting`);
-  const [{ resolve, reject }] = waiting.splice(index, 1);
+  const [{ body: sent, resolve, reject }] = waiting.splice(index, 1);
   return {
+    sent,
     answer: (body, { status = 200, version = "1" } = {}) =>
       resolve({ ok: status < 400, status, headers: new Headers({ "X-Dashboard-Version": version }), json: async () => body }),
     fail: () => reject(new TypeError("Failed to fetch")),

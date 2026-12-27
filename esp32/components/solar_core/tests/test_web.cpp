@@ -88,7 +88,7 @@ void test_unset_clock() {
     EXPECT(site.get("/api/nothing").status == 404);
     EXPECT(site.get("/").status == 200);
     EXPECT(site.get("/api/session").body ==
-           R"({"check": true, "pge": false, "live": true, "version": "1.2.3"})");
+           R"({"check": true, "pge": false, "live": true, "update": false, "version": "1.2.3"})");
     FakeResponse response;
     EXPECT(site.ask(response, Method::kPost, "/api/check") == Dashboard::Next::kRunCheck);
 }

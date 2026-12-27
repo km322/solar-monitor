@@ -1,7 +1,7 @@
-/** Home's picture: new numbers don't draw the landscape again, and its flows go on at a new speed. */
+/** Home's picture: new numbers don't draw the landscape again, its flows go on at a new speed, and all of it comes to rest. */
 
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { $ } from "./page.mjs";
 import { drawScene } from "../../solar_monitor/static/js/scene.js";
 import { momentOf } from "../../solar_monitor/static/js/scene/moment.js";
@@ -56,4 +56,39 @@ test("without a meter there is no grid, and without a connection no numbers", ()
   assert.equal(ways.length, 0);
   assert.equal($("readout").hidden, true);
   assert.equal(label, "No connection to the solar system. No live numbers.");
+});
+
+test("a touch sets the picture in motion for a while, and a window over it stops it", () => {
+  const frames = [];
+  let time = performance.now();
+  const glide = () => {
+    while (frames.length) frames.shift()((time += 16));
+  };
+  mock.timers.enable({ apis: ["setTimeout"] });
+  mock.method(globalThis, "requestAnimationFrame", (draw) => frames.push(draw));
+  draw();
+  const picture = $("holder").children[0];
+  const touch = () => picture.dispatchEvent(new Event("pointerenter"));
+  const cloud = { currentTime: 0, playbackRate: 1, effect: { getTiming: () => ({ iterations: Infinity }) }, play: () => (cloud.runs = true), pause: () => (cloud.runs = false) };
+  picture.getAnimations = () => [cloud];
+
+  touch();
+  assert.equal(cloud.runs, false);
+  glide();
+  assert.equal(cloud.runs, true);
+  assert.ok(Math.abs(cloud.currentTime - 1500) < 60, `${cloud.currentTime} ms at half the pace on average`);
+
+  mock.timers.tick(13_000);
+  assert.equal(cloud.runs, false);
+  glide();
+  assert.equal(cloud.runs, false);
+  assert.ok(Math.abs(cloud.currentTime - 3000) < 120, `${cloud.currentTime} ms with the way to rest`);
+
+  touch();
+  glide();
+  mock.method(document, "querySelector", () => picture);
+  document.dispatchEvent(new Event("toggle"));
+  assert.equal(cloud.runs, false);
+  touch();
+  assert.equal(frames.length, 0);
 });

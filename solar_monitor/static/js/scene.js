@@ -4,7 +4,7 @@ import { el, icon } from "./dom.js";
 import { fmtKw, fmtKwh, isNum } from "./format.js";
 import { panelIssues } from "./panel-status.js";
 import { layoutOf, paintArt } from "./scene/art.js";
-import { mix, times } from "./scene/paint.js";
+import { clamp, mix, times } from "./scene/paint.js";
 
 /** From this width on the wide layout is used, with the numbers in the picture. */
 const WIDE_PX = 700;
@@ -13,6 +13,14 @@ const FLOWING_KW = 0.01;
 /** A drop's time from end to end at no power, and how a change of the picture fades in, in milliseconds. */
 const FLOW_MS = 6000;
 const FADE_MS = 1500;
+/**
+ * How long the picture moves after it came into view, was touched or got another flow, and how long it takes to set off and
+ * to come to rest, in milliseconds. Every frame costs the same energy, however little moves in it, so an open page must rest.
+ */
+const AWAKE_MS = 13000;
+const GLIDE_MS = 3000;
+/** The longest step from one frame to the next, so that nothing jumps while the page is busy. */
+const STEP_MS = 50;
 const OFF_ICONS = { offline: ["wifiOff", "serious"], waiting: ["hourglass", "neutral"] };
 
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
@@ -22,25 +30,59 @@ const over = el("div");
 const picture = el("div", { role: "img" }, [arts, ways, over]);
 /** What each layer shows now, by its name; for a flow also its element and motions. */
 const drawn = { flows: {} };
+/** pace: from 0 at rest to 1. goal: the pace it glides to. frame: the next one of a glide, else 0. timer: until it goes to rest. */
+const clock = { pace: 0, goal: 0, last: 0, frame: 0, timer: 0 };
 let isSeen = true;
 
-/** Clouds and all else that repeats go by the page's clock, so a new drawing goes on where the last one was. A start time would set still ones in motion. */
-function keepTime() {
-  for (const motion of arts.getAnimations({ subtree: true })) if (motion.playState !== "paused") motion.startTime = 0;
+/** All that moves without end: clouds and other small things, and the drops of the flows. */
+const motionsIn = (node) => node.getAnimations({ subtree: true }).filter(({ effect }) => effect.getTiming().iterations === Infinity);
+
+/** Whether something could move, and somebody would see it. */
+const canMove = () => isSeen && !document.hidden && !drawn.isOff && !calm.matches && !document.querySelector("dialog[open]") && motionsIn(picture).length > 0;
+
+/** At full pace the browser moves everything by itself, which costs least. Until then, and at rest, only tick does. */
+function playOrPause() {
+  const act = clock.pace === 1 && !clock.frame ? "play" : "pause";
+  for (const motion of motionsIn(picture)) motion[act]();
 }
 
-function runFlows() {
-  const act = isSeen && !calm.matches ? "play" : "pause";
-  for (const { motions } of Object.values(drawn.flows)) for (const motion of motions) motion[act]();
+/** One frame of a glide. */
+function tick(now) {
+  const step = Math.min(STEP_MS, now - clock.last);
+  clock.last = now;
+  clock.pace = clamp(clock.pace + (clock.goal ? step : -step) / GLIDE_MS);
+  for (const motion of motionsIn(picture)) motion.currentTime += step * clock.pace * motion.playbackRate;
+  clock.frame = clock.pace === clock.goal ? 0 : requestAnimationFrame(tick);
+  if (!clock.frame) playOrPause();
 }
 
-/** Nothing moves while the picture is off the screen or on a hidden view. */
+function glideTo(goal) {
+  clock.goal = goal;
+  if (!clock.frame && clock.pace !== goal) Object.assign(clock, { last: performance.now(), frame: requestAnimationFrame(tick) });
+  playOrPause();
+}
+
+function stop() {
+  Object.assign(clock, { pace: 0, goal: 0 });
+  playOrPause();
+}
+
+/** Move for a while from now on, or stop at once. */
+function wake() {
+  clearTimeout(clock.timer);
+  if (!canMove()) return stop();
+  glideTo(1);
+  clock.timer = setTimeout(glideTo, AWAKE_MS, 0);
+}
+
 new IntersectionObserver((entries) => {
   isSeen = entries.at(-1).isIntersecting;
-  picture.classList.toggle("is-away", !isSeen);
-  if (isSeen) keepTime();
-  runFlows();
+  wake();
 }).observe(picture);
+picture.addEventListener("pointerenter", wake);
+document.addEventListener("visibilitychange", wake);
+/** Of a dialog that opens or closes. */
+document.addEventListener("toggle", wake, true);
 
 const madeTodayMode = (now) => now.state === "resting" && now.today && isNum(now.today.production);
 
@@ -98,20 +140,23 @@ function showFlows(L, flows) {
     drawn.flows[kind] = flow;
   }
   const nodes = Object.values(drawn.flows).map(({ node }) => node);
-  if (nodes.length !== ways.children.length || nodes.some((node, i) => node !== ways.children[i])) ways.replaceChildren(...nodes);
-  runFlows();
+  if (nodes.length === ways.children.length && nodes.every((node, i) => node === ways.children[i])) return;
+  ways.replaceChildren(...nodes);
+  wake();
 }
 
-/** Paint the landscape again only when it looks different, and fade over to it unless the layout changed. Moving a drawing in the page would start its clouds again. */
+/** Paint the landscape again only when it looks different, and fade over to it unless the layout changed. Its clouds go on where the last ones were. */
 function showArt(L, view) {
   const key = JSON.stringify(view);
   if (drawn.key === key) return;
   const art = el("div", { className: "art" }, paintArt(view, L));
   const fades = drawn.w === L.w && !calm.matches;
+  const time = motionsIn(arts)[0]?.currentTime ?? 0;
   Object.assign(drawn, { key, w: L.w });
   if (!fades) arts.replaceChildren(art);
   else arts.append(art);
-  keepTime();
+  for (const motion of motionsIn(art)) motion.currentTime = time;
+  playOrPause();
   if (!fades) return;
   art.animate([{ opacity: 0 }, { opacity: 1 }], FADE_MS).onfinish = () => {
     while (art.previousSibling) art.previousSibling.remove();
@@ -131,7 +176,8 @@ export function drawScene(holder, readout, now, moment, panelsData) {
   const off = OFF_ICONS[now.state];
   const L = layoutOf(isWide, now.has_consumption);
   const panels = panelsData?.panels ?? [];
-  picture.className = `scene ${moment.look === "night" ? "is-dark" : ""} ${off ? "is-off" : ""} ${isSeen ? "" : "is-away"}`;
+  picture.className = `scene ${moment.look === "night" ? "is-dark" : ""} ${off ? "is-off" : ""}`;
+  drawn.isOff = Boolean(off);
   showArt(L, { isWide, hasGrid: now.has_consumption, ...moment, count: panels.length || 16, marks: off ? [] : marks({ ...panelsData, panels }) });
 
   const flows = [];
@@ -139,6 +185,7 @@ export function drawScene(holder, readout, now, moment, panelsData) {
   if (!off && now.has_consumption && now.grid_direction === "exporting") flows.push(["grid", L.grid, now.grid_kw]);
   if (!off && now.has_consumption && now.grid_direction === "importing") flows.push(["grid", [...L.grid].reverse(), now.grid_kw]);
   showFlows(L, flows);
+  if (off) stop();
 
   const numbers = off ? [] : figures(now);
   const badge = off && el("span", { className: `scene-badge tone-${off[1]}`, style: at(L, [L.house[0], L.h * 0.27]) }, [icon(off[0])]);

@@ -187,6 +187,15 @@ export function loadingView(title, isSlow = true) {
   ]);
 }
 
+/** What a window says about a request that failed. */
+export const errorText = (error) =>
+  error.status
+    ? "The solar computer answered with an error. Try again; if it keeps happening, look at its log (logs/solar.log, or docker compose logs in Docker)."
+    : "The solar computer did not answer. Check that it is on and connected to the Wi-Fi, then try again.";
+
+/** The button that repeats what a window is for. */
+export const againButton = (text, onclick) => el("button", { type: "button", className: "btn", onclick }, [icon("refresh"), el("span", { text })]);
+
 /** [term, text] pairs as a window's list of readings. */
 export function readings(facts) {
   return el("dl", { className: "cd-readings" }, facts.flatMap(([term, text]) => [el("dt", { text: term }), el("dd", { text })]));

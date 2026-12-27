@@ -3,6 +3,7 @@
 * Only the owner of ``.env`` can usually read it, and that can be any user id, so the app gets a copy.
 * ``TZ`` from ``.env`` becomes the container's time zone, also for commands run with ``docker exec``.
 * Files that someone copied into the data volume are handed over to the app's user.
+* A release that the update button put in the data volume runs in place of the image's code, never as root.
 """
 
 from __future__ import annotations
@@ -14,7 +15,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from solar_monitor.config import PROJECT_ROOT, parse_env_file
+from solar_monitor.config import DEFAULT_CONFIG, PROJECT_ROOT, parse_env_file
+from solar_monitor.update import docker_folder
 
 USER = "solar"
 UTC = "Etc/UTC"
@@ -43,12 +45,14 @@ def main() -> None:
     copy_settings(Path("/settings"), PROJECT_ROOT, user.pw_uid, user.pw_gid)
     zone = {**parse_env_file(PROJECT_ROOT / ".env"), **os.environ}.get("TZ") or UTC
     set_time_zone(zone, Path("/usr/share/zoneinfo"), Path("/etc/localtime"))
-    subprocess.run(["chown", "-R", f"{USER}:", os.environ["SOLAR_DATA_DIR"]])
+    data = os.environ["SOLAR_DATA_DIR"]
+    subprocess.run(["chown", "-R", f"{USER}:", data])
     os.setgroups([])
     os.setgid(user.pw_gid)
     os.setuid(user.pw_uid)
-    app = [sys.executable, "-m", "solar_monitor.run", "--port", os.environ["SOLAR_PORT"], *sys.argv[1:]]
-    os.execv(app[0], app)
+    os.chdir(docker_folder(Path(data), PROJECT_ROOT))
+    options = ["--config", str(DEFAULT_CONFIG), "--port", os.environ["SOLAR_PORT"], *sys.argv[1:]]
+    os.execv(sys.executable, [sys.executable, "-m", "solar_monitor.run", *options])
 
 
 if __name__ == "__main__":

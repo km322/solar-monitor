@@ -319,13 +319,13 @@ class DaysTestCase(DatabaseTestCase):
         return api.history(self.conn, range_kind, OUTAGE_DAY, LA, LAST_DAY, household)["buckets"]
 
     def snapshot(self):
-        """Hourly and daily energy buckets over Nov 10-12, their covered seconds, and billing's hours."""
+        """Hourly and daily energy buckets over Nov 10-12, and billing's hours."""
         hourly, daily = (span_buckets(span, FIRST_DAY, LAST_DAY, LA) for span in ("day", "week"))
-        covered = [common.fill_site_buckets(self.conn, buckets) for buckets in (hourly, daily)]
+        for buckets in (hourly, daily):
+            common.fill_site_buckets(self.conn, buckets)
         return (
             hourly,
             daily,
-            covered,
             billing.hours(self.conn, billing.Tariff(HOUSEHOLD), LA, FIRST_DAY, LAST_DAY),
         )
 
@@ -351,9 +351,9 @@ class ScenarioTests(DaysTestCase):
         self.assertAlmostEqual(days[0]["filled"]["production"], sum(SOLAR.values()), places=5)
 
     def test_the_fill_only_moves_energy_between_hours(self):
-        hourly, daily, _, priced = self.snapshot()
+        hourly, daily, priced = self.snapshot()
         self.conn.execute("DELETE FROM utility_hours")
-        lumped_hourly, lumped_daily, _, spread = self.snapshot()
+        lumped_hourly, lumped_daily, spread = self.snapshot()
         for after, before in [
             *zip(daily, lumped_daily, strict=True),
             *zip(hourly, lumped_hourly, strict=True),

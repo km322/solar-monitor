@@ -35,7 +35,7 @@ To see it without a PG&E account, [run the demo](../README.md#try-the-demo). Its
    .venv/bin/python -m pip install opower
    .venv/bin/python -m solar_monitor.service install
    ```
-   From now on, use `.venv/bin/python` instead of `python3` for `service install`, also after an update.
+   From now on, use `.venv/bin/python` instead of `python3` for `service install`, also when you update by hand.
 
    **Docker**, in the `docker` folder. The package is already there:
    ```sh

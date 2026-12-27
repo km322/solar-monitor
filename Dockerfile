@@ -7,7 +7,7 @@ RUN pip install --no-cache-dir --only-binary=:all: "opower>=0.25" \
     && useradd solar \
     && install -d -o solar -g solar /data
 
-COPY LICENSE config.toml ./
+COPY LICENSE Dockerfile config.toml ./
 COPY docker docker
 COPY solar_monitor solar_monitor
 RUN chmod -R a+rX . && python -c "import opower, solar_monitor.run"

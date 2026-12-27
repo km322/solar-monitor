@@ -220,7 +220,10 @@
       Made by Ketan. Tip me on Venmo
       <span class="nowrap"><a href="https://venmo.com/u/Ketan-Mittal-1" target="_blank" rel="noopener noreferrer">@Ketan-Mittal-1</a> :D</span>
     </p>
-    <p class="footer-version" id="app-version" hidden></p>
+    <p class="footer-version">
+      <span id="app-version" hidden></span>
+      <button type="button" class="footer-link" id="update-open" aria-haspopup="dialog" hidden><span>Check for updates</span></button>
+    </p>
   </footer>
 
   <dialog id="panel-dialog" aria-labelledby="pd-title">
@@ -267,6 +270,22 @@
       </button>
     </div>
     <div class="pd-body" id="pg-body"></div>
+  </dialog>
+
+  <dialog id="update-dialog" class="check-dialog" aria-labelledby="ud-title">
+    <div class="pd-head">
+      <span class="cd-icon" aria-hidden="true">
+        <svg class="icon" viewBox="0 0 24 24" focusable="false"><path d="M12 3.5v11.5M6.5 9.5 12 15l5.5-5.5M4.5 20h15"/></svg>
+      </span>
+      <div class="pd-heading">
+        <h2 id="ud-title">Updates</h2>
+        <div class="pd-status cd-status" id="ud-status" aria-live="polite"></div>
+      </div>
+      <button type="button" class="icon-btn" id="ud-close" aria-label="Close">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <div class="pd-body" id="ud-body"></div>
   </dialog>
 
   <dialog id="roof-dialog" class="check-dialog" aria-labelledby="rd-title">

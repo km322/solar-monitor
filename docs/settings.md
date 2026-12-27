@@ -18,7 +18,7 @@ Changes take effect after a restart:
 
 ## Sign-in
 
-Without a sign-in, anyone on your home network can open the dashboard and change the drawing of the roof. To ask for a username and password, fill in both in `.env`:
+Without a sign-in, anyone on your home network can open the dashboard, change the drawing of the roof and install updates. To ask for a username and password, fill in both in `.env`:
 
 ```sh
 DASHBOARD_USERNAME=

@@ -1,6 +1,8 @@
 """Dashboard server routes, served from a small simulated database at a fixed time."""
 
 import ast
+import contextlib
+import gzip
 import http.client
 import io
 import json
@@ -132,14 +134,17 @@ class WebTests(unittest.TestCase):
             status, headers, body = self.get(path)
             self.assertEqual(status, 200, path)
             self.assertIn("text/html", headers["Content-Type"], path)
-            self.assertIn(b"/static/app.js", body, path)
+            self.assertIn(f"/static/{web.static_version()}/app.js".encode(), body, path)
         self.assertEqual(self.get("/static/icon.svg")[0], 200)
 
     def test_every_asset_the_page_loads_is_served(self):
         html = self.get("/")[2].decode()
         pending = re.findall(r"""(?:src|href)=["'](/static/[^"']+)["']""", html)
-        self.assertIn("/static/app.js", pending)
-        self.assertIn("/static/style.css", pending)
+        folder = f"/static/{web.static_version()}/"
+        self.assertIn(f"{folder}app.js", pending)
+        self.assertIn(f"{folder}style.css", pending)
+        self.assertEqual([url for url in pending if not url.startswith(folder)], [])
+        named = {url for url in pending if url.endswith(".js")}
         seen = set()
         while pending:
             url = pending.pop()
@@ -151,6 +156,7 @@ class WebTests(unittest.TestCase):
             if url.endswith(".js"):
                 self.assertIn("javascript", headers["Content-Type"], url)
                 pending += [urljoin(url, target) for target in JS_IMPORT.findall(body.decode())]
+                self.assertIn(url, named, "the page names every module, so none is found late")
             elif url.endswith(".css"):
                 self.assertIn("text/css", headers["Content-Type"], url)
 
@@ -159,6 +165,44 @@ class WebTests(unittest.TestCase):
             self.assertEqual(self.get(path)[1]["Cache-Control"], "no-cache", path)
         for path in ("/api/now", "/api/history", "/api/panels", "/api/timelapse", "/api/nothing"):
             self.assertEqual(self.get(path)[1]["Cache-Control"], "no-store", path)
+
+    def test_a_browser_keeps_a_file_until_the_version_in_its_address_changes(self):
+        plain = self.get("/static/app.js")[2]
+        _, headers, body = self.get(f"/static/{web.static_version()}/app.js")
+        self.assertEqual((headers["Cache-Control"], body), ("max-age=31536000, immutable", plain))
+        status, headers, body = self.get("/static/0123456789ab/app.js")
+        self.assertEqual((status, headers["Cache-Control"], body), (200, "no-cache", plain))
+
+    def test_files_and_long_answers_are_compressed_for_who_can_read_that(self):
+        for path in ("/", "/static/app.js", "/api/timelapse"):
+            with self.subTest(path=path):
+                _, headers, body = get(DEMO, path, headers={"Accept-Encoding": "gzip, deflate"})
+                self.assertEqual((headers["Content-Encoding"], headers["Vary"]), ("gzip", "Accept-Encoding"))
+                self.assertEqual(gzip.decompress(body), self.get(path)[2])
+        self.assertIsNone(
+            get(DEMO, "/api/session", headers={"Accept-Encoding": "gzip"})[1]["Content-Encoding"]
+        )
+
+    def test_a_connection_serves_more_requests_until_a_post(self):
+        parts = urlsplit(DEMO)
+        with contextlib.closing(http.client.HTTPConnection(parts.hostname, parts.port, timeout=10)) as conn:
+            for path in ("/", "/api/session", "/static/nothing"):
+                conn.request("GET", path)
+                conn.getresponse().read()
+                self.assertIsNotNone(conn.sock, path)
+            conn.request("POST", "/api/nothing", body=b"GET /api/now HTTP/1.1\r\n\r\n")
+            answer = conn.getresponse()
+            self.assertEqual((answer.status, answer.headers["Connection"]), (501, "close"))
+            answer.read()
+            self.assertIsNone(conn.sock)
+
+    def test_a_request_with_a_body_ends_the_connection(self):
+        """The body would be taken for the next request."""
+        inner = b"GET /api/session HTTP/1.1\r\n\r\n"
+        for header in (b"Content-Length: %d" % len(inner), b"Transfer-Encoding: chunked"):
+            with self.subTest(header=header):
+                answer = send_raw(DEMO, b"GET /api/session HTTP/1.1\r\n" + header + b"\r\n\r\n" + inner)
+                self.assertEqual(answer.count(b"HTTP/1.1 200"), 1)
 
     def test_static_path_traversal_is_blocked(self):
         for path in (
@@ -349,12 +393,12 @@ class WebTests(unittest.TestCase):
         self.assertEqual(head_headers["Content-Length"], str(len(body)))
 
     def test_a_request_without_a_host_header_is_served(self):
-        self.assertTrue(send_raw(DEMO, b"GET /api/now HTTP/1.0\r\n\r\n").startswith(b"HTTP/1.0 200 "))
+        self.assertTrue(send_raw(DEMO, b"GET /api/now HTTP/1.0\r\n\r\n").startswith(b"HTTP/1.1 200 "))
 
     def test_an_address_that_makes_no_sense_is_a_400(self):
         for method in (b"GET", b"HEAD", b"POST"):
             reply = send_raw(DEMO, method + b" http://[ HTTP/1.1\r\nHost: localhost\r\n\r\n")
-            self.assertTrue(reply.startswith(b"HTTP/1.0 400 "), (method, reply))
+            self.assertTrue(reply.startswith(b"HTTP/1.1 400 "), (method, reply))
 
     def test_responses_carry_security_headers_and_hide_the_python_version(self):
         paths = ("/", "/static/app.js", "/api/now", "/api/nothing")
@@ -389,7 +433,7 @@ class WebTests(unittest.TestCase):
 
     def test_the_footer_shows_the_version_from_the_session(self):
         self.assertEqual(self.get_json("/api/session")[1]["version"], __version__)
-        self.assertIn(b'<p class="footer-version" id="app-version" hidden></p>', self.get("/")[2])
+        self.assertIn(b'<span id="app-version" hidden></span>', self.get("/")[2])
         app = self.get("/static/app.js")[2].decode()
         self.assertIn('$("app-version")', app)
         self.assertIn("`Version ${session.version}`", app)
@@ -841,7 +885,8 @@ class SignInTests(unittest.TestCase):
         assets = re.findall(r"""(?:src|href)=["'](/static/[^"']+)["']""", page)
         self.assertEqual(set(assets), web.PUBLIC_FILES)
         for path in assets:
-            self.assertEqual(self.get(path)[0], 200, path)
+            for address in (path, path.replace("/static/", f"/static/{web.static_version()}/")):
+                self.assertEqual(self.get(address)[0], 200, address)
 
     def test_the_right_username_and_password_open_everything(self):
         status, headers, _ = self.post("/login", signin_form())
@@ -862,7 +907,7 @@ class SignInTests(unittest.TestCase):
             self.assertEqual(self.get(path, session)[0], 200, path)
         self.assertEqual(
             json.loads(self.get("/api/session", session)[2]),
-            {"check": False, "pge": False, "live": False, "version": __version__},
+            {"check": False, "pge": False, "live": False, "update": False, "version": __version__},
         )
 
     def test_a_signed_in_browser_opening_the_sign_in_page_goes_to_the_dashboard(self):
@@ -1059,7 +1104,9 @@ class SignInOffTests(unittest.TestCase):
         status, headers, _ = request(base, "POST", "/logout", b"", {"Origin": base})
         self.assertEqual((status, headers["Location"]), (303, "/"))
         session = json.loads(get(base, "/api/session")[2])
-        self.assertEqual(session, {"check": False, "pge": False, "live": False, "version": __version__})
+        self.assertEqual(
+            session, {"check": False, "pge": False, "live": False, "update": False, "version": __version__}
+        )
         self.assertFalse(db.with_name(auth.SECRET_FILE).exists())
 
 
@@ -1091,7 +1138,9 @@ class CheckTests(unittest.TestCase):
             self.assertEqual(json.loads(body), self.RESULT)
             self.assertEqual(len(self.calls), expected_calls)
         session = json.loads(get(base, "/api/session")[2])
-        self.assertEqual(session, {"check": True, "pge": False, "live": False, "version": __version__})
+        self.assertEqual(
+            session, {"check": True, "pge": False, "live": False, "update": False, "version": __version__}
+        )
 
     def test_nothing_in_the_request_reaches_the_check(self):
         base = self.serve(self.check)
@@ -1219,6 +1268,46 @@ class LiveTests(unittest.TestCase):
             gate.set()
             thread.join(10)
         self.assertEqual(statuses, [200])
+
+
+class UpdateTests(unittest.TestCase):
+    """The update button's routes, with a pretend updater (nothing goes over the network)."""
+
+    def setUp(self):
+        self.db = Path(self.enterContext(tempfile.TemporaryDirectory())) / "solar.db"
+        self.updater = mock.Mock()
+        self.updater.status.return_value = {"step": None}
+        self.updater.check.return_value = {"latest": "99.0.0"}
+        self.updater.install.return_value = {"step": "download"}
+
+    def post(self, base: str, path: str, body: bytes = b"", headers: dict | None = None) -> tuple:
+        status, _, answer = request(base, "POST", f"/api/update/{path}", body, headers)
+        return status, json.loads(answer)
+
+    def test_the_routes_reach_the_updater_with_nothing_but_the_version(self):
+        base = start_server(self.db, self.addCleanup, update=self.updater)
+        self.assertTrue(json.loads(get(base, "/api/session")[2])["update"])
+        self.assertEqual(json.loads(get(base, "/api/update")[2]), {"step": None})
+        self.assertEqual(self.post(base, "check"), (200, {"latest": "99.0.0"}))
+        answer = self.post(base, "install", b"version=99.0.0&from=elsewhere")
+        self.assertEqual(answer, (200, {"step": "download"}))
+        self.updater.install.assert_called_once_with("99.0.0")
+        self.updater.install.side_effect = ValueError("no longer the newest")
+        self.assertEqual(self.post(base, "install"), (409, {"error": "no longer the newest"}))
+
+    def test_another_website_or_someone_signed_out_cannot_update(self):
+        base = start_server(self.db, self.addCleanup, update=self.updater, login=("family", "sun shine 42"))
+        self.assertEqual(get(base, "/api/update")[0], 401)
+        for path in ("check", "install"):
+            self.assertEqual(self.post(base, path)[0], 401)
+            self.assertEqual(self.post(base, path, headers={"Origin": "http://example.com"})[0], 403)
+        self.assertEqual(self.updater.mock_calls, [])
+
+    def test_without_an_updater_there_is_no_button(self):
+        base = start_server(self.db, self.addCleanup)
+        self.assertEqual(get(base, "/api/update")[0], 404)
+        for path in ("check", "install"):
+            self.assertEqual(self.post(base, path)[0], 404)
 
 
 class PgeTests(unittest.TestCase):

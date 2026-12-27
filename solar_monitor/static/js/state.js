@@ -23,6 +23,9 @@ let dashboardVersion = null;
 /** The page is reloading or on its way to the sign-in page, so other answers must not start that again. */
 let leaving = false;
 
+/** Whether the page is about to go: what it shows now would only flash. */
+export const isLeaving = () => leaving;
+
 /** Reload the page when the server has other page files than the ones it runs. */
 function checkVersion(response) {
   const version = response.headers.get("X-Dashboard-Version");
@@ -53,7 +56,8 @@ async function requestJSON(url, options = {}) {
   return response.json();
 }
 
-export const getJSON = (url) => requestJSON(url);
+/** signal: ends the request early. */
+export const getJSON = (url, signal) => requestJSON(url, { signal });
 
 /** Ask the server to do something. fields go as a form. */
 export const postJSON = (url, fields = null) => requestJSON(url, { method: "POST", body: fields && new URLSearchParams(fields) });

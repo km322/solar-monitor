@@ -1,5 +1,6 @@
 *
 !LICENSE
+!Dockerfile
 !config.toml
 !docker/entrypoint.py
 !docker/healthcheck.py

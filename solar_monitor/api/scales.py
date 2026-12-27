@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import functools
+import itertools
 import sqlite3
 import threading
 import time
 from datetime import date, timedelta
+from operator import itemgetter
 from zoneinfo import ZoneInfo
 
 from ..energy import GAP_SECONDS, PANEL_MAX_KW, counter_deltas, local_date, span_buckets
-from .common import fill_site_buckets, first_site_ts, older_grid, panel_numbers, precise, precise_watts
+from .common import first_site_ts, older_grid, panel_numbers, precise, precise_watts
+from .past import fill_chart, highest, highest_hour
 
 SCALE_CACHE_SECONDS = 15 * 60
 SCALE_HISTORY_DAYS = 730
@@ -63,18 +67,13 @@ def history_extent(conn: sqlite3.Connection, range_kind: str, tz: ZoneInfo, toda
         if first is None:
             return None
         start = max(local_date(first, tz), today - timedelta(days=SCALE_HISTORY_DAYS))
-        buckets = span_buckets(range_kind, start, today, tz)
-        fill_site_buckets(conn, buckets)
-        counted = [b for b in buckets if not (range_kind in ("day", "week") and b.estimated)]
-        values = [
-            b.values[series]
-            for b in counted
-            for series in ("production", "consumption")
-            if series in b.values
-        ]
-        if not values:
-            return None
-        return precise(max(max(values), system_floor_kwh(conn, range_kind)))
+        if range_kind == "day":
+            most = highest_hour(conn, tz, start, today)
+        else:
+            buckets = span_buckets(range_kind, start, today, tz)
+            fill_chart(conn, tz, buckets)
+            most = highest(buckets, with_estimated=range_kind != "week")
+        return None if most is None else precise(max(most, system_floor_kwh(conn, range_kind)))
 
     return _cached(conn, ("history", range_kind, str(tz), today.isoformat()), compute)
 
@@ -101,31 +100,33 @@ def panel_scale(conn: sqlite3.Connection, tz: ZoneInfo, now_ts: int) -> dict:
     """The most power and the best day (without outages) of any one panel in ``PANEL_SCALE_DAYS`` days.
 
     They are at least a panel's rating and a sunny day at it, so that a tiny output never looks big.
+    ``CROSS JOIN`` makes SQLite read each panel's last days instead of the whole history.
     """
 
     def compute():
         since = now_ts - PANEL_SCALE_DAYS * 86400
-        power = conn.execute("SELECT MAX(p_kw) FROM panel_readings WHERE msmt >= ?", (since,)).fetchone()[0]
-        rows = conn.execute(
-            "SELECT sn, msmt, lifetime_kwh FROM panel_readings WHERE msmt >= ? ORDER BY sn, msmt", (since,)
+        cursor = conn.cursor()
+        cursor.row_factory = None
+        rows = cursor.execute(
+            "SELECT r.sn, r.msmt, r.lifetime_kwh, r.p_kw FROM panels p CROSS JOIN panel_readings r"
+            " ON r.sn = p.sn AND r.msmt >= ? ORDER BY p.sn, r.msmt",
+            (since,),
         ).fetchall()
         if not rows:
             return {"power_w_max": None, "daily_kwh_max": None}
-        series: dict[str, list[tuple[int, float | None]]] = {}
-        for sn, msmt, lifetime in rows:
-            series.setdefault(sn, []).append((msmt, lifetime))
+        power = max(row[3] or 0.0 for row in rows)
+        day_of = functools.cache(functools.partial(local_date, tz=tz))
         best = 0.0
-        for points in series.values():
+        for _, panel in itertools.groupby(rows, key=itemgetter(0)):
             per_day: dict[date, float] = {}
-            for t0, t1, kwh in counter_deltas(points, True, PANEL_MAX_KW):
+            for t0, t1, kwh in counter_deltas([row[1:3] for row in panel], True, PANEL_MAX_KW):
                 if t1 - t0 > GAP_SECONDS:
                     continue
-                day = local_date(t1, tz)
+                day = day_of(t1)
                 per_day[day] = per_day.get(day, 0.0) + kwh
-            if per_day:
-                best = max(best, max(per_day.values()))
+            best = max(best, max(per_day.values(), default=0.0))
         return {
-            "power_w_max": precise_watts(max(power or 0.0, PANEL_RATED_KW) * 1000),
+            "power_w_max": precise_watts(max(power, PANEL_RATED_KW) * 1000),
             "daily_kwh_max": precise(max(best, PANEL_RATED_KW * SUNNY_DAY_HOURS)),
         }
 

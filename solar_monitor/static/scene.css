@@ -1,7 +1,9 @@
 .scene-card { overflow: hidden; padding: 0; }
 .scene { position: relative; width: 100%; overflow: hidden; contain: strict; container-type: inline-size; line-height: 1.15; }
 .scene :is(.art, .layer, .beams) { position: absolute; inset: 0; width: 100%; height: 100%; }
-.art > *, .art i, .drop, .tip { position: absolute; will-change: transform, opacity; }
+.art > *, .art i, .drop, .tip { position: absolute; }
+.art > :is(.drift, .fly), .art i, .drop { will-change: transform, opacity; }
+.breathe, .beams, .twinkle { will-change: opacity; }
 .layer { stroke-linecap: round; stroke-linejoin: round; }
 .art > .drift { inset: 0 auto 0 0; width: 260%; animation: drift linear infinite; }
 .breathe, .beams, .twinkle { --from: 0.82; animation: fade 9s ease-in-out infinite alternate; }
@@ -51,7 +53,7 @@
 .readout .figure-value { font-size: min(1.65rem, 19cqi); line-height: 1.25; }
 .readout .unit { font-size: max(0.62em, 0.85rem); }
 
-.is-away :is(.art, .art *), .is-off .art * { animation-play-state: paused; }
+.scene .art * { animation-play-state: paused; }
 @media (prefers-color-scheme: dark) {
   .scene:not(.is-dark) .art::after { content: ""; position: absolute; inset: 0; background: #0d0d0d; opacity: 0.24; }
   .scene.is-off:not(.is-dark) .art::after { opacity: 0.6; }

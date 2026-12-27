@@ -122,7 +122,7 @@ class ImageTests(unittest.TestCase):
         self.assertEqual(rules[0], "*")
         allowed = {rule[1:] for rule in rules if rule.startswith("!")}
         code = {"solar_monitor", "docker/entrypoint.py", "docker/healthcheck.py"}
-        self.assertEqual(allowed, {"LICENSE", "config.toml", *code})
+        self.assertEqual(allowed, {"LICENSE", "Dockerfile", "config.toml", *code})
         self.assertEqual(rules[-2:], ["**/.*", "**/__pycache__"])
 
     def test_the_image_has_the_opower_version_the_project_asks_for(self):

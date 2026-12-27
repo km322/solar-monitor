@@ -964,7 +964,7 @@ ADDRESSES = (
     *("/static/%5c..%5cweb.py", "/static/%5c%5cexample.com%5cshare%5cx", "/static/app%2Ejs"),
     *("/api/", "/api/nothing", "/api/session", "/api/now", "/api/panels", "/api/panels/", "/api/panels/nope"),
     *("/api/panels/E00000000000001", "/api/panels/E0000000000000%31?x=1", "/api/check", "/api/pge"),
-    "/api/roof",
+    *("/api/roof", "/api/update"),
     *("/api/history", "/api/history?range=week", "/api/history?range=day&date=2999-01-01"),
     *("/api/history?range=decade", "/api/history?range=day&date=not-a-date", "/api/history?date=1999-12-31"),
     *("/api/history?range=month&date=0001-01-15", "/api/history?range=ye%61r&range=day&date="),

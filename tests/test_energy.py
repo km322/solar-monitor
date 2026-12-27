@@ -111,7 +111,7 @@ class CounterDeltaTests(unittest.TestCase):
 class SourceSplitTests(unittest.TestCase):
     def test_runs_break_where_the_source_changes(self):
         samples = [(0, 1.0, "livedata"), (300, 1.1, "livedata"), (600, 9.0, "meters"), (900, 1.3, "livedata")]
-        self.assertEqual(split_by_source(samples), [[(0, 1.0), (300, 1.1)], [(600, 9.0)], [(900, 1.3)]])
+        self.assertEqual(split_by_source(samples), [samples[:2], samples[2:3], samples[3:]])
 
 
 class DistributeTests(unittest.TestCase):

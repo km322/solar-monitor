@@ -3,7 +3,7 @@
 import { $, el, icon, setChildren } from "./dom.js";
 import { fmtKw, fmtKwh, fmtSince, fmtWatts, isNum, plural } from "./format.js";
 import { postJSON } from "./state.js";
-import { CHECK_MARK, CHECK_TONE, closeOnOutsideClick, loadingView, readings, setDialogStatus, verdictCard } from "./ui.js";
+import { CHECK_MARK, CHECK_TONE, againButton, closeOnOutsideClick, errorText, loadingView, readings, setDialogStatus, verdictCard } from "./ui.js";
 
 const dialog = $("check-dialog");
 let checkRequest = 0;
@@ -45,11 +45,8 @@ function showLoading() {
 
 function showError(error) {
   $("cd-body").removeAttribute("aria-busy");
-  const text = error.status
-    ? "The solar computer answered with an error. Try again; if it keeps happening, look at its log (logs/solar.log, or docker compose logs in Docker)."
-    : "The solar computer did not answer. Check that it is on and connected to the Wi-Fi, then try again.";
   setDialogStatus("cd-status", "Could not run the check");
-  setChildren($("cd-body"), [verdictCard("fail", "Could not run the check", text), foot()]);
+  setChildren($("cd-body"), [verdictCard("fail", "Could not run the check", errorText(error)), foot()]);
 }
 
 /** The headline's [kind, title, text]. A test that passed still warns when the logger has a problem. */
@@ -210,9 +207,7 @@ function belowZeroRow(found, nowTs) {
 }
 
 function foot() {
-  return el("div", { className: "cd-foot" }, [
-    el("button", { type: "button", className: "btn", onclick: runCheck }, [icon("refresh"), el("span", { text: "Run again" })]),
-  ]);
+  return el("div", { className: "cd-foot" }, [againButton("Run again", runCheck)]);
 }
 
 /** onClose runs after the window closes. */

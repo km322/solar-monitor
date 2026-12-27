@@ -4,15 +4,38 @@ Run the commands in the project folder. On Windows, use **Terminal (Admin)** and
 
 ## Update
 
+Press **Check for updates** at the bottom of the page, next to the version. If there is a newer one, press **Update**:
+
+1. Solar Monitor downloads it and tests it with your settings on a copy of your data. If the test fails, nothing changes.
+2. It keeps a copy of the database as `data/solar.before-update.db`, in place of the one from the last update.
+3. It switches to the new version and restarts, and open dashboards reload themselves. If the new version doesn't start, the old one comes back.
+
+Solar Monitor asks GitHub only when someone presses the button, and installs only this project's own releases. Without a [sign-in](settings.md#sign-in), anyone on your home network can press it.
+
+| Where it runs | Good to know |
+|---|---|
+| Windows | The restart can take a minute longer. |
+| Docker | The new version is kept in the data volume and runs from there, so the container needs no access to Docker. `docker compose exec` commands, such as the connection test, still run the version of the image. |
+| ESP32 board | It has no button. You update it [over USB](../esp32/README.md#update-without-losing-history). |
+
+### By hand
+
 | Where it runs | Commands |
 |---|---|
 | Mac, Linux, Windows | `git pull`, then `python3 -m solar_monitor.service install` |
 | Linux with the [PG&E check](pge-check.md) | `git pull`, then `.venv/bin/python -m solar_monitor.service install` |
-| Docker | `git pull`, then `docker compose up -d --build` |
+| Docker | `git pull`, then `docker compose up -d --build`. The new image replaces a version from the button, unless that one is newer. |
 
-Dashboards that are open reload themselves. The version is at the bottom of the page.
+Some updates need this. The page then says why:
 
-If `git pull` stops because `config.toml` would be overwritten, run `git pull --autostash`: it keeps your settings.
+| Why | What to do |
+|---|---|
+| You changed a file that the update changes too, such as `config.toml` | Run `git pull --autostash` instead of `git pull`: it keeps your settings. |
+| The code has changes of its own | You made commits. `git pull --no-rebase` merges the new version into them. |
+| It needs other Python packages | Install the ones its release notes name before `service install`. |
+| It needs a new container | The commands for Docker make one. |
+
+**If there is no button,** update by hand once: versions up to 0.9.3 don't have it. If it is still missing, the code was not made with `git clone`, or on Windows the service isn't installed. Then follow your [install guide](../README.md#install-it) again, and bring your `.env` and `data` folder along to a new copy of the code.
 
 **After you upgrade Python**, run `service install` again with the new one. On Windows, run `python -m pip install tzdata` first. If you use the PG&E check, [install `opower`](pge-check.md#turn-it-on) again too.
 

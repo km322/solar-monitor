@@ -10,7 +10,7 @@ Compared with the version for a Mac, Windows PC, Linux computer or Docker, the b
 
 - no money estimates, no check against PG&E and no filling of outages from PG&E's data;
 - no battery values;
-- no updates by itself: you update it over USB;
+- no button for updates: you update it over USB;
 - only US, Canadian and Mexican time zones that are whole hours from UTC;
 - a history of its own. It starts empty, and one made by the computer version can't be copied to it.
 

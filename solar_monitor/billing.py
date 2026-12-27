@@ -15,9 +15,12 @@ Energy comes from the PVS's own meters, so every figure is an estimate that PG&E
 
 from __future__ import annotations
 
+import functools
+import itertools
 import logging
 import sqlite3
 import tomllib
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -25,6 +28,7 @@ from zoneinfo import ZoneInfo
 
 from .config import TARIFF_DIR
 from .energy import (
+    GAP_SECONDS,
     SITE_MAX_KW,
     Bucket,
     add_months,
@@ -35,8 +39,8 @@ from .energy import (
     midnight,
     span_buckets,
 )
-from .outage_fill import add_pieces, fill_outages
-from .store import window_samples
+from .outage_fill import SettledPast, add_pieces, fill_outages
+from .store import SETTLED_SECONDS, Version, until_next_poll, version, window_samples
 
 log = logging.getLogger("solar_monitor.billing")
 
@@ -47,14 +51,28 @@ BUCKET_DOLLAR_KEYS = ("savings", "net_cost", "without_solar", "bought", "solar_c
 BUCKET_MONEY_KEYS = (*BUCKET_DOLLAR_KEYS, "money_estimated", "money_filled")
 FILLED_MONEY_KEYS = ("without_solar", "net_cost")
 HISTORY_TOTAL_KEYS = (*BUCKET_DOLLAR_KEYS, "baseline_credit", "fixed", "total_cost")
-METER_SERIES = (
-    ("solar", "production", "net_kwh"),
-    ("imported", "consumption", "pos_kwh"),
-    ("exported", "consumption", "neg_kwh"),
-)
+METER_SERIES = {
+    "production": {"solar": "net_kwh"},
+    "consumption": {"imported": "pos_kwh", "exported": "neg_kwh"},
+}
+"""The energy series of each meter, by its role, and the columns of their counters."""
 METER_PIECE_VALUES = {"solar": "solar", "imported": "imported", "exported": "exported"}
+DAY_SUMS = (
+    "net",
+    "net_import",
+    "home",
+    "nbc_due",
+    *BUCKET_DOLLAR_KEYS,
+    *(f"filled_{key}" for key in FILLED_MONEY_KEYS),
+)
+CHUNK_DAYS = 90
+"""How many days are priced at a time, so that the readings of years don't fill the memory."""
+CUT_TRIES = 15
+"""How many days are tried for one to start or end the kept days at."""
+MARGIN = timedelta(seconds=SETTLED_SECONDS)
 
 
+@functools.cache
 def _load(path: Path) -> dict:
     with path.open("rb") as handle:
         return tomllib.load(handle)
@@ -141,7 +159,7 @@ class Tariff:
         return entry[key] if entry else 0.0
 
     def season(self, day: date) -> str:
-        return "summer" if self.summer_start <= day.strftime("%m-%d") <= self.summer_end else "winter"
+        return "summer" if self.summer_start <= day.isoformat()[5:] <= self.summer_end else "winter"
 
     def period(self, hour: int) -> str:
         """``peak`` or ``off_peak`` for a local hour, the same on weekends and holidays."""
@@ -238,6 +256,45 @@ class Hour:
     def bought(self) -> float:
         return self.net_import * self.rate
 
+    @property
+    def nbc_due(self) -> float:
+        """The non-bypassable charges, which solar credit can't pay."""
+        return self.net_import * self.nbc
+
+    @property
+    def filled_without_solar(self) -> float:
+        return self.without_solar if self.filled else 0.0
+
+    @property
+    def filled_net_cost(self) -> float:
+        return self.net_cost if self.filled else 0.0
+
+
+@dataclass
+class Day:
+    """The hours of one day added up: what totals need of an ``Hour``, under the same names."""
+
+    start: int
+    estimated: bool
+    filled: bool
+    net: float
+    net_import: float
+    home: float
+    nbc_due: float
+    savings: float
+    net_cost: float
+    without_solar: float
+    bought: float
+    solar_credit: float
+    filled_without_solar: float
+    filled_net_cost: float
+    baseline: float = 0.0
+
+    @classmethod
+    def of(cls, hours: list[Hour]) -> Day:
+        sums = {name: sum(getattr(hour, name) for hour in hours) for name in DAY_SUMS}
+        return cls(hours[0].start, any(h.estimated for h in hours), any(h.filled for h in hours), **sums)
+
 
 def has_grid_meter(conn: sqlite3.Connection) -> bool:
     """Whether the consumption meter reports gross import and export, which money needs."""
@@ -255,17 +312,42 @@ def hours(
     A logger outage is shared over its hours by PG&E's hourly data (``outage_fill``), or evenly by time
     and marked estimated while PG&E has none for it.
     """
-    buckets = span_buckets("day", first_day, last_day, tz)
-    if not buckets:
-        return []
-    start, end = buckets[0].start, buckets[-1].end
+    result = _hours(conn, tariff, tz, first_day, last_day, meter_deltas(conn, tz, first_day, last_day))
+    apply_baseline(tariff, tz, result)
+    return result
+
+
+def meter_deltas(
+    conn: sqlite3.Connection,
+    tz: ZoneInfo,
+    first_day: date,
+    last_day: date,
+    roles: Iterable[str] = METER_SERIES,
+) -> dict[str, list]:
+    """The energy between the meters' readings (``counter_deltas``), for each of their ``METER_SERIES``."""
+    start, end = midnight(first_day, tz), midnight(last_day + timedelta(days=1), tz)
     deltas = {}
-    for series, role, column in METER_SERIES:
-        samples = window_samples(conn, "meter_readings", "msmt", (column,), start, end, "role = ?", (role,))
-        deltas[series] = counter_deltas(samples, True, SITE_MAX_KW)
+    for role in roles:
+        columns = tuple(METER_SERIES[role].values())
+        rows = window_samples(conn, "meter_readings", "msmt", columns, start, end, "role = ?", (role,))
+        for index, series in enumerate(METER_SERIES[role], 1):
+            deltas[series] = counter_deltas([(row[0], row[index]) for row in rows], True, SITE_MAX_KW)
+    return deltas
+
+
+def _hours(
+    conn: sqlite3.Connection,
+    tariff: Tariff,
+    tz: ZoneInfo,
+    first_day: date,
+    last_day: date,
+    deltas: dict[str, list],
+) -> list[Hour]:
+    """``hours`` without the baseline credit, which depends on all of a month's hours."""
+    buckets = span_buckets("day", first_day, last_day, tz)
     filled = fill_outages(conn, *deltas.values())
-    for series, _, _ in METER_SERIES:
-        distribute([d for d in deltas[series] if d[:2] not in filled], buckets, series, spread_gaps=True)
+    for series, changes in deltas.items():
+        distribute([d for d in changes if d[:2] not in filled], buckets, series, spread_gaps=True)
     add_pieces(filled, buckets, METER_PIECE_VALUES, spread_gaps=True)
     result: list[Hour] = []
     for bucket in buckets:
@@ -287,18 +369,159 @@ def hours(
                 filled=bool(bucket.filled),
             )
         )
-    apply_baseline(tariff, tz, result)
     return result
 
 
+class PricedPast(SettledPast):
+    """The priced ``days`` from ``first`` up to, but without, ``until``: the first that hasn't settled.
+
+    They are worked out with ``MARGIN`` on both sides, as a run of bad reads can go past midnight. Nothing
+    is kept until there is a day to start from.
+    """
+
+    def __init__(self, tz: ZoneInfo, seen: Version, tariff: Tariff):
+        super().__init__(tz, seen)
+        self.tariff = tariff
+        self.household = repr(tariff.household)
+        self.first: date | None = None
+        self.until: date | None = None
+        self.days: dict[date, Day] = {}
+        self._clean_edges: dict[date, bool] = {}
+
+    def settle(self, conn: sqlite3.Connection, first_day: date) -> None:
+        """Add the days that have settled since the last time, and those back to ``first_day``."""
+        until = self._cut(conn, settled_until(conn, self.tz))
+        if until is None:
+            return
+        if self.until is None:
+            self.first = self.until = until
+        if until > self.until:
+            self._add(conn, self.until, until)
+            self.until = until
+        while first_day < self.first:
+            first = self._cut(conn, max(first_day, self.first - timedelta(days=CHUNK_DAYS)))
+            if first is None:
+                return
+            self._add(conn, first, self.first)
+            self.first = first
+
+    def _cut(self, conn: sqlite3.Connection, latest: date) -> date | None:
+        """The last day up to ``latest`` that no outage or run of bad reads goes on into."""
+        for back in range(CUT_TRIES):
+            day = latest - timedelta(days=back)
+            around = _readings_around(conn, midnight(day, self.tz))
+            has_outage = any(after[0] - before[0] > GAP_SECONDS for before, after in around)
+            if not has_outage and self.clean_edge(conn, day):
+                return day
+        return None
+
+    def items(self, conn: sqlite3.Connection, first_day: date, last_day: date) -> list[Hour | Day] | None:
+        """The days between two dates and the hours of those that haven't settled, in order.
+
+        None when it takes every reading in between: ``hours`` sees only those next to its first and last day.
+        """
+        self.settle(conn, first_day)
+        after = last_day + timedelta(days=1)
+        if self.until is None or not self.first <= first_day < self.until:
+            return None
+        if not (self.clean_edge(conn, first_day) and self.clean_edge(conn, after)):
+            return None
+        settled = [self.days[day] for day in sorted(self.days) if first_day <= day <= last_day]
+        if after <= self.until:
+            return settled
+        span = self.until - MARGIN, last_day
+        newer = _hours(conn, self.tariff, self.tz, *span, meter_deltas(conn, self.tz, *span))
+        unsettled = midnight(self.until, self.tz)
+        return settled + [hour for hour in newer if hour.start >= unsettled]
+
+    def _add(self, conn: sqlite3.Connection, first_day: date, until: date) -> None:
+        span = first_day - MARGIN, until + MARGIN
+        deltas = meter_deltas(conn, self.tz, *span)
+        start, end = midnight(first_day, self.tz), midnight(until, self.tz)
+        self.note_outages(conn, [delta for delta in deltas["solar"] if delta[0] < end and delta[1] > start])
+        priced = _hours(conn, self.tariff, self.tz, *span, deltas)
+        for day, of_day in itertools.groupby(priced, key=lambda hour: local_date(hour.start, self.tz)):
+            if first_day <= day < until:
+                self.days[day] = Day.of(list(of_day))
+
+    def clean_edge(self, conn: sqlite3.Connection, day: date) -> bool:
+        """Whether the days before ``day``, and those from it on, give apart what they give together.
+
+        They don't when a run of bad reads, or of readings without a value, goes past midnight. One of bad
+        reads that is longer than ``MARGIN`` looks like a counter that started again.
+        """
+        if day in self._clean_edges:
+            return self._clean_edges[day]
+        around = _readings_around(conn, midnight(day, self.tz))
+        clean = not any(None in reading for readings in around for reading in readings)
+        if clean and around:
+            one = timedelta(days=1)
+            before, after, together = (
+                _hours(conn, self.tariff, self.tz, *days, meter_deltas(conn, self.tz, *days))
+                for days in (
+                    (day - MARGIN, day - one),
+                    (day, day + MARGIN - one),
+                    (day - MARGIN, day + MARGIN - one),
+                )
+            )
+            clean = before + after == together
+        if day <= settled_until(conn, self.tz):
+            self._clean_edges[day] = clean
+        return clean
+
+
+def _readings_around(conn: sqlite3.Connection, moment: int) -> list[tuple[tuple, tuple]]:
+    """Each meter's readings (time, ``METER_SERIES``) just before and after ``moment``, if it has both."""
+    around = []
+    cursor = conn.cursor()
+    cursor.row_factory = None
+    for role, series in METER_SERIES.items():
+        query = f"SELECT msmt, {', '.join(series.values())} FROM meter_readings WHERE role = ? AND msmt"
+        before = cursor.execute(f"{query} < ? ORDER BY msmt DESC LIMIT 1", (role, moment)).fetchone()
+        after = cursor.execute(f"{query} >= ? ORDER BY msmt LIMIT 1", (role, moment)).fetchone()
+        if before and after:
+            around.append((before, after))
+    return around
+
+
+def settled_until(conn: sqlite3.Connection, tz: ZoneInfo) -> date:
+    """The first day that hasn't settled, by the counter whose readings end first."""
+    newest = [conn.execute("SELECT MAX(ts) FROM site").fetchone()[0]]
+    for role, series in METER_SERIES.items():
+        for column in series.values():
+            query = f"SELECT MAX(msmt) FROM meter_readings WHERE role = ? AND {column} IS NOT NULL"
+            newest.append(conn.execute(query, (role,)).fetchone()[0])
+    return local_date(min(ts for ts in newest if ts is not None) - SETTLED_SECONDS, tz)
+
+
+_past: PricedPast | None = None
+
+
+def priced(
+    conn: sqlite3.Connection, tariff: Tariff, tz: ZoneInfo, first_day: date, last_day: date
+) -> list[Hour | Day]:
+    """``hours`` for totals of whole days: a settled day is one ``Day``, so only newer readings are read."""
+    global _past
+    now = version(conn)
+    if now is None:
+        return hours(conn, tariff, tz, first_day, last_day)
+    if _past is None or _past.household != repr(tariff.household) or not _past.holds(conn, tz, now):
+        _past = PricedPast(tz, now, tariff)
+    items = _past.items(conn, first_day, last_day)
+    if items is None:
+        return hours(conn, tariff, tz, first_day, last_day)
+    apply_baseline(tariff, tz, items)
+    return items
+
+
 def baseline_periods(
-    tariff: Tariff, tz: ZoneInfo, items: list[Hour]
-) -> list[tuple[list[Hour], float, float]]:
+    tariff: Tariff, tz: ZoneInfo, items: list[Hour | Day]
+) -> list[tuple[list[Hour | Day], float, float]]:
     """The hours of each month, split where rates or season change, with their allowance and credit.
 
     The allowance (kWh) counts only days that have data; the credit is in $/kWh.
     """
-    groups: dict[tuple, list[Hour]] = {}
+    groups: dict[tuple, list[Hour | Day]] = {}
     for hour in items:
         day = local_date(hour.start, tz)
         epoch = tariff.epoch(day)
@@ -312,7 +535,7 @@ def baseline_periods(
     return periods
 
 
-def counterfactual_baseline(tariff: Tariff, tz: ZoneInfo, items: list[Hour]) -> float:
+def counterfactual_baseline(tariff: Tariff, tz: ZoneInfo, items: list[Hour | Day]) -> float:
     """The baseline credit ($) the same home would get with no solar (spec 2.6)."""
     return sum(
         credit * min(sum(h.home for h in group), allowance)
@@ -320,16 +543,14 @@ def counterfactual_baseline(tariff: Tariff, tz: ZoneInfo, items: list[Hour]) -> 
     )
 
 
-def apply_baseline(tariff: Tariff, tz: ZoneInfo, items: list[Hour]) -> None:
+def apply_baseline(tariff: Tariff, tz: ZoneInfo, items: list[Hour | Day]) -> None:
     """Set each hour's share of the baseline credit (``Hour.baseline``), in proportion to its net use.
 
     Net use earns the credit up to the allowance, and net export is charged it up to the allowance.
     """
     for group, allowance, credit in baseline_periods(tariff, tz, items):
         total = sum(h.net for h in group)
-        if abs(total) < 1e-9:
-            continue
-        share = credit * max(-allowance, min(total, allowance)) / total
+        share = credit * max(-allowance, min(total, allowance)) / total if abs(total) >= 1e-9 else 0.0
         for hour in group:
             hour.baseline = share * hour.net
 
@@ -339,12 +560,12 @@ def cents(dollars: float) -> float:
     return round(dollars, 2) + 0.0
 
 
-def _dollars(items: list[Hour], keys: tuple[str, ...]) -> dict[str, float]:
-    """The hours' totals for these ``Hour`` properties, in dollars and cents."""
+def _dollars(items: list[Hour | Day], keys: tuple[str, ...]) -> dict[str, float]:
+    """The totals for these ``Hour`` properties, in dollars and cents."""
     return {key: cents(sum(getattr(hour, key) for hour in items)) for key in keys}
 
 
-def fixed_charge(tariff: Tariff, tz: ZoneInfo, items: list[Hour]) -> float:
+def fixed_charge(tariff: Tariff, tz: ZoneInfo, items: list[Hour | Day]) -> float:
     """Base Services Charge for every local day that has priced hours."""
     days = {local_date(h.start, tz) for h in items}
     return cents(sum(tariff.fixed_per_day(day) for day in days))
@@ -391,28 +612,28 @@ def true_up(conn: sqlite3.Connection, tariff: Tariff, tz: ZoneInfo, now_ts: int)
     logger_from = seed["period_end"] + timedelta(days=1)
     if logger_from <= period_start:
         seed, logger_from = {}, period_start
-    priced = hours(conn, tariff, tz, logger_from, today)
+    items = priced(conn, tariff, tz, logger_from, today)
 
     tax_rate = household.utility_users_tax_pct / 100
     surcharge = tariff.common["state_surcharge"]["rate_per_kwh"]
-    ytd_nem = seed.get("ytd_nem_before_taxes", 0.0) + sum(h.net_cost - h.baseline for h in priced)
-    ytd_nbc = seed.get("ytd_nbc", 0.0) + sum(h.net_import * h.nbc for h in priced)
+    ytd_nem = seed.get("ytd_nem_before_taxes", 0.0) + sum(h.net_cost - h.baseline for h in items)
+    ytd_nbc = seed.get("ytd_nbc", 0.0) + sum(h.nbc_due for h in items)
     ytd_mdc = seed.get("ytd_mdc", 0.0)
-    ytd_kwh = seed.get("ytd_net_kwh", 0.0) + sum(h.net for h in priced)
+    ytd_kwh = seed.get("ytd_net_kwh", 0.0) + sum(h.net for h in items)
     floor = max(ytd_nbc, ytd_mdc)
     due_pretax = max(ytd_nem, floor) - ytd_mdc
-    due_taxed = due_pretax * (1 + tax_rate) + surcharge * sum(h.net_import for h in priced)
+    due_taxed = due_pretax * (1 + tax_rate) + surcharge * sum(h.net_import for h in items)
     nsc_rate = tariff.nsc_rate(f"{end_month:%Y-%m}")
     nsc = max(0.0, -ytd_kwh) * nsc_rate if nsc_rate and household.provider == "bundled" else 0.0
     return {
         "month": f"{end_month:%B %Y}",
         "logger_from": midnight(logger_from, tz),
-        "since": priced[0].start if priced else None,
+        "since": items[0].start if items else None,
         "balance": cents(ytd_nem),
         "estimated_due": cents(max(0.0, due_taxed - nsc)),
         "credit_may_expire": cents(max(0.0, floor - ytd_nem)),
         "nsc_paid_out": cents(max(0.0, nsc - due_taxed)),
-        "partial": not priced or priced[0].start > midnight(logger_from, tz) + 86400,
+        "partial": not items or items[0].start > midnight(logger_from, tz) + 86400,
     }
 
 
@@ -439,7 +660,9 @@ def money(conn: sqlite3.Connection, household: Household, tz: ZoneInfo, now_ts: 
         "fixed_today": cents(tariff.fixed_per_day(today)),
         "price_now": price_now(tariff, tz, now_ts),
         "periods_today": periods_today(tariff),
-        "true_up": true_up(conn, tariff, tz, now_ts),
+        "true_up": until_next_poll(
+            conn, "true_up", (repr(household), str(tz), today), lambda: true_up(conn, tariff, tz, now_ts)
+        ),
         "note": f"Estimated with {tariff.label} (NEM 2.0) prices since {since}.",
         "caveats": caveats,
     }
@@ -464,31 +687,33 @@ def bucket_money(
     tariff = Tariff(household)
     first = local_date(buckets[0].start, tz)
     last = local_date(buckets[-1].end - 1, tz)
-    priced = hours(conn, tariff, tz, first, last)
+    items = (hours if first == last else priced)(conn, tariff, tz, first, last)
     per_bucket: list[dict | None] = []
     for bucket in buckets:
-        inside = [h for h in priced if bucket.start <= h.start < bucket.end]
+        inside = [h for h in items if bucket.start <= h.start < bucket.end]
         if not inside:
             per_bucket.append(None)
             continue
-        filled = [h for h in inside if h.filled]
+        filled = _dollars(inside, tuple(f"filled_{key}" for key in FILLED_MONEY_KEYS))
         per_bucket.append(
             {
                 **_dollars(inside, BUCKET_DOLLAR_KEYS),
                 "money_estimated": any(h.estimated for h in inside),
-                "money_filled": _dollars(filled, FILLED_MONEY_KEYS) if filled else None,
+                "money_filled": dict(zip(FILLED_MONEY_KEYS, filled.values(), strict=True))
+                if any(h.filled for h in inside)
+                else None,
             }
         )
-    if not priced:
+    if not items:
         return per_bucket, dict.fromkeys(HISTORY_TOTAL_KEYS)
-    totals = {**_dollars(priced, BUCKET_DOLLAR_KEYS), "baseline_credit": None}
+    totals = {**_dollars(items, BUCKET_DOLLAR_KEYS), "baseline_credit": None}
     if first.day == 1 and (last + timedelta(days=1)).day == 1:
-        without_solar = sum(h.without_solar for h in priced) - counterfactual_baseline(tariff, tz, priced)
-        with_solar = sum(h.net_cost - h.baseline for h in priced)
+        without_solar = sum(h.without_solar for h in items) - counterfactual_baseline(tariff, tz, items)
+        with_solar = sum(h.net_cost - h.baseline for h in items)
         totals["without_solar"] = cents(without_solar)
         totals["savings"] = cents(without_solar - with_solar)
-        totals["baseline_credit"] = cents(sum(h.baseline for h in priced))
-    totals["fixed"] = fixed_charge(tariff, tz, priced)
+        totals["baseline_credit"] = cents(sum(h.baseline for h in items))
+    totals["fixed"] = fixed_charge(tariff, tz, items)
     totals["total_cost"] = cents(totals["net_cost"] - (totals["baseline_credit"] or 0.0) + totals["fixed"])
     return per_bucket, {key: totals[key] for key in HISTORY_TOTAL_KEYS}
 

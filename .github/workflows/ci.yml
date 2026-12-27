@@ -125,6 +125,29 @@ jobs:
           cat status.txt
           [[ $RUNNER_OS == macOS ]] || grep -q 'last exit = ' status.txt
           $OPEN_DASHBOARD | grep '<title>'
+      - name: Update it with the button to a made-up release and wait until that has proved itself
+        run: |
+          git clone -q . "$RUNNER_TEMP/release"
+          cd "$RUNNER_TEMP/release"
+          sed -i.old -E 's/^(__version__|version) = ".*"/\1 = "99.0.0"/' solar_monitor/__init__.py pyproject.toml
+          git config user.name CI
+          git config user.email ci@localhost
+          git commit -am 'Version 99.0.0'
+          git tag -a v99.0.0 -m v99.0.0
+          release=$(git rev-parse --absolute-git-dir)
+          cd -
+          MSYS_NO_PATHCONV=1 git config --global url."$release".insteadOf https://github.com/km322/solar-monitor.git
+          git config --global safe.directory "$release"
+          dashboard=http://127.0.0.1:8080
+          curl -fsS -X POST $dashboard/api/update/check
+          curl -fsS -d version=99.0.0 $dashboard/api/update/install
+          until grep 'updated from .* to 99.0.0' logs/solar.log; do
+            [[ $SECONDS -lt 300 ]]
+            sleep 1
+          done
+          curl -fsS $dashboard/api/session | grep '"version": "99.0.0"'
+          $SERVICE status | tee status.txt | grep 'Last poll: OK'
+          grep '"ok": true' data/update.json
       - name: Install it again, then uninstall it and check that nothing is left
         run: |
           $SERVICE install

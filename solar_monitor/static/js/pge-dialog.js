@@ -7,7 +7,7 @@ import { $, el, icon, setChildren } from "./dom.js";
 import { LOCALE, fmtFullDay, fmtKwh, fmtMoney, fmtShortDay, fmtWhen, hourRange, isNum, isZeroPrecise, minutesOfDay, parseLocalDate, plural } from "./format.js";
 import { statusWarnings } from "./pge-warnings.js";
 import { getJSON, postJSON, serverNow } from "./state.js";
-import { closeOnOutsideClick, loadingView, readings, setDialogStatus, verdictCard } from "./ui.js";
+import { againButton, closeOnOutsideClick, errorText, loadingView, readings, setDialogStatus, verdictCard } from "./ui.js";
 
 const dialog = $("pge-dialog");
 /** While a pull that was started elsewhere runs, look again this often, for about 4 minutes. */
@@ -110,7 +110,7 @@ function showError(error, kind) {
     return;
   }
   let title = "Something went wrong";
-  let text = "The solar computer answered with an error. Try again; if it keeps happening, look at its log (logs/solar.log, or docker compose logs in Docker).";
+  let text = errorText(error);
   if (status === 404) {
     title = "The PG&E check is off";
     text = "The solar computer no longer has a PG&E sign-in, so there is nothing to check. Reload the page.";
@@ -119,16 +119,10 @@ function showError(error, kind) {
     text = said;
   } else if (!status) {
     title = "No answer from the solar computer";
-    text = "The solar computer did not answer. Check that it is on and connected to the Wi-Fi, then try again.";
   }
   const retry = (!(status >= 400 && status < 500) && { pull, full: pullAll }[kind]) || open;
   setDialogStatus("pg-status", title);
-  setChildren($("pg-body"), [
-    verdictCard("fail", title, text),
-    el("div", { className: "cd-foot" }, [
-      el("button", { type: "button", className: "btn", onclick: retry }, [icon("refresh"), el("span", { text: "Try again" })]),
-    ]),
-  ]);
+  setChildren($("pg-body"), [verdictCard("fail", title, text), el("div", { className: "cd-foot" }, [againButton("Try again", retry)])]);
 }
 
 function warnBlock(title, text, note = null) {

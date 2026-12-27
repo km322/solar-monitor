@@ -18,8 +18,10 @@ import bisect
 import math
 import sqlite3
 from dataclasses import dataclass
+from zoneinfo import ZoneInfo
 
 from .energy import GAP_SECONDS, SITE_MAX_KW, Bucket, distribute
+from .store import Version
 
 SOLAR_CAP_DAYS = 7
 CAP_NOISE_KWH = 0.04
@@ -62,6 +64,37 @@ class _Slice:
     fraction: float
     imported: float
     exported: float
+
+
+class SettledPast:
+    """What the settled readings (``store.SETTLED_SECONDS``) add up to, kept until something changes them.
+
+    That is a late reading, a PG&E pull that has other hours for one of the ``outages`` among them, or
+    another history in the database's place, such as a backup.
+    """
+
+    def __init__(self, tz: ZoneInfo, seen: Version):
+        self.tz = tz
+        self.seen = seen
+        self.outages: dict[tuple[int, int], list[tuple]] = {}
+
+    def note_outages(self, conn: sqlite3.Connection, deltas: list[tuple[int, int, float]]) -> None:
+        """Remember PG&E's hours of every outage in ``deltas``."""
+        for t0, t1, _ in deltas:
+            if t1 - t0 > GAP_SECONDS:
+                self.outages[t0, t1] = pge_hours(conn, t0, t1)
+
+    def holds(self, conn: sqlite3.Connection, tz: ZoneInfo, now: Version) -> bool:
+        """Whether this is still right for the database as it is ``now``."""
+        polled = conn.execute("SELECT (SELECT ts FROM polls WHERE id = ?)", (self.seen.poll,)).fetchone()[0]
+        if (self.tz, self.seen.path, self.seen.late, self.seen.polled) != (tz, now.path, now.late, polled):
+            return False
+        if self.seen.pulls != now.pulls and any(
+            pge_hours(conn, *outage) != hours for outage, hours in self.outages.items()
+        ):
+            return False
+        self.seen = now
+        return True
 
 
 def fill_outage(
@@ -121,13 +154,11 @@ def add_pieces(
     filled: dict[tuple[int, int], list[Piece]],
     buckets: list[Bucket],
     values: dict[str, str],
-    covered: list[int] | None = None,
     spread_gaps: bool = False,
 ) -> None:
     """Add filled outages to the buckets: whole hours as filled, partly covered ones as estimated.
 
     ``values`` maps a bucket series to the ``Piece`` property it takes (``{"production": "solar"}``).
-    ``covered`` counts each bucket's filled seconds.
     """
     starts = [b.start for b in buckets]
     for pieces in filled.values():
@@ -147,8 +178,7 @@ def add_pieces(
                     bucket.values[series] = bucket.values.get(series, 0.0) + kwh
                     bucket.filled[series] = bucket.filled.get(series, 0.0) + kwh
                 bucket.has_data = True
-                if covered is not None:
-                    covered[index] += overlap
+                bucket.covered += overlap
         for series, name in values.items():
             edges = [(p.start, p.end, getattr(p, name)) for p in pieces if not p.whole]
             distribute(edges, buckets, series, gap_seconds=0, spread_gaps=spread_gaps)
@@ -159,17 +189,26 @@ def _slack(t0: int, t1: int) -> float:
     return max(SLACK_KWH, SLACK_KWH_PER_HOUR * (t1 - t0) / 3600)
 
 
-def _pge_slices(conn: sqlite3.Connection, t0: int, t1: int) -> list[_Slice] | None:
-    """PG&E's hours cut to ``t0``-``t1``, or None unless they cover all of it with sound numbers.
+def pge_hours(conn: sqlite3.Connection, t0: int, t1: int) -> list[tuple]:
+    """PG&E's hours that overlap ``t0``-``t1``: start, end, net, import and export.
 
-    An hour without PG&E's import and export gets them from its net. ``HOUR_LOOKBACK_SECONDS`` lets the
-    primary key bound the lookup on both sides.
+    ``HOUR_LOOKBACK_SECONDS`` lets the primary key bound the lookup on both sides.
     """
-    rows = conn.execute(
+    cursor = conn.cursor()
+    cursor.row_factory = None
+    return cursor.execute(
         'SELECT start, "end", net_kwh, imported_kwh, exported_kwh FROM utility_hours'
         ' WHERE start > ? AND start < ? AND "end" > ? ORDER BY start',
         (t0 - HOUR_LOOKBACK_SECONDS, t1, t0),
     ).fetchall()
+
+
+def _pge_slices(conn: sqlite3.Connection, t0: int, t1: int) -> list[_Slice] | None:
+    """PG&E's hours cut to ``t0``-``t1``, or None unless they cover all of it with sound numbers.
+
+    An hour without PG&E's import and export gets them from its net.
+    """
+    rows = pge_hours(conn, t0, t1)
     if not rows or rows[0][0] > t0 or rows[-1][1] < t1:
         return None
     slices = []

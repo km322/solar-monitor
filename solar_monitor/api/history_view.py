@@ -18,6 +18,7 @@ from .common import (
     precise,
     safe_money,
 )
+from .past import fill_chart
 from .scales import history_extent, older_grid_extent
 
 FILLED_SERIES = ("production", "consumption")
@@ -43,7 +44,10 @@ def history(
     logged = first_site_ts(conn)
     first = first_older_hour(conn, tz) or logged
     buckets = make_buckets(range_kind, anchor, tz, local_date(first, tz).year if first else None)
-    covered = fill_site_buckets(conn, buckets)
+    if range_kind == "day":
+        fill_site_buckets(conn, buckets)
+    else:
+        fill_chart(conn, tz, buckets)
     max_kwh = history_extent(conn, range_kind, tz, today)
     previous, following = _neighbours(range_kind, anchor, tz, today, first)
     result = {
@@ -54,7 +58,7 @@ def history(
         "next": following,
         "has_consumption": has_consumption(conn),
         "scale": {"max_kwh": max_kwh},
-        "buckets": [_bucket_json(b, seconds) for b, seconds in zip(buckets, covered, strict=True)],
+        "buckets": [_bucket_json(b) for b in buckets],
         "totals": energy_totals(buckets),
     }
     nets = older_grid(conn, buckets, tz)
@@ -71,7 +75,7 @@ def history(
     return result
 
 
-def _bucket_json(bucket: Bucket, covered_seconds: int) -> dict:
+def _bucket_json(bucket: Bucket) -> dict:
     return {
         "label": bucket.label,
         "start": bucket.start,
@@ -81,7 +85,7 @@ def _bucket_json(bucket: Bucket, covered_seconds: int) -> dict:
         "net": precise(bucket.values.get("net")),
         "estimated": bucket.estimated,
         "has_data": bucket.has_data,
-        "complete": covered_seconds >= bucket.end - bucket.start,
+        "complete": bucket.covered >= bucket.end - bucket.start,
         "filled": {s: precise(bucket.filled[s]) for s in FILLED_SERIES if s in bucket.filled} or None,
     }
 

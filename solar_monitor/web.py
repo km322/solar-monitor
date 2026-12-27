@@ -8,6 +8,8 @@ It only reads the database. The one thing it writes itself is the roof drawing (
 * ``/api/live``: the PVS's power right now, or ``404`` without a live feed.
 * ``/api/roof``: the roof drawing, ``{"layout": <object or null>}``; a ``POST`` of the same JSON replaces it.
 * ``/api/session``: which optional features are on, and the app's version.
+* ``/api/update``, ``POST /api/update/check`` and ``POST /api/update/install``: the update button. The form
+  field ``version`` says yes to the release the check found. ``404`` where the button can't work.
 * ``/login`` and ``POST /logout``: signing in and out.
 * ``POST /api/check``: run the connection test.
 * ``/api/pge``, ``POST /api/pge/sync`` and ``POST /api/pge/mfa``: the check against PG&E, a pull now (with
@@ -21,16 +23,21 @@ one to any other path gets ``501``.
 Each request opens its own SQLite connection, so the server can run beside the logger. ``/api/`` answers
 are worked out one at a time; files, live readings, the connection test and PG&E pulls don't wait for them.
 Every response has ``X-Dashboard-Version``, so that an open page reloads itself after an upgrade.
+
+The page names its files with that version in the address (``/static/<version>/app.js``), so a browser
+keeps them until the next upgrade. Files and long answers are sent compressed.
 """
 
 from __future__ import annotations
 
 import contextlib
+import gzip
 import hashlib
 import html
 import ipaddress
 import json
 import logging
+import re
 import sqlite3
 import threading
 import time
@@ -68,8 +75,22 @@ SECURITY_HEADERS = {
 API_LOCK = threading.Lock()
 PUBLIC_FILES = frozenset({"/static/style.css", "/static/icon.svg", "/static/apple-touch-icon.png"})
 """What the sign-in page loads. None of it says anything about the household."""
-POST_PATHS = frozenset({"/login", "/logout", "/api/check", "/api/pge/sync", "/api/pge/mfa", "/api/roof"})
+POST_PATHS = frozenset(
+    {
+        "/login",
+        "/logout",
+        "/api/check",
+        "/api/pge/sync",
+        "/api/pge/mfa",
+        "/api/roof",
+        "/api/update/check",
+        "/api/update/install",
+    }
+)
 MAX_FORM_BYTES = 4096
+VERSIONED = re.compile(r"([0-9a-f]{12})/(.+)")
+COMPRESS_BYTES = 1000
+FOR_GOOD = "max-age=31536000, immutable"
 NOT_FOUND = (404, {"error": "not found"})
 
 
@@ -89,6 +110,22 @@ def static_version(directory: Path = STATIC_DIR, version: str = __version__) -> 
         digest.update(name.encode() + b"\0")
         digest.update(hashlib.sha256(path.read_bytes()).digest())
     return digest.hexdigest()[:12]
+
+
+def page_files(version: str, signed_in: bool = False) -> dict[str, bytes]:
+    """What is sent for every file.
+
+    The page gets addresses with ``version``, and names all its modules at the start, so that the browser
+    doesn't find them one after another. ``signed_in`` makes it show Sign out from the start.
+    """
+    files = {name: path.read_bytes() for name, path in static_files().items()}
+    preload = '  <link rel="modulepreload" href="/static/{}">\n'
+    modules = "".join(preload.format(name) for name in sorted(files) if name.endswith(".js"))
+    page = files["index.html"].decode().replace("</head>", f"{modules}</head>", 1)
+    if signed_in:
+        page = page.replace("<body>", '<body class="signin-on">', 1)
+    files["index.html"] = page.replace('"/static/', f'"/static/{version}/').encode()
+    return files
 
 
 def allowed_host(host: str | None) -> bool:
@@ -211,6 +248,7 @@ class DashboardServer(ThreadingHTTPServer):
         check: Callable[[], dict] | None,
         pge: PgeSync | None,
         live,
+        update,
     ):
         super().__init__(address, DashboardHandler)
         self.db_path = db_path
@@ -225,7 +263,10 @@ class DashboardServer(ThreadingHTTPServer):
         self.check = SharedRun(check) if check else None
         self.pge = pge
         self.live = live
+        self.update = update
         self.static_version = static_version()
+        self.files = page_files(self.static_version, signed_in=sessions is not None)
+        self.packed = {name: gzip.compress(body) for name, body in self.files.items()}
 
     def server_bind(self):
         """Take the port, or fail when another program has it."""
@@ -242,6 +283,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     server: DashboardServer
     server_version = "SolarMonitor"
+    protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
     timeout = 30
 
     def version_string(self):
@@ -255,12 +298,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
         for name, value in SECURITY_HEADERS.items():
             self.send_header(name, value)
         self.send_header("X-Dashboard-Version", self.server.static_version)
+        if self.close_connection:
+            self.send_header("Connection", "close")
         super().end_headers()
 
     def parse_request(self) -> bool:
-        """Also split the address. As in the base class, False means a bad request was answered."""
+        """Also split the address. As in the base class, False means a bad request was answered.
+
+        A connection is only kept after a ``GET`` without a body: the others may leave it unread.
+        """
         if not super().parse_request():
             return False
+        if self.command != "GET" or "Content-Length" in self.headers or "Transfer-Encoding" in self.headers:
+            self.close_connection = True
         try:
             self.url = urlsplit(self.path)
         except ValueError:
@@ -277,12 +327,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._answer(self._post)
 
     def _answer(self, route: Callable[[str], None]):
-        """Run ``route`` with the request's path. An error in it is logged and answered with a 500."""
+        """Run ``route`` with the request's path. An error in it is logged and answered with a 500.
+
+        It also ends the connection, as part of another answer may be sent already.
+        """
         try:
             route(unquote(self.url.path))
         except (ConnectionError, TimeoutError):
+            self.close_connection = True
             log.debug("client left during %s", self.path)
         except Exception:
+            self.close_connection = True
             log.exception("error handling %s", self.path)
             self._json(500, {"error": "internal error"})
 
@@ -291,7 +346,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._misdirected(path)
         elif path == "/login":
             self._signin_form()
-        elif not (self._signed_in() or path in PUBLIC_FILES):
+        elif not (self._signed_in() or path.replace(f"/{self.server.static_version}/", "/") in PUBLIC_FILES):
             self._signin_required(path)
         elif path in ("/", "/index.html"):
             self._static("index.html")
@@ -301,6 +356,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._live()
         elif path == "/api/roof":
             self._roof()
+        elif path == "/api/update":
+            self._update(path)
         elif path.startswith("/api/"):
             self._api(path, parse_qs(self.url.query))
         else:
@@ -404,12 +461,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return None
 
     def _api_post(self, path: str):
-        """Run the connection test or a step of the check against PG&E."""
+        """Run the connection test, a step of an update or one of the check against PG&E."""
         form = self._read_form()
         if form is None:
             return
         if path == "/api/check":
             self._check()
+        elif path.startswith("/api/update/"):
+            self._update(path, form)
         elif self.server.pge is None:
             self._json(*NOT_FOUND)
         elif path == "/api/pge/sync":
@@ -424,6 +483,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         log.info("connection test requested from the dashboard by %s", self.client_address[0])
         self._json(200, self.server.check.run())
+
+    def _update(self, path: str, form: dict[str, list[str]] | None = None):
+        """How the update stands, after looking for a new version or saying yes to the one that was found."""
+        update = self.server.update
+        if update is None:
+            self._json(*NOT_FOUND)
+        elif path == "/api/update":
+            self._json(200, update.status())
+        elif path == "/api/update/check":
+            self._json(200, update.check())
+        else:
+            log.info("update requested from the dashboard by %s", self.client_address[0])
+            try:
+                self._json(200, update.install(form.get("version", [""])[0]))
+            except ValueError as error:
+                self._json(409, {"error": str(error)})
 
     def _pge_sync(self, form: dict[str, list[str]]):
         """Pull from PG&E, or wait for the pull already running, and answer with the new report."""
@@ -508,6 +583,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 "check": server.check is not None,
                 "pge": server.pge is not None,
                 "live": server.live is not None,
+                "update": server.update is not None,
                 "version": __version__,
             }
         if path == "/api/pge" and server.pge is None:
@@ -547,19 +623,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
         return conn
 
     def _static(self, name: str):
-        """A file of the page. ``signin-on`` makes the page show Sign out from the start.
+        """A file of the page as it was at the start. A page from before an upgrade gets the new file.
 
         The name asked for is only looked up, never made into a path: on Windows just looking for a
         file such as ``//example.com/x`` would send this user's sign-in to that computer.
         """
-        target = static_files().get(name)
-        if target is None:
+        version, name = match.groups() if (match := VERSIONED.fullmatch(name)) else (None, name)
+        body = self.server.files.get(name)
+        if body is None:
             self._json(*NOT_FOUND)
             return
-        body = target.read_bytes()
-        if name == "index.html" and self.server.sessions is not None:
-            body = body.replace(b"<body>", b'<body class="signin-on">', 1)
-        self._send(200, STATIC_TYPES.get(target.suffix, "application/octet-stream"), "no-cache", body)
+        kind = STATIC_TYPES.get(Path(name).suffix, "application/octet-stream")
+        keep = version == self.server.static_version
+        self._send(200, kind, FOR_GOOD if keep else "no-cache", body, self.server.packed[name])
 
     def _misdirected(self, path: str):
         """Refuse a request sent to a name that is not allowed, and say which address to open."""
@@ -571,10 +647,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def _json(self, status: int, payload):
         self._send(status, "application/json", "no-store", json.dumps(payload).encode())
 
-    def _send(self, status: int, content_type: str, cache_control: str, body: bytes):
-        """Send a whole response, without the body for ``HEAD``."""
+    def _send(
+        self, status: int, content_type: str, cache_control: str, body: bytes, packed: bytes | None = None
+    ):
+        """Send a whole response, without the body for ``HEAD``. ``packed``: the compressed body, if known."""
         self.send_response(status)
         self.send_header("Content-Type", content_type)
+        if len(body) > COMPRESS_BYTES:
+            self.send_header("Vary", "Accept-Encoding")
+        if len(body) > COMPRESS_BYTES and "gzip" in self.headers.get("Accept-Encoding", ""):
+            body = packed or gzip.compress(body, 5)
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", cache_control)
         self.end_headers()
@@ -595,12 +678,14 @@ def make_server(
     check: Callable[[], dict] | None = None,
     pge: PgeSync | None = None,
     live=None,
+    update=None,
 ) -> DashboardServer:
     """The dashboard server, which ``serve_forever()`` runs.
 
     ``home_url`` is the address shown to a request for a name that is not allowed. ``login`` is the
     ``(username, password)`` that turns sign-in on. ``check`` is the connection test and ``live`` an object
     whose ``read()`` gives the live reading; both are handed in so that this module can't reach the PVS.
+    ``update`` is the ``update.Updater``, handed in so that it can't reach the internet either.
     """
     store.connect(db_path).close()
     sessions = None
@@ -608,5 +693,5 @@ def make_server(
         secret = auth.load_secret(db_path.resolve().parent / auth.SECRET_FILE)
         sessions = auth.Sessions(login, secret, clock)
     return DashboardServer(
-        (host, port), db_path, tz, site_name, clock, household, home_url, sessions, check, pge, live
+        (host, port), db_path, tz, site_name, clock, household, home_url, sessions, check, pge, live, update
     )

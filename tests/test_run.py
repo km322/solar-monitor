@@ -532,7 +532,9 @@ class ServiceSmokeTests(unittest.TestCase):
         signed_out, session, result, live = replies
         self.assertEqual(signed_out, 401)
         self.assertEqual(live, 404)
-        self.assertEqual(session, {"check": True, "pge": True, "live": False, "version": __version__})
+        self.assertEqual(
+            session, {"check": True, "pge": True, "live": False, "update": False, "version": __version__}
+        )
         self.assertTrue(result["practice"])
         self.assertEqual((result["failures"], result["finished"]), (0, True))
         self.assertFalse(result["logger"]["running"])
@@ -544,7 +546,9 @@ class ServiceSmokeTests(unittest.TestCase):
             replies, returncode, stderr = self.start_and_stop(data, "--mock", env, self.sign_in_and_check)
         self.assertEqual(returncode, 0, stderr)
         _, session, result, live = replies
-        self.assertEqual(session, {"check": True, "pge": False, "live": True, "version": __version__})
+        self.assertEqual(
+            session, {"check": True, "pge": False, "live": True, "update": False, "version": __version__}
+        )
         self.assertTrue(live["ok"], live)
         self.assertEqual(
             set(live),

@@ -1,14 +1,16 @@
 """Dashboard queries against a database filled through the real storage path."""
 
 import contextlib
+import itertools
 import sqlite3
 import unittest
 from datetime import date, datetime, timedelta
 from unittest import mock
 
 from solar_monitor import api, billing, store
-from solar_monitor.api import home_view, scales
+from solar_monitor.api import home_view, past, scales
 from solar_monitor.api.home_view import POWER_CYCLE_HINT, READINGS_LOOK_WRONG, power_now, status_sentence
+from solar_monitor.energy import RANGES, local_date
 from tests.helpers import LA, LEDGER_DAY, DatabaseTestCase, local_ts, readings, write_meter_days
 
 DAY = date(2026, 6, 10)
@@ -461,6 +463,145 @@ class ScaleCacheTests(DatabaseTestCase):
             api.panels(self.conn, LA, NOON + days * 86400)
             self.clock.return_value += scales.SCALE_CACHE_SECONDS
             self.assertLessEqual(len(scales._scale_cache), 2)
+
+
+class KeptPastTests(DatabaseTestCase):
+    """What is kept of the settled past never changes an answer: from a copy of the database in memory, for
+    which nothing is kept, they are the same to the last digit.
+
+    ``log`` stores a reading every 20 minutes. The panels work from 10 AM to 4 PM, and make 18 kWh a day.
+    The home always uses 1 kW.
+    """
+
+    START = local_ts(2026, 9, 26)
+    HOUSEHOLD = billing.Household(
+        true_up_month="2026-09",
+        baseline_territory="T",
+        heat_source="B",
+        seed={"period_end": date(2026, 9, 27)},
+    )
+
+    def setUp(self):
+        super().setUp()
+        self.end = self.START
+        self.enterContext(mock.patch.object(past, "_past", None))
+        self.enterContext(mock.patch.object(billing, "_past", None))
+
+    def read(self, ts, counters=1.0):
+        """Store the readings of ``ts``, with ``counters`` times what the PVS's counters should say."""
+        day, second = divmod(ts - self.START, 86400)
+        hour, used = second / 3600, (ts - self.START) / 3600
+        sun = 6 * day + min(max(hour - 10, 0), 6)
+        power = 3 + day / 10 if 10 <= hour < 16 else 0.0
+        made, load, bought, sent = (counters * (1000 + kwh) for kwh in (3 * sun, used, used - sun, 2 * sun))
+        data = readings(ts, power, 1.0, made, load, load - made)
+        data["meters"][1].update(posLtea3phsumKwh=str(bought), negLtea3phsumKwh=str(sent))
+        store.record_poll(self.conn, ts, "h", data)
+
+    def log(self, days, counters=1.0):
+        """Store the readings of the next ``days``."""
+        start, self.end = self.end, self.end + int(days * 86400)
+        for ts in range(start, self.end, 1200):
+            self.read(ts, counters)
+
+    def pull(self, busiest):
+        """Store PG&E's hours, in which most goes out ``busiest`` hours after 10 AM."""
+        hours = []
+        for start in range(self.START, self.end, 3600):
+            sun = (start - self.START) % 86400 // 3600 - 10
+            sent = 3.0 - abs(sun - busiest) / 2 if 0 <= sun < 6 else 0.0
+            hours.append({"start": start, "end": start + 3600, "net_kwh": 0.0 if sent else 1.0})
+            hours[-1] |= {"imported_kwh": hours[-1]["net_kwh"], "exported_kwh": sent}
+        store.upsert_utility_hours(self.conn, hours, self.end)
+
+    def answers(self, conn):
+        today = local_date(self.end, LA)
+        with mock.patch.dict(scales._scale_cache, clear=True):
+            charts = {
+                (kind, back): api.history(conn, kind, today - timedelta(back), LA, today, self.HOUSEHOLD)
+                for kind, back in (*((kind, 0) for kind in RANGES), ("week", 9), ("month", 20))
+            }
+            return {"now": api.now(conn, LA, self.end, household=self.HOUSEHOLD), **charts}
+
+    def check(self):
+        """The answers, once they are the same as from the copy."""
+        with contextlib.closing(sqlite3.connect(":memory:")) as copy:
+            self.conn.backup(copy)
+            copy.row_factory = sqlite3.Row
+            expected = self.answers(copy)
+        answers = self.answers(self.conn)
+        for name, answer in answers.items():
+            self.assertEqual(answer, expected[name], name)
+        return answers
+
+    def test_a_growing_history(self):
+        """With bad reads around the first of a month, an outage, and counters that start again at zero.
+
+        At the first check, the last settled reading is one of the bad ones.
+        """
+        self.log(4.98)
+        self.log(0.04, counters=0.01)
+        self.log(7.99)
+        self.check()
+        self.log(0.4)
+        self.end += 86400
+        self.log(5)
+        self.pull(busiest=2)
+        for days in (4.5, 1, 1, 6):
+            self.log(days, counters=0.001)
+            self.check()
+        self.assertGreater(past._past.cut, self.START + 20 * 86400)
+        self.assertGreater(billing._past.until, date(2026, 10, 15))
+
+    def test_readings_without_a_value_or_all_too_low(self):
+        """Nothing is split off in the middle of them, also not at the end of a chart of the past."""
+        self.log(9.4)
+        for ts in range(self.end, self.end + 10 * 86400, 1200):
+            self.read(ts)
+            self.conn.execute("UPDATE meter_readings SET neg_kwh = NULL WHERE msmt = ?", (ts,))
+            self.conn.execute("UPDATE site SET site_load_en = NULL WHERE ts = ?", (ts,))
+        self.end += 10 * 86400
+        for days, counters in ((1, 1), (6, 1), (3.2, 0.01), (2, 1), (5, 1), (5, 1)):
+            self.log(days, counters=counters)
+            self.check()
+        self.assertGreater(billing._past.until, date(2026, 10, 15))
+
+    def test_an_outage_longer_than_it_takes_to_settle(self):
+        """The week after it still changes how its solar is shared out."""
+        self.log(9.4)
+        self.end += 10 * 86400
+        self.log(0.2)
+        self.pull(busiest=2)
+        for _ in range(9):
+            self.check()
+            self.log(1)
+
+    def test_what_changes_the_settled_past(self):
+        """A PG&E pull with other hours for an outage, or a late reading."""
+        self.log(9.4)
+        self.end += 86400
+        self.log(20)
+        self.pull(busiest=2)
+        answers = [self.check()]
+        self.pull(busiest=5)
+        answers.append(self.check())
+        self.read(self.START + 5 * 86400 + 600, counters=1.001)
+        answers.append(self.check())
+        for before, after in itertools.pairwise(answers):
+            self.assertNotEqual(before["lifetime", 0], after["lifetime", 0])
+            self.assertNotEqual(before["month", 20], after["month", 20])
+
+    def test_a_backup_in_the_databases_place(self):
+        """What was logged since the backup is gone, and other readings have come instead."""
+        self.log(2)
+        with contextlib.closing(sqlite3.connect(":memory:")) as backup:
+            self.conn.backup(backup)
+            self.log(10)
+            before = self.check()
+            backup.backup(self.conn)
+        self.end -= 9 * 86400
+        self.log(12)
+        self.assertNotEqual(before["lifetime", 0], self.check()["lifetime", 0])
 
 
 class DaylightSavingTests(DatabaseTestCase):

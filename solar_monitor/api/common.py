@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import bisect
-import itertools
 import logging
 import sqlite3
+from dataclasses import dataclass, field
 from zoneinfo import ZoneInfo
 
 from ..energy import (
@@ -18,13 +18,14 @@ from ..energy import (
     midnight,
     split_by_source,
 )
-from ..outage_fill import add_pieces, fill_outages
+from ..outage_fill import Piece, add_pieces, fill_outages
 from ..store import window_samples
 
 PRODUCING_KW = 0.05
 STALE_SITE_SECONDS = 20 * 60
 PANEL_REPLACED_SILENT_SECONDS = 24 * 3600
 SITE_SERIES = ("production", "consumption", "net")
+SITE_COUNTERS = ("pv_en", "site_load_en", "net_en")
 SITE_PIECE_VALUES = {"production": "solar", "consumption": "home", "net": "net"}
 PRECISION = 6
 """Decimal places of every kW and kWh in an answer: the PVS's own resolution, so only float noise is lost."""
@@ -33,6 +34,8 @@ SHOWN_DECIMALS = 2
 """Decimal places of a kW or kWh in a text (``6.86 kW``)."""
 SHOWN_WATT_DECIMALS = 0
 log = logging.getLogger("solar_monitor.api")
+Deltas = list[tuple[int, int, float]]
+Filled = dict[tuple[int, int], list[Piece]]
 
 
 def precise(value: float | None) -> float | None:
@@ -91,49 +94,88 @@ def older_grid(conn: sqlite3.Connection, buckets: list[Bucket], tz: ZoneInfo) ->
     return nets
 
 
-def fill_site_buckets(conn: sqlite3.Connection, buckets: list[Bucket]) -> list[int]:
+@dataclass
+class SiteRun:
+    """The energy between the readings of one data source, from ``start`` to ``end``.
+
+    ``deltas`` has the intervals (``counter_deltas``) of each of ``SITE_SERIES``, and ``filled`` the outages
+    taken out of them, shared over PG&E's hours (``fill_outages``).
+    """
+
+    start: int
+    end: int
+    deltas: dict[str, Deltas]
+    filled: Filled = field(default_factory=dict)
+
+
+def site_rows(conn: sqlite3.Connection, start: int, end: int) -> list[tuple]:
+    """The site counters for ``site_runs``: the ``window_samples`` between two times."""
+    return window_samples(conn, "site", "ts", (*SITE_COUNTERS, "source"), start, end)
+
+
+def site_runs(rows: list[tuple]) -> list[SiteRun]:
+    """The runs of ``site_rows`` that share one data source."""
+    runs = []
+    for run in split_by_source(rows):
+        production = counter_deltas([(row[0], row[1]) for row in run], True, SITE_MAX_KW)
+        consumption = counter_deltas([(row[0], row[2]) for row in run], True, SITE_MAX_KW)
+        net = _net_deltas(run, production, consumption)
+        deltas = {"production": production, "consumption": consumption, "net": net}
+        runs.append(SiteRun(run[0][0], run[-1][0], deltas))
+    return runs
+
+
+def fill_runs(conn: sqlite3.Connection, runs: list[SiteRun]) -> None:
+    """Fill each run's outages from PG&E's hourly data."""
+    for run in runs:
+        run.filled = fill_outages(conn, run.deltas["production"], run.deltas["consumption"])
+        if run.filled:
+            run.deltas = {
+                series: [d for d in deltas if d[:2] not in run.filled]
+                for series, deltas in run.deltas.items()
+            }
+
+
+def add_runs(runs: list[SiteRun], buckets: list[Bucket], filled: Filled) -> Filled:
+    """Add the energy of ``runs`` to the buckets, without the last run's filled outages, which are returned.
+
+    A run's filled outages come after all its other energy (``add_filled``), so ``filled`` are those that
+    were returned for the readings before ``runs``.
+
+    The interval where the data source changes is lost, so every bucket it overlaps is estimated.
+    """
+    for index, run in enumerate(runs):
+        if index:
+            add_filled(filled, buckets)
+            filled = {}
+            lost_from, switch = runs[index - 1].end, run.start
+            for bucket in buckets:
+                if bucket.start < switch and bucket.end > lost_from:
+                    bucket.estimated = True
+        for series, deltas in run.deltas.items():
+            distribute(deltas, buckets, series)
+        _add_coverage(run.deltas["production"], buckets)
+        filled = {**filled, **run.filled}
+    return filled
+
+
+def add_filled(filled: Filled, buckets: list[Bucket]) -> None:
+    """Add outages filled from PG&E's data to site buckets."""
+    add_pieces(filled, buckets, SITE_PIECE_VALUES)
+
+
+def fill_site_buckets(conn: sqlite3.Connection, buckets: list[Bucket]) -> None:
     """Fill each bucket's production, consumption and net energy from the site counters.
 
-    The interval where the data source changes is lost, so every bucket it overlaps is estimated. An outage
-    that PG&E's hourly data covers is shared over its hours by that data (``outage_fill``).
-
-    Returns how many seconds of each bucket have regular readings or a filled outage, which tells a whole
-    bucket from a partly logged one.
+    An outage that PG&E's hourly data covers is shared over its hours by that data (``outage_fill``).
     """
-    covered = [0] * len(buckets)
-    if not buckets:
-        return covered
-    rows = window_samples(
-        conn, "site", "ts", ("pv_en", "site_load_en", "net_en", "source"), buckets[0].start, buckets[-1].end
-    )
-    runs = split_by_source([(ts, (pv, load, net), source) for ts, pv, load, net, source in rows])
-    for run in runs:
-        production = counter_deltas([(t, values[0]) for t, values in run], True, SITE_MAX_KW)
-        consumption = counter_deltas([(t, values[1]) for t, values in run], True, SITE_MAX_KW)
-        net = _net_deltas(run, production, consumption)
-        filled = fill_outages(conn, production, consumption)
-        if filled:
-            production, consumption, net = (
-                [d for d in deltas if d[:2] not in filled] for deltas in (production, consumption, net)
-            )
-        distribute(production, buckets, "production")
-        distribute(consumption, buckets, "consumption")
-        distribute(net, buckets, "net")
-        _add_coverage(production, buckets, covered)
-        add_pieces(filled, buckets, SITE_PIECE_VALUES, covered)
-    for previous, run in itertools.pairwise(runs):
-        lost_from, switch = previous[-1][0], run[0][0]
-        for bucket in buckets:
-            if bucket.start < switch and bucket.end > lost_from:
-                bucket.estimated = True
-    return covered
+    if buckets:
+        runs = site_runs(site_rows(conn, buckets[0].start, buckets[-1].end))
+        fill_runs(conn, runs)
+        add_filled(add_runs(runs, buckets, {}), buckets)
 
 
-def _net_deltas(
-    run: list[tuple[int, tuple]],
-    production: list[tuple[int, int, float]],
-    consumption: list[tuple[int, int, float]],
-) -> list[tuple[int, int, float]]:
+def _net_deltas(run: list[tuple], production: Deltas, consumption: Deltas) -> Deltas:
     """Net grid energy per interval of one source run: consumption minus production, as the PVS defines it.
 
     So a reset or bad read of the net counter never becomes a fake import or export. Its own change is used
@@ -141,41 +183,48 @@ def _net_deltas(
     where one of those counters has no value.
     """
     load = {(t0, t1): kwh for t0, t1, kwh in consumption}
-    derived = [(t0, t1, load[t0, t1] - kwh) for t0, t1, kwh in production if (t0, t1) in load]
-    missing = {t for t, (pv, site_load, _) in run if pv is None or site_load is None}
-    raw = counter_deltas([(t, values[2]) for t, values in run], False, SITE_MAX_KW)
+    derived = {(t0, t1): load[t0, t1] - kwh for t0, t1, kwh in production if (t0, t1) in load}
+    net = [(t0, t1, kwh) for (t0, t1), kwh in derived.items()]
+    missing = {row[0] for row in run if row[1] is None or row[2] is None}
+    raw = counter_deltas([(row[0], row[3]) for row in run], False, SITE_MAX_KW)
     kept = [
         (t0, t1, kwh)
         for t0, t1, kwh in raw
-        if not _overlaps(derived, t0, t1)
+        if (t0, t1) not in derived
+        and not _overlaps(net, t0, t1)
         and (t0 in missing or t1 in missing or (_inside(production, t0, t1) and _inside(consumption, t0, t1)))
     ]
-    return sorted(derived + kept)
+    return sorted(net + kept) if kept else net
 
 
-def _inside(intervals: list[tuple[int, int, float]], t0: int, t1: int) -> bool:
+def _inside(intervals: Deltas, t0: int, t1: int) -> bool:
     """Whether ``[t0, t1]`` lies within one of the sorted, non-overlapping ``intervals``."""
     index = bisect.bisect_right(intervals, (t0, float("inf"))) - 1
     return index >= 0 and intervals[index][1] >= t1
 
 
-def _overlaps(intervals: list[tuple[int, int, float]], t0: int, t1: int) -> bool:
+def _overlaps(intervals: Deltas, t0: int, t1: int) -> bool:
     """Whether ``(t0, t1)`` overlaps one of the sorted, non-overlapping ``intervals``."""
     index = bisect.bisect_left(intervals, (t1,)) - 1
     return index >= 0 and intervals[index][1] > t0
 
 
-def _add_coverage(deltas: list[tuple[int, int, float]], buckets: list[Bucket], covered: list[int]) -> None:
+def _add_coverage(deltas: Deltas, buckets: list[Bucket]) -> None:
     """Add the seconds of each bucket that intervals without an outage span."""
-    starts = [b.start for b in buckets]
+    spans: list[list[int]] = []
     for t0, t1, _ in deltas:
         if t1 - t0 > GAP_SECONDS:
             continue
-        for index in range(max(0, bisect.bisect_right(starts, t0) - 1), len(buckets)):
-            bucket = buckets[index]
+        if spans and spans[-1][1] == t0:
+            spans[-1][1] = t1
+        else:
+            spans.append([t0, t1])
+    starts = [b.start for b in buckets]
+    for t0, t1 in spans:
+        for bucket in buckets[max(0, bisect.bisect_right(starts, t0) - 1) :]:
             if bucket.start >= t1:
                 break
-            covered[index] += max(0, min(t1, bucket.end) - max(t0, bucket.start))
+            bucket.covered += max(0, min(t1, bucket.end) - max(t0, bucket.start))
 
 
 def energy_totals(buckets: list[Bucket]) -> dict:

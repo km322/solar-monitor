@@ -18,8 +18,7 @@ from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
 from .. import billing
-from ..energy import SITE_MAX_KW, counter_deltas, distribute, local_date, midnight, span_buckets
-from ..store import window_samples
+from ..energy import distribute, local_date, midnight, span_buckets
 from .common import first_older_hour, precise, safe_money
 
 TOLERANCE_KWH = 0.5
@@ -30,9 +29,6 @@ MAX_FLAGGED = 200
 COMPARED = ("matched", "flagged")
 OUTCOMES = (*COMPARED, "no_pvs", "estimated")
 HOME_STATUS_FIELDS = ("last_attempt", "last_error", "needs_code", "auth_failed")
-GRID_SERIES = tuple(
-    (series, column) for series, role, column in billing.METER_SERIES if role == "consumption"
-)
 
 
 def pvs_hours(conn: sqlite3.Connection, tz: ZoneInfo, first_day: date, last_day: date) -> dict[int, dict]:
@@ -43,12 +39,8 @@ def pvs_hours(conn: sqlite3.Connection, tz: ZoneInfo, first_day: date, last_day:
     buckets = span_buckets("day", first_day, last_day, tz)
     if not buckets:
         return {}
-    start, end = buckets[0].start, buckets[-1].end
-    for series, column in GRID_SERIES:
-        samples = window_samples(
-            conn, "meter_readings", "msmt", (column,), start, end, "role = ?", ("consumption",)
-        )
-        distribute(counter_deltas(samples, True, SITE_MAX_KW), buckets, series, spread_gaps=True)
+    for series, deltas in billing.meter_deltas(conn, tz, first_day, last_day, ["consumption"]).items():
+        distribute(deltas, buckets, series, spread_gaps=True)
     hours = {}
     for bucket in buckets:
         if "imported" not in bucket.values and "exported" not in bucket.values:

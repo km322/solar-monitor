@@ -24,6 +24,7 @@ import bisect
 import itertools
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from operator import itemgetter
 from zoneinfo import ZoneInfo
 
 GAP_SECONDS = 25 * 60
@@ -41,7 +42,8 @@ RANGES = ("day", "week", "month", "year", "lifetime")
 class Bucket:
     """One time slot of a chart, with the energy of each series (kWh).
 
-    ``filled`` is the part of ``values`` that came from filling an outage (``outage_fill``).
+    ``filled`` is the part of ``values`` that came from filling an outage (``outage_fill``), and ``covered``
+    how many of its seconds have regular site readings or a filled outage.
     """
 
     start: int
@@ -51,11 +53,12 @@ class Bucket:
     estimated: bool = False
     has_data: bool = False
     filled: dict[str, float] = field(default_factory=dict)
+    covered: int = 0
 
 
 def clean_samples(samples: list[tuple[int, float | None]], monotonic: bool) -> list[tuple[int, float]]:
     """The samples without missing values and, for a counter that only goes up, without runs of bad reads."""
-    points = [(t, v) for t, v in samples if v is not None]
+    points = [sample for sample in samples if sample[1] is not None]
     if not monotonic:
         return points
     if len(points) > 1 and points[1][1] > 1.0 and points[0][1] < BAD_READ_RATIO * points[1][1]:
@@ -100,10 +103,9 @@ def counter_deltas(
     return deltas
 
 
-def split_by_source(samples: list[tuple[int, float | None, str]]) -> list[list[tuple[int, float | None]]]:
-    """Split ``(t, value, source)`` samples into runs that share one data source."""
-    runs = itertools.groupby(samples, key=lambda sample: sample[2])
-    return [[(t, value) for t, value, _ in run] for _, run in runs]
+def split_by_source(rows: list[tuple]) -> list[list[tuple]]:
+    """Split rows into runs that share one data source, which is a row's last value."""
+    return [list(run) for _, run in itertools.groupby(rows, key=itemgetter(-1))]
 
 
 def distribute(
@@ -113,10 +115,18 @@ def distribute(
     gap_seconds: int = GAP_SECONDS,
     spread_gaps: bool = False,
 ) -> None:
-    """Add each interval's energy to the buckets it overlaps, as the module docstring says."""
+    """Add each interval's energy to the buckets it overlaps, as the module docstring says.
+
+    Most are inside the same bucket as the one before: ``start``, ``end`` and ``values`` are that bucket's.
+    """
     starts = [b.start for b in buckets]
+    start = end = 0
+    values: dict[str, float] = {}
     for t0, t1, delta in deltas:
         gap = t1 - t0 > gap_seconds
+        if start <= t0 and t1 <= end and not gap:
+            values[series] += delta * (t1 - t0) / (t1 - t0)
+            continue
         if gap and not spread_gaps:
             index = bisect.bisect_right(starts, t1 - 1) - 1
             if index >= 0 and t1 <= buckets[index].end:
@@ -138,6 +148,7 @@ def distribute(
             bucket.has_data = True
             if estimated:
                 bucket.estimated = True
+            start, end, values = bucket.start, bucket.end, bucket.values
 
 
 def midnight(day: date, tz: ZoneInfo) -> int:

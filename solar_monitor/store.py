@@ -13,8 +13,9 @@ from __future__ import annotations
 import json
 import sqlite3
 import zlib
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
+from typing import NamedTuple
 
 from .energy import PRIOR_SAMPLES
 from .pvs import livedata_time, meter_role, parse_msmt, to_float
@@ -23,6 +24,13 @@ RAW_RETENTION_DAYS = 30
 LIVEDATA_MAX_AGE = 20 * 60
 SITE_VALUES = ("pv_p", "net_p", "site_load_p", "ess_p", "soc", "pv_en", "net_en", "site_load_en", "ess_en")
 """The columns of ``site`` that have the same name in the PVS's live data."""
+LATE_SECONDS = 86400
+"""A new reading this much older than the newest one is a late one."""
+SETTLED_SECONDS = 8 * 86400
+"""What readings this much older than the newest one add up to can be kept, until a late one comes.
+
+An outage's share of solar takes the readings of the week after it (``outage_fill.SOLAR_CAP_DAYS``).
+"""
 NEGATIVE_HOME_KW = -0.1
 """Home usage below this is a current sensor reading backwards; between it and zero is meter noise."""
 
@@ -85,6 +93,21 @@ CREATE TABLE IF NOT EXISTS utility_hours (
 );
 """
 UTILITY_HOUR_FIELDS = ("start", "end", "net_kwh", "imported_kwh", "exported_kwh", "cost")
+LATE_READINGS = "late_readings"
+PGE_PULLS = "pge_pulls"
+
+
+class Version(NamedTuple):
+    """What a database holds: every late reading, PG&E pull or poll changes it."""
+
+    path: str
+    late: str | None
+    pulls: str | None
+    poll: int | None
+    polled: int | None
+
+
+_kept: dict[str, tuple[tuple, object]] = {}
 
 
 def connect(path: Path) -> sqlite3.Connection:
@@ -113,6 +136,35 @@ def set_meta(conn: sqlite3.Connection, key: str, value: str | None) -> None:
 
 def add_event(conn: sqlite3.Connection, ts: int, kind: str, detail: str = "") -> None:
     conn.execute("INSERT INTO events (ts, kind, detail) VALUES (?, ?, ?)", (ts, kind, detail))
+
+
+def _count(conn: sqlite3.Connection, key: str) -> None:
+    """Add one to a counter in ``meta``."""
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES (?, 1) ON CONFLICT (key) DO UPDATE SET value = value + 1",
+        (key,),
+    )
+
+
+def version(conn: sqlite3.Connection) -> Version | None:
+    """The database's ``Version``, or None for one in memory: nothing worked out from it is kept."""
+    path = conn.execute("PRAGMA database_list").fetchone()[2]
+    if not path:
+        return None
+    poll = conn.execute("SELECT id, ts FROM polls ORDER BY id DESC LIMIT 1").fetchone() or (None, None)
+    return Version(path, get_meta(conn, LATE_READINGS), get_meta(conn, PGE_PULLS), *poll)
+
+
+def until_next_poll(conn: sqlite3.Connection, name: str, inputs: tuple, compute: Callable[[], object]):
+    """The result of ``compute``, kept under ``name`` until a poll, a PG&E pull or other ``inputs``."""
+    found = version(conn)
+    if found is None:
+        return compute()
+    key = (found, *inputs)
+    kept = _kept.get(name)
+    if kept is None or kept[0] != key:
+        kept = _kept[name] = (key, compute())
+    return kept[1]
 
 
 def poll_status(conn: sqlite3.Connection) -> dict | None:
@@ -178,11 +230,15 @@ def record_poll(
     )
     counts = {"panels": 0, "meters": 0}
     if not error:
+        newest = conn.execute("SELECT MAX(ts) FROM site").fetchone()[0] or ts
         meters = readings.get("meters") or []
         site = site_values(readings.get("livedata") or {}, meters, ts)
         if site:
             _insert_site(conn, ts, site)
-        counts["meters"] = _insert_meters(conn, meters)
+        times = _insert_meters(conn, meters)
+        counts["meters"] = len(times)
+        if min([ts, *times]) < newest - LATE_SECONDS:
+            _count(conn, LATE_READINGS)
         counts["panels"] = _insert_panels(conn, readings.get("inverters") or [])
     conn.commit()
     return counts
@@ -197,9 +253,9 @@ def _insert_site(conn: sqlite3.Connection, ts: int, site: dict) -> None:
     )
 
 
-def _insert_meters(conn: sqlite3.Connection, meters: list[dict[str, str]]) -> int:
-    """Store each meter's new readings. Returns how many readings were new."""
-    added = 0
+def _insert_meters(conn: sqlite3.Connection, meters: list[dict[str, str]]) -> list[int]:
+    """Store each meter's new readings. Returns the times of those that were new."""
+    added = []
     for meter in meters:
         msmt = parse_msmt(meter.get("msmtEps"))
         if not meter.get("sn") or msmt is None:
@@ -217,7 +273,8 @@ def _insert_meters(conn: sqlite3.Connection, meters: list[dict[str, str]]) -> in
                 to_float(meter.get("netLtea3phsumKwh")),
             ),
         )
-        added += cursor.rowcount
+        if cursor.rowcount:
+            added.append(msmt)
     return added
 
 
@@ -282,6 +339,7 @@ def upsert_utility_hours(conn: sqlite3.Connection, hours: Iterable[Mapping], fet
         " fetched = excluded.fetched",
         rows,
     )
+    _count(conn, PGE_PULLS)
     conn.commit()
 
 
@@ -331,7 +389,9 @@ def window_samples(
     """
     selected = ", ".join((time_column, *columns))
     condition = f"{where} AND " if where else ""
-    rows = conn.execute(
+    cursor = conn.cursor()
+    cursor.row_factory = None
+    return cursor.execute(
         f"""
         SELECT {selected} FROM (
             SELECT {selected} FROM {table} WHERE {condition}{time_column} < ?
@@ -343,7 +403,6 @@ def window_samples(
         """,
         (*params, start, *params, start, end, *params, end),
     ).fetchall()
-    return [tuple(row) for row in rows]
 
 
 def prune_raw(conn: sqlite3.Connection, now: int) -> None:

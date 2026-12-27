@@ -3,6 +3,7 @@
     python3 -m solar_monitor.run            # real PVS from .env
     python3 -m solar_monitor.run --demo     # dashboard on simulated data, no PVS needed
     python3 -m solar_monitor.run --mock     # logger + dashboard against the practice PVS
+    python3 -m solar_monitor.run --trial    # test this version with the settings and the data, and exit
     python3 -m solar_monitor.run --version  # print the version and exit
 
 Live numbers need the logger, so the demo and ``--no-logger`` have none.
@@ -13,6 +14,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import functools
+import http.client
 import logging
 import logging.handlers
 import signal
@@ -20,12 +22,12 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from datetime import date, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import __version__, auth, billing, check, discover, pge, store, system, web
+from . import __version__, auth, billing, check, discover, pge, store, system, update, web
 from .config import DEFAULT_CONFIG, SETTINGS_ERRORS, Settings, load_settings, resolve_timezone
 from .energy import add_months
 from .live import LiveFeed
@@ -39,6 +41,7 @@ PORT_RETRY_SECONDS = 10
 WATCHDOG_SECONDS = 60
 WATCHDOG_GRACE_SECONDS = 120
 DEMO_DAYS = 60
+TRIAL_PAGES = ("/", "/api/session", "/api/now", "/api/panels", "/api/history?range=month", "/api/timelapse")
 PGE_FIRST_CHECK_SECONDS = 60
 PGE_CHECK_SECONDS = 15 * 60
 
@@ -144,6 +147,31 @@ def _pge(settings: Settings, args: argparse.Namespace, db_path: Path, tz: ZoneIn
     )
 
 
+def _updater(args: argparse.Namespace, db_path: Path) -> update.Updater | None:
+    """The update button, or None where it can't work or there is nothing real to update."""
+    copy = None if args.demo or args.mock or args.trial else update.this_copy(db_path.parent)
+    return update.Updater(copy, db_path, Path(args.config)) if copy else None
+
+
+def _trial(open_server: Callable[[], web.DashboardServer]) -> int:
+    """Whether this version can show the data: the exit code for the version that wants to update to it."""
+    server = open_server()
+    threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
+    try:
+        with closing(http.client.HTTPConnection("127.0.0.1", server.server_address[1])) as client:
+            for page in TRIAL_PAGES:
+                client.request("GET", page)
+                answer = client.getresponse()
+                answer.read()
+                if answer.status != 200:
+                    log.error("%s answers %s", page, answer.status)
+                    return 1
+    finally:
+        server.shutdown()
+        server.server_close()
+    return 0
+
+
 class _Supervisor:
     """Runs the dashboard on the main thread, and the logger and the daily PG&E pull on others.
 
@@ -158,11 +186,13 @@ class _Supervisor:
         clock: Callable[[], float] = system.awake_time,
         pge: PgeSync | None = None,
         home_url: str = "",
+        updater: update.Updater | None = None,
     ):
         self.logger = logger
         self.clock = clock
         self.pge = pge
         self.home_url = home_url
+        self.updater = updater
         self.stop = threading.Event()
         self.server: web.DashboardServer | None = None
         self.exit_code = 0
@@ -188,6 +218,10 @@ class _Supervisor:
             threading.Thread(target=self._watch_logger, name="watchdog", daemon=True).start()
         if self.pge is not None and self.pge.auto:
             threading.Thread(target=self._pull_pge_daily, name="pge-daily", daemon=True).start()
+        if self.updater is not None:
+            self.updater.stop_app = self.shutdown
+            proof = (self.stop, lambda: self.server is not None)
+            threading.Thread(target=self.updater.prove, args=proof, name="update-proof", daemon=True).start()
         while not self.stop.is_set():
             try:
                 self.server = open_server()
@@ -264,6 +298,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, help="dashboard port (default from config, else 8080)")
     parser.add_argument("--no-logger", action="store_true", help="serve the dashboard only")
     parser.add_argument("--log-file", help="write logs to this file (rotated at 5 MB, 3 kept)")
+    parser.add_argument("--trial", action="store_true", help="test this version with the data, and exit")
     parser.add_argument("--version", action="version", version=f"Solar Monitor {__version__}")
     args = parser.parse_args(argv)
 
@@ -279,10 +314,16 @@ def main(argv: list[str] | None = None) -> int:
     except SETTINGS_ERRORS as exc:
         log.error("cannot start: the settings are not valid (%s); fix config.toml or .env", exc)
         return 1
+    if args.trial:
+        settings = dataclasses.replace(settings, web_host="127.0.0.1", dashboard_login=None, pge_login=None)
+        port = 0
 
     with ExitStack() as stack:
         try:
             settings, db_path, run_logger = _select_mode(args, settings, tz, stack)
+            updater = _updater(args, db_path)
+            if updater is not None and not updater.starting():
+                return updater.finish(1)
             store.connect(db_path).close()
         except (OSError, sqlite3.Error) as exc:
             log.error("cannot open the database in %s (%s)", settings.data_dir, exc)
@@ -315,8 +356,12 @@ def main(argv: list[str] | None = None) -> int:
             check=connection_test,
             pge=pge_sync,
             live=live_feed,
+            update=updater,
         )
-        return _Supervisor(logger, pge=pge_sync, home_url=home_url).run(open_server, port)
+        if args.trial:
+            return _trial(open_server)
+        code = _Supervisor(logger, pge=pge_sync, home_url=home_url, updater=updater).run(open_server, port)
+    return updater.finish(code) if updater is not None else code
 
 
 if __name__ == "__main__":

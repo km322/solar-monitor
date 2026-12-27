@@ -239,7 +239,7 @@ class Comparison:
 
 def python_buckets(python: PythonApp, kind: str, first: date, last: date) -> list[dict]:
     buckets = span_buckets(kind, first, last, ZONE)
-    covered = fill_site_buckets(python.conn, buckets)
+    fill_site_buckets(python.conn, buckets)
     return [
         {
             "start": bucket.start,
@@ -248,9 +248,9 @@ def python_buckets(python: PythonApp, kind: str, first: date, last: date) -> lis
             "net": precise(bucket.values.get("net")),
             "estimated": bucket.estimated,
             "has_data": bucket.has_data,
-            "complete": seconds >= bucket.end - bucket.start,
+            "complete": bucket.covered >= bucket.end - bucket.start,
         }
-        for bucket, seconds in zip(buckets, covered, strict=True)
+        for bucket in buckets
     ]
 
 

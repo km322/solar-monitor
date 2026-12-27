@@ -10,6 +10,7 @@ import * as panels from "./js/panels.js";
 import * as pgeDialog from "./js/pge-dialog.js";
 import { getJSON, state } from "./js/state.js";
 import { closePopover, hideTooltip, initOverlays, isPopoverOpen, placePopover, reportLoadError } from "./js/ui.js";
+import * as updateDialog from "./js/update-dialog.js";
 
 const REFRESH_MS = 60_000;
 const RESIZE_SETTLE_MS = 150;
@@ -48,7 +49,7 @@ function route() {
   showView(Object.hasOwn(views, view) ? view : "home");
 }
 
-const overlayOpen = () => panelDialog.isOpen() || checkDialog.isOpen() || pgeDialog.isOpen() || isPopoverOpen();
+const overlayOpen = () => panelDialog.isOpen() || checkDialog.isOpen() || pgeDialog.isOpen() || updateDialog.isOpen() || isPopoverOpen();
 
 /** Catch up on a skipped refresh, unless another window or popover opened in place of the one that closed. */
 function refreshIfMissed() {
@@ -74,6 +75,7 @@ async function showSessionControls() {
     const version = $("app-version");
     version.textContent = session.version ? `Version ${session.version}` : "";
     version.hidden = !session.version;
+    $("update-open").hidden = !session.update;
     hasSession = true;
   } catch (error) {
     console.warn(error);
@@ -97,6 +99,7 @@ panels.init();
 panelDialog.init(refreshIfMissed);
 checkDialog.init(refreshIfMissed);
 pgeDialog.init(afterPgeWindow);
+updateDialog.init(refreshIfMissed);
 window.addEventListener("hashchange", route);
 window.addEventListener("resize", onResize);
 document.addEventListener("visibilitychange", () => {

@@ -16,8 +16,9 @@ The app never changes anything on the solar equipment. The code enforces this, a
 
 - Its code never opens a connection to the PVS; a test checks every module it loads. The service hands it the live numbers and the connection test, and nothing in a web request can change what they do or where they connect.
 - It reads the database over a read-only connection. The optional PG&E check also signs in to pge.com and saves PG&E's hourly data.
-- The only thing it can change is the drawing of your roof, in a file of its own.
-- It accepts `POST` only for signing in and out, the connection test, the PG&E pull and its code, and the roof drawing, and never from another website. Other writes get `501 Not Implemented`.
+- It can change two things: the drawing of your roof, in a file of its own, and which version of Solar Monitor runs.
+- **Check for updates** looks up this project's newest release on GitHub, and **Update** installs it. Nothing else contacts GitHub. A request can only say yes to the release that was found; nothing in it can choose what is installed.
+- It accepts `POST` only for signing in and out, the connection test, the PG&E pull and its code, the roof drawing, and finding and installing an update, and never from another website. Other writes get `501 Not Implemented`.
 - It answers only to an IP address, `localhost` or a `.local` name. Other names get `421 Misdirected Request` and a page with the right address, so a web page elsewhere can't read the dashboard through a look-alike domain.
 - It uses plain HTTP. Keep it on your home network, and don't open it to the internet.
 
@@ -29,13 +30,15 @@ Everything stays on your computer. Git ignores all of these:
 |---|---|
 | `.env` | Your private settings |
 | `data/solar.db` | The history. The PVS's raw answers are kept for 30 days, so that readings can be worked out again if a firmware update changes their meaning. |
+| `data/solar.before-update.db` | A copy of the history from just before the last update |
+| `data/update.json` | Which update ran last, and how it ended |
 | `data/roof.json` | The roof drawing |
 | `data/solar.pge-login.json` | PG&E's sign-in token |
 | `data/dashboard.key` | The key that signs the dashboard's sign-in cookies |
 | `logs/` | The log, in files of up to 5 MB, with 3 old ones kept |
 | `captures/` | What each connection test in a terminal read, with the serial numbers masked |
 
-In Docker, `data` is a volume and the log is in `docker compose logs`.
+In Docker, `data` is a volume and the log is in `docker compose logs`. A version that came with the **Update** button is in the volume too, in `data/app/`.
 
 ## For developers
 
@@ -67,6 +70,7 @@ The last command needs Node.js 22 or newer. The Python tests that run the page's
 | `pge.py`, `pge_sync.py`, `outage_fill.py` | The PG&E sign-in and download; the pulls; sharing an outage over its hours |
 | `api/` | The dashboard's answers, one module per screen |
 | `web.py`, `auth.py`, `roof.py` | The web server; the sign-in; the roof drawing |
+| `update.py` | The update button: finding a release, testing it, switching to it, and going back if it doesn't start |
 | `static/` | The page. `app.js` loads one module per screen from `js/`; the `roof-*.js` modules draw and edit the roof |
 | `service.py`, `service_*.py` | `install`, `status` and `uninstall`, with launchd, systemd or Task Scheduler |
 | `dev/` | The practice PVS and the demo data. The private key in `practice-certificate.pem` is public on purpose: it protects nothing |
@@ -81,7 +85,20 @@ The last command needs Node.js 22 or newer. The Python tests that run the page's
 
 ### Releases
 
-The version is in `solar_monitor/__init__.py` and `pyproject.toml`; a test keeps them equal. It follows [semantic versioning](https://semver.org). To release, change both, commit, tag the commit with `git tag -a vX.Y.Z -m "vX.Y.Z"`, push the tag with `git push origin vX.Y.Z`, and publish a GitHub release from it.
+The version is in `solar_monitor/__init__.py` and `pyproject.toml`; a test keeps them equal. It follows [semantic versioning](https://semver.org). To release:
+
+1. Change both, commit and push. Wait until the tests on GitHub have passed, because the next step already offers the version to everyone who presses **Check for updates** on a Mac, Linux or Windows.
+2. Tag the commit with `git tag -a vX.Y.Z -m "vX.Y.Z"`, and push the tag with `git push origin vX.Y.Z`.
+3. Publish a GitHub release from the tag. From then on, Docker offers it too.
+
+The button replaces only the code, so the release notes must say what else there is to do:
+
+| The release changes | Then |
+|---|---|
+| The definition of the service, in `service_*.py` | The notes ask for `service install`. |
+| The Python version or the packages in `pyproject.toml` | The page tells people to update by hand. The notes name the packages. |
+| `Dockerfile` or `docker/entrypoint.py` | In Docker, the page tells people to update by hand. |
+| Anything else in `docker/` | The notes ask Docker users to update by hand. |
 
 ## Ideas for later
 

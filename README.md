@@ -112,7 +112,7 @@ The Mac version has been in use the longest; the others are new. If a step doesn
 - [Replay a day](docs/replay.md)
 - [Money estimates](docs/money.md)
 - [Check against PG&E](docs/pge-check.md)
-- [Maintenance](docs/maintenance.md): update, back up, move to another computer, fix problems
+- [Maintenance](docs/maintenance.md): update with a button, back up, move to another computer, fix problems
 - [How it works](docs/how-it-works.md): safety, privacy, code and tests. Built with Python's standard library, SQLite and plain JavaScript
 
 ## License
