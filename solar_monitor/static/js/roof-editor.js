@@ -196,7 +196,7 @@ function build() {
     actions: el("div", { className: "re-actions" }),
     canvas: el("div", { className: "roof-map" }),
     tray: el("div", { className: "re-tray" }),
-    settings: el("div", { className: "re-settings" }),
+    settings: el("div"),
     files: el("section", { className: "card re-card" }),
   };
   parts.scroller = el("div", { className: "roof-scroll" }, [parts.canvas]);

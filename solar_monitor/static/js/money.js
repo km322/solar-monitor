@@ -102,7 +102,7 @@ function savedItem(m) {
   ]);
 }
 
-function priceItem(m, periods, nowTs) {
+function priceItem(m, nowTs) {
   const price = m.price_now;
   const isPeak = price.period === "peak";
   return el("div", { className: "money-item money-price" }, [
@@ -113,7 +113,7 @@ function priceItem(m, periods, nowTs) {
       el("span", { className: "m-until", text: `until ${fmtHourTs(price.until)}` }),
     ]),
     el("p", { className: "m-rate", text: `${fmtMoney(price.rate)} per kWh` }),
-    priceStrip(periods, nowTs),
+    priceStrip(m.periods_today, nowTs),
   ]);
 }
 
@@ -181,9 +181,8 @@ export function renderMoney(m, nowTs) {
     return;
   }
   box.hidden = false;
-  const periods = m.periods_today;
   const cost = costItem(m);
-  const price = priceItem(m, periods, nowTs);
+  const price = priceItem(m, nowTs);
   const balance = trueUpItem(m.true_up);
   const items = (cost ? [savedItem(m), cost, balance, price] : [savedItem(m), price, balance]).filter(Boolean);
   box.replaceChildren(

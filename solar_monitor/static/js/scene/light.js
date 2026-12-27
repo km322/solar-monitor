@@ -39,7 +39,7 @@ export function daylight({ sun: { height, x }, clouds, season }, moonX) {
   /** A surface in this light. lit: 0 in shade to 1. far: 0 near to 1 lost in haze. */
   const tone = (surface, lit = 0.6, far = 0) => mix(surface.map((v, i) => Math.min(255, (v / 255) * (air[i] + sun[i] * lit * 1.15))), haze, far);
   return {
-    high, middle, low, haze, cloud, grass, straw, leaf, bloom, pine, crown, season, night, deck, dark, glow, tone,
+    high, middle, low, haze, cloud, grass, straw, leaf, bloom, pine, crown, night, deck, dark, glow, tone,
     shadow: tone(mix(grass, pine, 0.75), 0),
     fair: !dark && !deck,
     lamps: 1 - ramp(height, 2, 10),

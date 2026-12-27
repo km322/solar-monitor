@@ -14,7 +14,7 @@ function draw(fields = {}, data = panels("green")) {
   const now = { ...NOW, ...fields };
   drawScene($("holder"), $("readout"), now, momentOf(now, [], 17), data);
   const [arts, ways] = $("holder").children[0].children;
-  return { art: arts.children.at(-1), ways: ways.children, label: $("holder").children[0].getAttribute("aria-label"), numbers: $("readout").textContent };
+  return { arts: arts.children, art: arts.children.at(-1), ways: ways.children, label: $("holder").children[0].getAttribute("aria-label"), numbers: $("readout").textContent };
 }
 
 /** The outlines of failing panels. */
@@ -42,6 +42,12 @@ test("clouds and a failing panel, in the order of the panels, draw the landscape
   const { art } = draw();
   assert.notEqual(draw({ solar_kw: 0.3 }).art, art);
   assert.equal(edges(draw({}, panels("red")).art).length, 1);
+});
+
+test("another landscape fades in, but not over one with another layout", () => {
+  draw({ has_consumption: false });
+  assert.equal(draw().arts.length, 1);
+  assert.equal(draw({ solar_kw: 0.3 }).arts.length, 2);
 });
 
 test("at night it says what was made today, and nothing flows from the panels", () => {

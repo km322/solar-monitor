@@ -133,7 +133,7 @@ export function renderHealth(container, data, { linkToPanels, onOpenPanel, nowTs
           badge(issue.key),
           el("span", { className: "hr-text" }, [
             el("span", { className: "hr-name", text: `Panel ${issue.panel.number}` }),
-            el("span", { className: "hr-label", text: issue.label }),
+            el("span", { text: issue.label }),
           ]),
           icon("chevron", "icon chev"),
         ]

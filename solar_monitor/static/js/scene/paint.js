@@ -1,6 +1,6 @@
 /** Colors, random numbers, SVG drawings and the camera. */
 
-import { svgEl } from "../dom.js";
+import { svgEl, uid } from "../dom.js";
 
 export const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
 export const clamp = (v, low = 0, high = 1) => Math.min(high, Math.max(low, v));
@@ -21,7 +21,6 @@ export function random(seed) {
 
 export const poly = (points, end = "Z") => `M${points.map(([x, y]) => svg`${x} ${y}`).join("L")}${end}`;
 
-let serial = 0;
 const written = (attrs) => Object.fromEntries(Object.entries(attrs).map(([name, value]) => [name, text(value)]));
 
 /** One flat layer of shapes with their gradients and filters. */
@@ -73,7 +72,7 @@ export class Sheet {
   define(tag, attrs, parts) {
     const key = JSON.stringify([tag, attrs, parts]);
     if (!this.known[key]) {
-      const id = `art${++serial}`;
+      const id = uid("art");
       this.known[key] = `url(#${id})`;
       this.within(this.defs, () => this.within(this.add(tag, { id, ...attrs }), () => parts.forEach((part) => this.add(...part))));
     }

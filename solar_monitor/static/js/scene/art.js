@@ -8,7 +8,10 @@ import { camera, clamp, colors, mix, poly, random, Sheet, svg, times } from "./p
 import { halfWidth, panels, tower, wires } from "./power.js";
 import { air, birds, clouds, mist, moonAndStars, sunshine } from "./sky.js";
 
-/** In pixels; k: a meter at the house. Objects stand at [x, y, turn], plants are [kind, x, y, meters, seed]. solo: how far to move without a grid. */
+/**
+ * In pixels; k: a meter at the house. Objects stand at [x, y, turn], plants at [x, y, meters], pines also with a seed. solo:
+ * how far to move without a grid.
+ */
 const LAYOUTS = {
   compact: {
     w: 362, h: 264, horizon: 172, k: 8.6, focal: 330, moon: [304, 45], flow: 8, drops: 4, solo: 46,
@@ -126,7 +129,7 @@ export function paintArt(view, layout) {
     isUp && glow > 0.3 && el("div", { className: "beams", style: svg`--x:${sun.x * 100}%;--y:${(L.sun[1] / h) * 100}%;--c:${low}` }),
     isUp && deck < 1 && sunshine(L, light),
     clouds(L, light, view.clouds),
-    fair && !isOff && birds(L, light),
+    fair && birds(L, light),
     land(L, light),
     (deck > 0.5 || isOff) && mist(L, light),
     objects(L, light, view),

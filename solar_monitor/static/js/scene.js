@@ -21,7 +21,8 @@ const AWAKE_MS = 13000;
 const GLIDE_MS = 3000;
 /** The longest step from one frame to the next, so that nothing jumps while the page is busy. */
 const STEP_MS = 50;
-const OFF_ICONS = { offline: ["wifiOff", "serious"], waiting: ["hourglass", "neutral"] };
+/** The icon and tone without readings, by state. */
+export const OFF_ICONS = { offline: ["wifiOff", "serious"], waiting: ["hourglass", "neutral"] };
 
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
 const arts = el("div");
@@ -124,7 +125,7 @@ function drawFlow(L, kind, path) {
   };
   const frames = times(25, (i) => ({ transform: place(0.12 + (0.83 * i) / 24), opacity: i % 24 ? 1 : 0 }));
   const drops = times(L.drops, () => el("i", { className: "drop" }));
-  const node = el("div", { className: `flow flow-${kind}`, style: `font-size:${(L.flow / L.w) * 50}cqw` }, [...drops, el("i", { className: "tip", style: `transform:${place(0.98)}` })]);
+  const node = el("div", { className: `flow-${kind}`, style: `font-size:${(L.flow / L.w) * 50}cqw` }, [...drops, el("i", { className: "tip", style: `transform:${place(0.98)}` })]);
   const motions = drops.map((drop, i) => drop.animate(frames, { duration: FLOW_MS, iterations: Infinity, delay: (-FLOW_MS * i) / L.drops }));
   return { node, motions };
 }
@@ -145,14 +146,17 @@ function showFlows(L, flows) {
   wake();
 }
 
-/** Paint the landscape again only when it looks different, and fade over to it unless the layout changed. Its clouds go on where the last ones were. */
+/**
+ * Paint the landscape again only when it looks different, and fade over to it unless the layout changed. Its clouds go on
+ * where the last ones were.
+ */
 function showArt(L, view) {
   const key = JSON.stringify(view);
   if (drawn.key === key) return;
   const art = el("div", { className: "art" }, paintArt(view, L));
-  const fades = drawn.w === L.w && !calm.matches;
+  const fades = drawn.house === L.house[0] && !calm.matches;
   const time = motionsIn(arts)[0]?.currentTime ?? 0;
-  Object.assign(drawn, { key, w: L.w });
+  Object.assign(drawn, { key, house: L.house[0] });
   if (!fades) arts.replaceChildren(art);
   else arts.append(art);
   for (const motion of motionsIn(art)) motion.currentTime = time;

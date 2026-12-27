@@ -31,7 +31,8 @@ export const isOpen = () => day !== null;
 
 /**
  * Load the wanted day. The one that shows already keeps its moment and goes on playing; another one starts paused at its
- * end, or with power at its strongest moment, because a day ends with every panel at zero. Before today's first reading the replay opens on the last day that has some.
+ * end, or with power at its strongest moment, because a day ends with every panel at zero. Before today's first reading the
+ * replay opens on the last day that has some.
  */
 export async function load() {
   const request = ++lastRequest;

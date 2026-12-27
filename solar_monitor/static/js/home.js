@@ -14,10 +14,10 @@ import { openPanel } from "./panel-dialog.js";
 import { renderHealth } from "./panel-status.js";
 import { open as openPgeWindow } from "./pge-dialog.js";
 import { homeRows } from "./pge-warnings.js";
-import { drawScene } from "./scene.js";
+import { drawScene, OFF_ICONS } from "./scene.js";
 import { momentOf } from "./scene/moment.js";
 import { getJSON, loadLatest, offlineCutoffTs, serverNow, state } from "./state.js";
-import { closePopoverIn, infoButton, setBanner, setSiteName, wirePopover } from "./ui.js";
+import { closePopoverIn, infoButton, setBanner, setSiteName, statusBadge, wirePopover } from "./ui.js";
 
 /** Only the first load dims the view; a refresh leaves the last numbers as they are until the new ones come. */
 export function load() {
@@ -89,16 +89,13 @@ const BELOW_ZERO_WHY = [
   "The Home and Grid numbers are wrong while it happens. Your bill is not affected.",
 ];
 
-/** kW with a real minus sign. */
-const signedKw = (value) => fmtKw(value).replace("-", "\u2212");
-
 /** Whether home use reads below zero in the numbers that show. */
 const belowZeroNow = (now) => (now.liveTs ? now.home_below_zero : Boolean(now.home_alert?.now));
 
 /** The sensor warning's label, for home use below zero right now or in the past week; null without any. */
 function belowZeroText(now) {
   const alert = now.home_alert;
-  if (belowZeroNow(now)) return `${signedKw(now.home_kw)} kW right now`;
+  if (belowZeroNow(now)) return `${fmtKw(now.home_kw)} kW right now`;
   if (!alert) return null;
   const times = alert.count === 1 ? "Once" : `${alert.count} times`;
   const period = alert.days === 7 ? "this week" : `in ${alert.days} days`;
@@ -119,10 +116,10 @@ let warningsKey = null;
 /** A warning row's button. said: its label for screen readers. data-warning names the row, so focus can return to it. */
 function warningButton({ key, name, label, said, trailing, ...attrs }) {
   return el("button", { type: "button", className: "health-row", "data-warning": key, "aria-label": said, ...attrs }, [
-    el("span", { className: "badge tone-serious", "aria-hidden": "true" }, [icon("exclaim")]),
+    statusBadge("warn"),
     el("span", { className: "hr-text" }, [
       el("span", { className: "hr-name", text: name }),
-      el("span", { className: "hr-label", text: label }),
+      el("span", { text: label }),
     ]),
     icon(trailing, "icon chev"),
   ]);
@@ -192,8 +189,7 @@ const STATUS_LOOKS = {
   sunrise: ["sunrise", "solar"],
   sunset: ["sunset", "solar"],
   night: ["moon", "night"],
-  offline: ["wifiOff", "serious"],
-  waiting: ["hourglass", "neutral"],
+  ...OFF_ICONS,
 };
 
 /** What the picture shows. It goes by the stored numbers, so that live ones don't make the clouds flicker. */

@@ -18,7 +18,7 @@ const month = (fields = {}) => WEEKS.map(([first, last]) => bucket(`${first}-${l
 const week = (fields = {}) => ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((label, i) => bucket(label, 6 + i, 6 + i, fields[6 + i]));
 
 function show(range, buckets, histMode = "energy") {
-  const totals = { production: 500, consumption: 400, to_grid: 200, from_grid: 100, self_powered_pct: 60, net_cost: -25, without_solar: 150, savings: 175 };
+  const totals = { production: 500, consumption: 400, net_cost: -25, without_solar: 150, savings: 175 };
   Object.assign(state, { range, histMode, history: { range, title: "", anchor: "2026-12-10", has_consumption: true, totals, buckets, scale: { max_kwh: 200, max_usd: 40, min_usd: -10 } } });
   history.redraw();
 }

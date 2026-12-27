@@ -3,7 +3,7 @@
 import { el, icon, svgEl, svgText, uid } from "./dom.js";
 import { barParts, barSlots, groupX, segmentPath } from "./bars.js";
 import { filledShare, isFilled } from "./filled.js";
-import { fmtHourTs, fmtKwh, fmtSince, fmtTime, fmtWatts, isNum, LOCALE } from "./format.js";
+import { fmtHourTs, fmtKwh, fmtSince, fmtTime, isNum, LOCALE, wattsText } from "./format.js";
 import { hideTooltip, showTooltip } from "./ui.js";
 
 /** The series a chart can draw. filled: the class of the part estimated from PG&E's data: gold, then blue. */
@@ -351,8 +351,7 @@ export function lineChart(container, points, { fixedMax, label, emptyIcon, empty
   }
   const scale = axisMax(fixedMax, Math.max(...points.map((p) => p.w)));
   const frame = chartFrame({ width, height, scale, unit: "W", right: 18, label });
-  const { svg, margin, plotW, plotH, baseY } = frame;
-  const y = (w) => margin.top + plotH - (w / scale.max) * plotH;
+  const { svg, margin, plotW, plotH, y, baseY } = frame;
   const first = points[0];
   const last = points.at(-1);
   const day = new Date(first.t * 1000);
@@ -375,10 +374,6 @@ export function lineChart(container, points, { fixedMax, label, emptyIcon, empty
   const cross = svgEl("line", { class: "crosshair", y1: margin.top, y2: baseY, visibility: "hidden" });
   const dot = svgEl("circle", { class: "dot", r: 5, visibility: "hidden" });
   const peak = points.reduce((a, b) => (b.w > a.w ? b : a));
-  const watts = (w) => {
-    const text = fmtWatts(w);
-    return `${text.value} ${text.unit}`;
-  };
   const overlay = svgEl("rect", {
     x: margin.left,
     y: margin.top,
@@ -387,7 +382,7 @@ export function lineChart(container, points, { fixedMax, label, emptyIcon, empty
     fill: "transparent",
     tabindex: 0,
     role: "img",
-    "aria-label": `${label}: peak ${watts(peak.w)} at ${fmtTime(peak.t)}. Use the arrow keys to step through the day.`,
+    "aria-label": `${label}: peak ${wattsText(peak.w)} at ${fmtTime(peak.t)}. Use the arrow keys to step through the day.`,
   });
   svg.append(cross, dot, overlay);
   let current = points.indexOf(peak);
@@ -400,7 +395,7 @@ export function lineChart(container, points, { fixedMax, label, emptyIcon, empty
     dot.setAttribute("cx", x(p.t));
     dot.setAttribute("cy", y(p.w));
     dot.setAttribute("visibility", "visible");
-    showTooltip(event, fmtTime(p.t), [{ label: "Power", value: watts(p.w), color: "var(--solar)" }]);
+    showTooltip(event, fmtTime(p.t), [{ label: "Power", value: wattsText(p.w), color: "var(--solar)" }]);
   };
   overlay.addEventListener("pointermove", (event) => {
     const rect = svg.getBoundingClientRect();

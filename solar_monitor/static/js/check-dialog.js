@@ -1,9 +1,9 @@
 /** The Troubleshoot window: runs the server's connection test and explains what it found. */
 
 import { $, el, icon, setChildren } from "./dom.js";
-import { fmtKw, fmtKwh, fmtSince, fmtWatts, isNum, plural } from "./format.js";
+import { fmtKw, fmtKwh, fmtSince, isNum, plural, wattsText } from "./format.js";
 import { postJSON } from "./state.js";
-import { CHECK_MARK, CHECK_TONE, againButton, closeOnOutsideClick, errorText, loadingView, readings, setDialogStatus, verdictCard } from "./ui.js";
+import { CHECK_MARK, againButton, closeOnOutsideClick, errorText, loadingView, readings, setDialogStatus, statusBadge, verdictCard } from "./ui.js";
 
 const dialog = $("check-dialog");
 let checkRequest = 0;
@@ -25,10 +25,6 @@ async function runCheck() {
     return;
   }
   if (request === checkRequest && dialog.open) render(result);
-}
-
-function statusBadge(kind) {
-  return el("span", { className: `badge tone-${CHECK_TONE[kind]}`, "aria-hidden": "true" }, [icon(CHECK_MARK[kind])]);
 }
 
 function worst(items) {
@@ -120,17 +116,12 @@ function stepItems(items, nowTs) {
   return nodes;
 }
 
-const watts = (value) => {
-  const text = fmtWatts(value);
-  return isNum(value) ? `${text.value} ${text.unit}` : "--";
-};
-
 function panelTable(item, nowTs) {
   const cell = (text, className = "") => el("td", { className, text });
   const rows = item.rows.map((row) =>
     el("tr", {}, [
       el("th", { scope: "row" }, [el("span", { className: "cd-panel-name", text: `Panel ${row.number}` }), el("span", { className: "cd-serial", text: row.serial })]),
-      cell(watts(row.watts)),
+      cell(wattsText(row.watts)),
       cell(isNum(row.last_report) ? `${fmtSince(row.last_report, nowTs)}${row.older ? " (older)" : ""}` : "--", row.older ? "cd-older" : ""),
       cell(isNum(row.temp_c) ? `${Math.round(row.temp_c)} °C` : "--"),
       cell(isNum(row.lifetime_kwh) ? `${fmtKwh(row.lifetime_kwh)} kWh` : "--"),
@@ -139,7 +130,7 @@ function panelTable(item, nowTs) {
   const table = el("table", {}, [
     el("thead", {}, el("tr", {}, ["Panel", "Power now", "Last report", "Temp", "Lifetime"].map((text) => el("th", { scope: "col", text })))),
     el("tbody", {}, rows),
-    el("tfoot", {}, el("tr", {}, [el("th", { scope: "row", text: "Total" }), cell(watts(item.total_w)), cell(""), cell(""), cell("")])),
+    el("tfoot", {}, el("tr", {}, [el("th", { scope: "row", text: "Total" }), cell(wattsText(item.total_w)), cell(""), cell(""), cell("")])),
   ]);
   return el("details", { className: "table-view cd-panels" }, [
     el("summary", { text: `Show all ${item.rows.length} ${plural(item.rows.length, "panel", "panels")}` }),
@@ -199,7 +190,7 @@ function belowZeroRow(found, nowTs) {
     title: "Home use read below zero",
     facts: [
       [`Times in the ${period}`, String(found.count)],
-      ["Lowest", `${fmtKw(found.lowest_kw).replace("-", "\u2212")} kW`],
+      ["Lowest", `${fmtKw(found.lowest_kw)} kW`],
       ["Last seen", fmtSince(found.last_ts, nowTs)],
     ],
     note: found.explanation,

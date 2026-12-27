@@ -159,9 +159,12 @@ export function initOverlays(onClose) {
   );
 }
 
-/** The tone and the icon of each kind of result in the Troubleshoot and PG&E windows. */
-export const CHECK_TONE = { ok: "good", warn: "serious", none: "neutral", fail: "critical" };
+/** The tone and the icon of each kind of result in the windows. */
+const CHECK_TONE = { ok: "good", warn: "serious", none: "neutral", fail: "critical" };
 export const CHECK_MARK = { ok: "check", warn: "exclaim", none: "dash", fail: "cross" };
+
+/** A result's round mark. */
+export const statusBadge = (kind) => el("span", { className: `badge tone-${CHECK_TONE[kind]}`, "aria-hidden": "true" }, [icon(CHECK_MARK[kind])]);
 
 /** A window's headline box. note: a node under the text. */
 export function verdictCard(kind, title, text, { mark = CHECK_MARK[kind], note = null } = {}) {
@@ -196,10 +199,13 @@ export const errorText = (error) =>
 /** The button that repeats what a window is for. */
 export const againButton = (text, onclick) => el("button", { type: "button", className: "btn", onclick }, [icon("refresh"), el("span", { text })]);
 
+const termList = (className, pairs) => el("dl", { className }, pairs.flatMap(([term, text]) => [el("dt", { text: term }), el("dd", { text })]));
+
 /** [term, text] pairs as a window's list of readings. */
-export function readings(facts) {
-  return el("dl", { className: "cd-readings" }, facts.flatMap(([term, text]) => [el("dt", { text: term }), el("dd", { text })]));
-}
+export const readings = (pairs) => termList("cd-readings", pairs);
+
+/** The same for a popover. */
+export const defList = (pairs) => termList("pop-dl", pairs);
 
 /**
  * Close a dialog on a click beside it. Not on a press that started inside it, and not on the second click of a double-click:
@@ -214,10 +220,6 @@ export function closeOnOutsideClick(dialog) {
     if (event.target === dialog && pressedOutside && event.detail <= 1) dialog.close();
     pressedOutside = false;
   });
-}
-
-export function defList(pairs) {
-  return el("dl", { className: "pop-dl" }, pairs.flatMap(([term, text]) => [el("dt", { text: term }), el("dd", { text })]));
 }
 
 export function tile({ kind, iconNode, label, value, unit, extra }) {

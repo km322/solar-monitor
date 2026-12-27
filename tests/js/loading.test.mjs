@@ -10,7 +10,7 @@ import * as replay from "../../solar_monitor/static/js/replay.js";
 import { state } from "../../solar_monitor/static/js/state.js";
 
 const NOW = new Date(2026, 11, 24, 12).getTime() / 1000;
-const TOTALS = { production: 10, consumption: 8, to_grid: 5, from_grid: 3, self_powered_pct: 60, net_cost: null };
+const TOTALS = { production: 10, consumption: 8, net_cost: null };
 const nowAnswer = (fields) => ({
   now: NOW, state: "producing", message: "", site_name: "Home", last_update: NOW, reading_ts: NOW, has_consumption: true, solar_kw: 3, home_kw: 1, grid_kw: -2,
   grid_direction: "exporting", home_below_zero: false, home_alert: null, card: null, pge_check: null, today: TOTALS, money: null, lifetime_production: 100, ...fields,

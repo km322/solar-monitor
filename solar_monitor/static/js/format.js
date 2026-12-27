@@ -29,6 +29,12 @@ export function fmtWatts(watts) {
   return { value: fmtPrecise(watts, WATT_DECIMALS), unit: "W" };
 }
 
+/** The same as one text. */
+export function wattsText(watts) {
+  const { value, unit } = fmtWatts(watts);
+  return `${value} ${unit}`.trim();
+}
+
 const USD = new Intl.NumberFormat(LOCALE, { style: "currency", currency: "USD" });
 
 /** Dollars and cents. A tiny minus amount, which the server rounds to -0.0, shows without the minus. */

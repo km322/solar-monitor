@@ -7,7 +7,7 @@ import { $, el, icon, setChildren } from "./dom.js";
 import { LOCALE, fmtFullDay, fmtKwh, fmtMoney, fmtShortDay, fmtWhen, hourRange, isNum, isZeroPrecise, minutesOfDay, parseLocalDate, plural } from "./format.js";
 import { statusWarnings } from "./pge-warnings.js";
 import { getJSON, postJSON, serverNow } from "./state.js";
-import { againButton, closeOnOutsideClick, errorText, loadingView, readings, setDialogStatus, verdictCard } from "./ui.js";
+import { againButton, closeOnOutsideClick, errorText, loadingView, readings, setDialogStatus, statusBadge, verdictCard } from "./ui.js";
 
 const dialog = $("pge-dialog");
 /** While a pull that was started elsewhere runs, look again this often, for about 4 minutes. */
@@ -344,7 +344,7 @@ function daysSection({ summary, days }) {
 
 function flaggedRow(hour) {
   return el("li", { className: "cd-step" }, [
-    el("span", { className: "badge tone-serious", "aria-hidden": "true" }, [icon("exclaim")]),
+    statusBadge("warn"),
     el("div", {}, [
       el("h4", { className: "cd-step-title", text: hourLabel(hour.start) }),
       readings([

@@ -3,9 +3,9 @@
  * then reloads itself (state.js), and the window opens once more to say how the update ended.
  */
 
-import { $, el, icon, setChildren } from "./dom.js";
+import { $, el, setChildren } from "./dom.js";
 import { getJSON, isLeaving, postJSON } from "./state.js";
-import { CHECK_MARK, againButton, closeOnOutsideClick, errorText, loadingView, setDialogStatus, verdictCard } from "./ui.js";
+import { againButton, closeOnOutsideClick, errorText, loadingView, setDialogStatus, statusBadge, verdictCard } from "./ui.js";
 
 const GUIDE_URL = "https://github.com/km322/solar-monitor/blob/main/docs/maintenance.md#update";
 const NOTES_START = "https://github.com/";
@@ -148,7 +148,7 @@ function render(status, children, shownStep = null) {
 
 const showLoading = (title, isSlow) => render(`${title}...`, [loadingView(title, isSlow)]);
 
-function showCard(kind, title, text, actions = [], mark = CHECK_MARK[kind]) {
+function showCard(kind, title, text, actions = [], mark) {
   render(title, [verdictCard(kind, title, text, { mark }), actions.length ? el("div", { className: "cd-foot" }, actions) : null]);
 }
 
@@ -172,7 +172,7 @@ function showStep(next) {
 /** place: below 0 for a step that is done, 0 for the current one, above 0 for one that waits. */
 function stepRow(label, place) {
   let mark = el("span", { className: "spinner", "aria-hidden": "true" });
-  if (place < 0) mark = el("span", { className: "badge tone-good", "aria-hidden": "true" }, [icon(CHECK_MARK.ok)]);
+  if (place < 0) mark = statusBadge("ok");
   else if (place > 0) mark = el("span", { className: "ud-waiting", "aria-hidden": "true" });
   const state = ["done", "current", "waiting"][place + 1];
   return el("li", { className: "cd-step", "aria-current": place === 0 && "step" }, [

@@ -1,6 +1,6 @@
 /** Run by tests/test_precision.py with JavaScriptCore (jsc -m): kW and kWh show two decimal places, watts whole. */
 
-import { fmtKw, fmtKwh, fmtMoney, fmtPrecise, fmtWatts, isZeroPrecise, PRECISION, WATT_DECIMALS } from "../../solar_monitor/static/js/format.js";
+import { fmtKw, fmtKwh, fmtMoney, fmtPrecise, fmtWatts, isZeroPrecise, PRECISION, WATT_DECIMALS, wattsText } from "../../solar_monitor/static/js/format.js";
 import { panelMetricText } from "../../solar_monitor/static/js/panel-status.js";
 
 const failures = [];
@@ -24,6 +24,8 @@ same(fmtWatts(331.808), { value: "332", unit: "W" });
 same(fmtWatts(0), { value: "0", unit: "W" });
 same(fmtWatts(6856.726000000001), { value: "6.86", unit: "kW" });
 same(fmtWatts(null), { value: "--", unit: "" });
+same(wattsText(1200), "1.20 kW");
+same(wattsText(null), "--");
 same(panelMetricText(1.836233, "today"), { num: "1.84", unit: "kWh" });
 same(panelMetricText(285.502, "power"), { num: "286", unit: "W" });
 same([isZeroPrecise(0.004), isZeroPrecise(-0.004), isZeroPrecise(0.01), isZeroPrecise(null)], [true, true, false, false]);
