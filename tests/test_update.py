@@ -415,6 +415,12 @@ class DockerTests(UpdateTestCase):
         self.assertTrue(status["by_hand"])
         self.assertFalse((self.data / "app").exists())
 
+    def test_an_image_built_on_windows_is_not_another_image(self):
+        """Git for Windows ends the lines of the files in its own way."""
+        for name in update.IMAGE_FILES:
+            (self.image / name).write_bytes(b"same\r\n")
+        self.assertEqual(self.update_to(NEWER).status()["step"], "restart")
+
     def test_a_strange_answer_or_a_huge_file_changes_nothing(self):
         updater = self.updater(self.copy)
         login = Answer("https://github.com/login")
@@ -460,6 +466,20 @@ class ThisCopyTests(UpdateTestCase):
             self.assertIsInstance(update.this_copy(self.data), update.GitCopy)
             self.assertEqual(update.restart(self.dir), 0)
 
+    def test_a_dashboard_beside_the_service_has_no_updater(self):
+        """Its start would cut off an update, or count as one of the version that has to prove itself."""
+        os.environ["SOLAR_DATA_DIR"] = str(self.data)
+        self.config.write_text('[site]\ntimezone = "America/Los_Angeles"\n')
+        with (
+            mock.patch.object(run, "_configure_logging"),
+            mock.patch.object(run, "_Supervisor") as supervisor,
+            mock.patch.object(update, "this_copy", return_value=update.DockerCopy(self.data)),
+        ):
+            for options, updates in (([], True), (["--no-logger"], False)):
+                with self.subTest(options=options):
+                    run.main(["--config", str(self.config), *options])
+                    self.assertEqual(supervisor.call_args.kwargs["updater"] is not None, updates)
+
 
 class TrialTests(UpdateTestCase):
     """This version's own test, as the version before it runs it."""
@@ -482,7 +502,7 @@ class TrialTests(UpdateTestCase):
             self.assertEqual(self.trial(), 1)
 
     def test_the_real_code_passes_when_an_update_runs_it(self):
-        updater = self.updater(mock.Mock())
+        updater = self.updater(update.DockerCopy(self.data))
         self.config.write_text('[site]\ntimezone = "America/Los_Angeles"\n')
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
             updater._try_out(NEWEST, PROJECT_ROOT, Path(folder))

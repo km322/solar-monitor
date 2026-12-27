@@ -26,6 +26,7 @@ from collections.abc import Callable
 from pathlib import Path
 from xml.sax.saxutils import escape
 
+from . import system
 from .config import PROJECT_ROOT
 from .service_state import LAST_EXIT, LOGS, State
 
@@ -103,19 +104,8 @@ def task_xml(python: str, root: str, user: str, always: bool) -> str:
 
 
 def _run(*command: str, encoding: str = "oem", **options) -> subprocess.CompletedProcess:
-    """Run a Windows command that can't wait for an answer.
-
-    It gets a hidden console of its own, so that ``TASK_QUERY`` doesn't change the encoding of the user's.
-    """
-    return subprocess.run(
-        command,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        encoding=encoding,
-        errors="replace",
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        **options,
-    )
+    """Run a Windows command. ``TASK_QUERY`` changes the encoding of its hidden console, not the user's."""
+    return system.run_hidden(command, encoding, **options)
 
 
 def _schtasks(action: str, *options: str) -> subprocess.CompletedProcess:

@@ -112,7 +112,7 @@ def static_version(directory: Path = STATIC_DIR, version: str = __version__) -> 
     return digest.hexdigest()[:12]
 
 
-def page_files(version: str, signed_in: bool = False) -> dict[str, bytes]:
+def page_files(version: str, signed_in: bool) -> dict[str, bytes]:
     """What is sent for every file.
 
     The page gets addresses with ``version``, and names all its modules at the start, so that the browser
@@ -655,9 +655,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         if len(body) > COMPRESS_BYTES:
             self.send_header("Vary", "Accept-Encoding")
-        if len(body) > COMPRESS_BYTES and "gzip" in self.headers.get("Accept-Encoding", ""):
-            body = packed or gzip.compress(body, 5)
-            self.send_header("Content-Encoding", "gzip")
+            if "gzip" in self.headers.get("Accept-Encoding", ""):
+                body = packed or gzip.compress(body, 5)
+                self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", cache_control)
         self.end_headers()

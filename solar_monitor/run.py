@@ -148,8 +148,10 @@ def _pge(settings: Settings, args: argparse.Namespace, db_path: Path, tz: ZoneIn
 
 
 def _updater(args: argparse.Namespace, db_path: Path) -> update.Updater | None:
-    """The update button, or None where it can't work or there is nothing real to update."""
-    copy = None if args.demo or args.mock or args.trial else update.this_copy(db_path.parent)
+    """The update button, which only the service itself has, or None where it can't work."""
+    if args.demo or args.mock or args.trial or args.no_logger:
+        return None
+    copy = update.this_copy(db_path.parent)
     return update.Updater(copy, db_path, Path(args.config)) if copy else None
 
 
@@ -158,7 +160,7 @@ def _trial(open_server: Callable[[], web.DashboardServer]) -> int:
     server = open_server()
     threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
     try:
-        with closing(http.client.HTTPConnection("127.0.0.1", server.server_address[1])) as client:
+        with closing(http.client.HTTPConnection(*server.server_address)) as client:
             for page in TRIAL_PAGES:
                 client.request("GET", page)
                 answer = client.getresponse()

@@ -41,7 +41,7 @@ from .service_windows import PID_FILE
 log = logging.getLogger("solar_monitor.update")
 
 HOME = "https://github.com/km322/solar-monitor"
-VERSION = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
+VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 STATE_FILE = "update.json"
 SAVED_DATABASE = "solar.before-update.db"
 WORK_FOLDER = ".update-"
@@ -72,23 +72,9 @@ class ByHand(Problem):
 
 
 def parse(version: str) -> tuple[int, ...]:
-    """The numbers of a version, to compare; empty for anything but a release's ``1.2.3`` or ``v1.2.3``."""
+    """The numbers of a version, to compare; empty for anything but a release's ``1.2.3``."""
     match = VERSION.fullmatch(version)
     return tuple(map(int, match.groups())) if match else ()
-
-
-def _run(command: list[str], seconds: float, **options) -> subprocess.CompletedProcess:
-    """Run a command that can't wait for an answer; Windows opens no window for it."""
-    return subprocess.run(
-        command,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=seconds,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        **options,
-    )
 
 
 class GitCopy:
@@ -102,7 +88,8 @@ class GitCopy:
         """What a git command prints. The service may be another user than the folder's owner."""
         options = ("-c", f"safe.directory={self.root.as_posix()}", "-c", "core.quotePath=off")
         env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-        done = _run([self.git, *options, *args], DOWNLOAD_SECONDS, cwd=self.root, env=env)
+        command = [self.git, *options, *args]
+        done = system.run_hidden(command, timeout=DOWNLOAD_SECONDS, cwd=self.root, env=env)
         if done.returncode:
             raise OSError(f"git {args[0]}: {done.stderr.strip()}")
         return done.stdout
@@ -119,7 +106,7 @@ class GitCopy:
         return _unpack(packed, folder / "release")
 
     def check(self, version: str, release: Path) -> None:
-        """Stop unless switching is safe: git would mix a file's two changes, or leave the app broken."""
+        """Stop unless the switch will work: git refuses to replace a changed file, but not an ignored one."""
         if _packages(self.root) != _packages(release):
             raise ByHand("This version needs other Python packages.")
         tag = f"refs/tags/v{version}"
@@ -186,9 +173,12 @@ class DockerCopy:
         return release
 
     def check(self, version: str, release: Path) -> None:
-        """Stop when the release comes with another image, for example for a new package."""
+        """Stop when the release comes with another image, for example for a new package.
+
+        The files are compared as text, because those of an image built on Windows can have other line ends.
+        """
         for name in IMAGE_FILES:
-            if (self.image / name).read_bytes() != (release / name).read_bytes():
+            if (self.image / name).read_text("utf-8") != (release / name).read_text("utf-8"):
                 raise ByHand("This version needs a new container.")
 
     def brings(self, version: str, config: Path) -> bool:
@@ -218,7 +208,7 @@ class DockerCopy:
         return docker_folder(self.data_dir, self.image)
 
 
-def docker_folder(data_dir: Path, image: Path = IMAGE) -> Path:
+def docker_folder(data_dir: Path, image: Path) -> Path:
     """Where a container's code is: the release switched to, unless the image is as new or newer."""
     releases = data_dir / "app"
     try:
@@ -254,7 +244,7 @@ def this_copy(data_dir: Path) -> GitCopy | DockerCopy | None:
 
     On Windows only the task of ``service_windows`` starts the app again.
     """
-    if os.environ.get("SOLAR_IN_DOCKER"):
+    if system.in_container():
         return DockerCopy(data_dir)
     if system.WINDOWS and not (PID_FILE.exists() and PID_FILE.read_text() == str(os.getpid())):
         return None
@@ -310,7 +300,7 @@ class Updater:
         }
 
     def _runs(self, last: dict) -> bool:
-        """Whether an update is in place. One that failed can be too, when going back did as well."""
+        """Whether an update is in place: one that failed still is when going back failed too."""
         return last["ok"] is not False or last["to"] == __version__
 
     def check(self) -> dict:
@@ -381,7 +371,8 @@ class Updater:
         data.mkdir()
         self._copy_database(data / self.db_path.name)
         command = [sys.executable, "-m", "solar_monitor.run", "--trial", "--config", str(config)]
-        done = _run(command, TRIAL_SECONDS, cwd=release, env={**os.environ, "SOLAR_DATA_DIR": str(data)})
+        env = {**os.environ, "SOLAR_DATA_DIR": str(data)}
+        done = system.run_hidden(command, timeout=TRIAL_SECONDS, cwd=release, env=env)
         if done.returncode:
             log.warning("the new version said:\n%s", done.stderr.strip())
             raise Problem(TRIAL_FAILED)

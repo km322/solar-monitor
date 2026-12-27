@@ -15,7 +15,7 @@ import struct
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -39,6 +39,19 @@ WINDOWS_SO_EXCLUSIVEADDRUSE = -5
 LOCALTIME = Path("/etc/localtime")
 TIMEZONE_FILE = Path("/etc/timezone")
 UNSET_TIME_ZONES = ("", "UTC", "Etc/UTC")
+
+
+def run_hidden(command: Sequence[str], encoding: str = "utf-8", **options) -> subprocess.CompletedProcess:
+    """Run a command that can't wait for an answer; on Windows it gets a hidden console of its own."""
+    return subprocess.run(
+        command,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        encoding=encoding,
+        errors="replace",
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        **options,
+    )
 
 
 def _command_output(args: list[str]) -> str:
