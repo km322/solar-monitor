@@ -1,6 +1,6 @@
 # PVS Local Monitoring: Design Brief
 
-**Scope.** This brief covers three things: (1) a Python connection test, (2) a 24/7 logger, and (3) a web UI for parents that uses SunStrong Connect's names and definitions but does not copy the app's look.
+**Scope.** This brief covers three things: (1) a Python connection test, (2) a 24/7 logger, and (3) a web UI that uses SunStrong Connect's names and definitions but does not copy the app's look.
 
 **Inputs.** It is based on four research topics, each checked by an adversarial verifier. Where a verifier corrected a claim, the corrected version is used. There were no outright refuted claims to drop.
 
@@ -427,7 +427,7 @@ Notes:
 - 2022 mySunPower screenshots [SR-SCR, SR-AN, SR-PAN]. That is the same app before the rebrand; check that the current wording matches.
 - **Only two app labels are tied to PVS variables by SunStrong itself:** "Net Grid Usage (Import/Export)" = Δ`net_en`, and "Home Consumption" = Δ`site_load_en` [P#23]. Every other source mapping below is our reasoning from field definitions.
 
-| App label (exact wording) | Plain-language definition for parents | Units | Source field(s) | Derivation | Granularity |
+| App label (exact wording) | Plain-language definition | Units | Source field(s) | Derivation | Granularity |
 |---|---|---|---|---|---|
 | `SOLAR` (Home) | Power the panels are making right now. | kW, 1 decimal (some screenshots show whole numbers) | `/sys/livedata/pv_p`; fallback: `p`-meter `p3phsumKw` | direct | PVS livedata about 1 s (WebSocket); refresh under HTTP polling unverified; meter fallback every 5 min |
 | `GRID` (Home) | Power moving between the house and the utility right now. The words say which way: buying from or sending to the grid. | kW, shown as a positive number plus a direction | `/sys/livedata/net_p` (+ import, - export); fallback: `c`-meter `p3phsumKw` (net sites only) | number shown = abs(net_p); direction = buying if > 0, sending if < 0 [inferred from one screenshot: 8.5 kW SOLAR = 8.1 kW GRID + 0.4 kW HOME USAGE while exporting] | as above |
@@ -743,7 +743,7 @@ $ curl ... "https://$ip/vars?fmt=obj&cache=ldata" | jq
 }
 ```
 
-**F7. LEGACY/OUTDATED meter and inverter JSON-blob variables from LocalAPI.md.** Current firmware uses the flat `/sys/devices/meter/{i}/{field}` layout; keep this only for field meanings. Source: LocalAPI.md [LAPI]
+**F7. LEGACY/OUTDATED meter and inverter JSON-blob variables from LocalAPI.md.** Current firmware uses the flat `/sys/devices/meter/{i}/{field}` layout; keep this only for field meanings. Source: LocalAPI.md [LAPI], here with made-up serial numbers
 ```text
 $ curl ... "https://$ip/vars?match=meter/data&fmt=obj&cache=mdata" | jq
 {
@@ -756,7 +756,7 @@ $ curl ... "https://$ip/vars?match=meter/data&fmt=obj&cache=mdata" | jq
     "prodMdlNm": "PVS6M0400p",
     "q3phsumKvar": 1.25327051,
     "s3phsumKva": 1.26208436,
-    "sn": "PVS6M23084354p",
+    "sn": "PVS6M90000001p",
     "totPfRto": 0.00977255497,
     "v12V": 248.283142,
     "vldFldMsk": "67174655"
@@ -776,7 +776,7 @@ $ curl ... "https://$ip/vars?match=meter/data&fmt=obj&cache=mdata" | jq
     "prodMdlNm": "PVS6M0400c",
     "q3phsumKvar": -3.15799665,
     "s3phsumKva": 3.25863361,
-    "sn": "PVS6M23084354c",
+    "sn": "PVS6M90000002c",
     "totPfRto": 0.196262509,
     "v12V": 248.283142,
     "v1nV": 124.040031,
@@ -794,7 +794,7 @@ $ curl ... "https://$ip/vars?match=inverter/data&fmt=obj&cache=mdata" | jq
     "msmtEps": "2025-06-28T03:35:00Z",
     "pMppt1Kw": 0.00068,
     "prodMdlNm": "AC_Module_Type_H",
-    "sn": "E00122307107854",
+    "sn": "E00000000000001",
     "tHtsnkDegc": 24,
     "vMppt1V": 17.93,
     "vldFld2Msk": "1",
@@ -809,7 +809,7 @@ $ curl ... "https://$ip/vars?match=inverter/data&fmt=obj&cache=mdata" | jq
     "msmtEps": "2025-06-28T03:35:00Z",
     "pMppt1Kw": 0.00058,
     "prodMdlNm": "AC_Module_Type_H",
-    "sn": "E00122308008125",
+    "sn": "E00000000000002",
     "tHtsnkDegc": 24,
     "vMppt1V": 13.09,
     "vldFld2Msk": "1",

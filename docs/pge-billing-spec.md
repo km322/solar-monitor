@@ -1,7 +1,7 @@
-# PG&E solar billing spec for the parents' dashboard
+# PG&E solar billing spec
 
 **Household assumptions**
-- PG&E electric service in Northern California.
+- PG&E electric service.
 - A SunPower PV system with no battery. (The household's own plan details live in its private `.env`, not here.)
 - The logger records cumulative kWh every 5 minutes for solar, gross import, gross export and home consumption, with UTC timestamps.
 
@@ -301,7 +301,7 @@ pretax_m      = energy_m + nbc_adj_m + nbc_chg_m + baseline_m
 tax_m         = uut * pretax_m + ecs * sum_h NI_h           # basis unverified; see 2.12
 ```
 
-Monthly cash (what the parents pay each month while the true-up is pending):
+Monthly cash (what is paid each month while the true-up is pending):
 
 ```
 cash_m = sum_{d in m, d >= 2026-03-01} bsc_d * (1 + uut)

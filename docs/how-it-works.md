@@ -68,10 +68,10 @@ The last command needs Node.js 22 or newer. The Python tests that run the page's
 | `live.py` | The live numbers on Home |
 | `energy.py`, `billing.py`, `tariffs/pge/` | Energy from the counters; money estimates; PG&E's rates |
 | `pge.py`, `pge_sync.py`, `outage_fill.py` | The PG&E sign-in and download; the pulls; sharing an outage over its hours |
-| `api/` | The dashboard's answers, one module per screen |
+| `api/` | The dashboard's answers, one module per screen; `past.py` keeps what the older readings add up to, so that no answer adds them up again |
 | `web.py`, `auth.py`, `roof.py` | The web server; the sign-in; the roof drawing |
 | `update.py` | The update button: finding a release, testing it, switching to it, and going back if it doesn't start |
-| `static/` | The page. `app.js` loads one module per screen from `js/`; the `roof-*.js` modules draw and edit the roof |
+| `static/` | The page. `app.js` loads one module per screen from `js/`; `scene.js` and `scene/` draw Home's picture; the `roof-*.js` modules draw and edit the roof |
 | `service.py`, `service_*.py` | `install`, `status` and `uninstall`, with launchd, systemd or Task Scheduler |
 | `dev/` | The practice PVS and the demo data. The private key in `practice-certificate.pem` is public on purpose: it protects nothing |
 

@@ -12,7 +12,7 @@ See what your SunPower panels are doing, on any phone or computer at home. Solar
 
 ### Your home at a glance
 
-Live power at the top, as in the clip above. Below it: what needs a look, today's totals and what you saved. The dollars are [estimates for one PG&E solar plan](docs/money.md).
+Live power at the top, as in the clip above. The picture follows the sun, the moon and the seasons, and works out the clouds from what your panels make. Below it: what needs a look, today's totals and what you saved. The dollars are [estimates for one PG&E solar plan](docs/money.md).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/home-dark.webp">
@@ -48,7 +48,7 @@ Charts by day, week, month, year and lifetime.
 
 Add it to the home screen and it opens like an app. A [sign-in](docs/settings.md#sign-in) is optional.
 
-![Three phone screens side by side: Home, the panels on the roof, and a month of solar energy by day](docs/images/phone.webp)
+![Three phone screens side by side: Home, the panels on the roof, and a month of solar energy](docs/images/phone.webp)
 
 ### Problems found and explained
 
@@ -103,7 +103,7 @@ Each guide goes from start to finish. On a computer, you connect the PVS to your
 | [Docker](docs/install-docker.md) | For a Linux computer that already uses Docker |
 | [ESP32 board](esp32/README.md) | For hobbyists: a board for about $10, so no computer has to stay on. You make its software yourself with Docker and copy it over USB. Not yet tested on a real board. An SD card can keep every reading. No dollars, no PG&E check and no battery values |
 
-The Mac version has been in use the longest; the others are new. If a step doesn't work for you, please [open an issue](https://github.com/km322/solar-monitor/issues).
+The Mac version has been in use the longest; the others are new. If a step doesn't work for you, please [open an issue](https://github.com/km322/solar-monitor/issues). Issues are public, so leave out serial numbers.
 
 ## More guides
 

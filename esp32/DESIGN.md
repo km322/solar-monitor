@@ -86,8 +86,8 @@ but not back: it did start over.
 panel remembers `G` when it last had made more than 1 Wh. Red needs 24 h of `G` since then; a panel
 without any interval in those 24 h is not judged.
 
-**Chart scales** read only the 40-byte day totals: the best hour and day that aren't estimated and the best week,
-from two years back, with the panels' rating as the floor. They are worked out for each answer, not kept.
+**Chart scales** read only the 40-byte day totals: the best hour and day that aren't estimated, and the best week,
+month and year, from two years back, with the panels' rating as the floor. They are worked out for each answer, not kept.
 **Home below zero** keeps the lowest value, last time and count per hour for 169 hours.
 
 ### The replay of a day (`Timelapse`)

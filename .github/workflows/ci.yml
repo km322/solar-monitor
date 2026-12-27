@@ -204,6 +204,14 @@ jobs:
           curl -fsS http://127.0.0.1:8080/api/now
           docker stop solar
           [[ $(docker inspect -f '{{.State.ExitCode}}' solar) == 0 ]]
+      - name: Check that a release from the update button runs in place of the image's code
+        run: |
+          docker run --rm -v data:/data --entrypoint sh solar-monitor -c '
+            mkdir -p /data/app/99.0.0
+            cp -r solar_monitor /data/app/99.0.0
+            sed -i "s/^__version__ = .*/__version__ = \"99.0.0\"/" /data/app/99.0.0/solar_monitor/__init__.py
+            printf 99.0.0 > /data/app/version'
+          docker run --rm -v data:/data solar-monitor --version | grep 99.0.0
       - name: Show the logs
         if: failure()
         run: |
