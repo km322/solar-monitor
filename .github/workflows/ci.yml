@@ -234,12 +234,12 @@ jobs:
           python -m pip install tzdata
           python -c 'import tzdata; print(f"TZDIR={tzdata.__path__[0]}/zoneinfo")' >> "$GITHUB_ENV"
       - name: Run the tests of the board's code
-        run: make -C esp32/components/solar_core -j CXX=clang++ test host headers
+        run: make -C esp/esp32/components/solar_core -j CXX=clang++ test host headers
       - name: Compare every answer with the Python app's
-        run: python esp32/tools/contract_test.py
+        run: python esp/esp32/tools/contract_test.py
       - name: Compare the energy of many made-up histories with the Python app's
         if: success() || failure()
-        run: python esp32/tools/compare_energy.py
+        run: python esp/esp32/tools/compare_energy.py
 
   esp32-firmware:
     name: ESP32 firmware (${{ matrix.chip }})
@@ -253,10 +253,10 @@ jobs:
       - name: Get the code (actions/checkout v7.0.1)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Build the firmware
-        run: ./esp32/build.sh build ${{ matrix.chip }}
+        run: ./esp/esp32/build.sh build ${{ matrix.chip }}
       - name: Keep the file to flash (actions/upload-artifact v7.0.2)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          path: esp32/dist/solar-monitor-${{ matrix.chip }}.bin
+          path: esp/esp32/dist/solar-monitor-${{ matrix.chip }}.bin
           archive: false
           if-no-files-found: error

@@ -1,8 +1,8 @@
 """Open the dashboard like several browsers at once, check every file, then report the board's memory.
 
-``python3 esp32/tools/load_test.py 127.0.0.1:18080 --browsers 4 --loads 5`` against a board or the emulator.
-Each browser asks over 6 connections at a time, as real ones do, for every file and answer of the page. The
-files must equal ``solar_monitor/static``. Only the emulator reports its memory.
+``python3 esp/esp32/tools/load_test.py 127.0.0.1:18080 --browsers 4 --loads 5`` against a board or the
+emulator. Each browser asks over 6 connections at a time, as real ones do, for every file and answer of the
+page. The files must equal ``solar_monitor/static``. Only the emulator reports its memory.
 """
 
 import argparse
@@ -14,7 +14,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-STATIC = Path(__file__).resolve().parents[2] / "solar_monitor" / "static"
+STATIC = Path(__file__).resolve().parents[3] / "solar_monitor" / "static"
 API = (
     "/api/session",
     "/api/now",

@@ -10,7 +10,7 @@
 
 /// A captured PVS reply of the Python app's practice PVS.
 inline std::string fixture(const std::string& name) {
-    std::ifstream file("../../../solar_monitor/dev/fixtures/" + name);
+    std::ifstream file("../../../../solar_monitor/dev/fixtures/" + name);
     EXPECT(file.good());
     return {std::istreambuf_iterator<char>(file), {}};
 }

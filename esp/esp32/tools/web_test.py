@@ -1,9 +1,9 @@
 """Compare a running board's web server with the Python app's, over the network.
 
-``python3 esp32/tools/web_test.py 127.0.0.1:18080`` compares the statuses, headers and files as the firmware
-sends them; ``contract_test.py`` compares what is in the answers. Every method goes to every address, so this
-also starts connection tests. Run it on a board that has just started. For the emulator on a Mac run it inside
-the container, as Docker's port forwarding there hides unused connections.
+``python3 esp/esp32/tools/web_test.py 127.0.0.1:18080`` compares the statuses, headers and files as the
+firmware sends them; ``contract_test.py`` compares what is in the answers. Every method goes to every address,
+so this also starts connection tests. Run it on a board that has just started. For the emulator on a Mac run
+it inside the container, as Docker's port forwarding there hides unused connections.
 """
 
 import argparse

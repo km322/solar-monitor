@@ -10,7 +10,7 @@ target_compile_options(${COMPONENT_LIB} PRIVATE -std=gnu++17 -Wall -Wextra)
 string(TIMESTAMP built_at "%s" UTC)
 set_source_files_properties(clock.cpp PROPERTIES COMPILE_DEFINITIONS "SM_BUILT_AT=${built_at}")
 
-set(static_dir "${CMAKE_CURRENT_LIST_DIR}/../../solar_monitor/static")
+set(static_dir "${CMAKE_CURRENT_LIST_DIR}/../../../solar_monitor/static")
 set(embed_tool "${CMAKE_CURRENT_LIST_DIR}/../tools/embed_dashboard.py")
 set(generated "${CMAKE_CURRENT_BINARY_DIR}/dashboard")
 file(GLOB_RECURSE static_files CONFIGURE_DEPENDS "${static_dir}/*")

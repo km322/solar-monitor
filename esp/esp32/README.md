@@ -2,7 +2,7 @@
 
 An ESP32 is a tiny computer on a board as big as a matchbox. It costs about $10, runs on a phone charger and uses less than a watt. With this firmware it does the whole job alone: it reads the SunPower PVS every 5 minutes, keeps the history for over ten years and shows the same dashboard at `http://solar-monitor.local`. No other computer has to stay on.
 
-**This is new.** It was tested with a simulated board and a practice PVS, not yet on a real board at a real house. If you need your numbers for something important, run the [computer version](../README.md) too.
+**This is new.** It was tested with a simulated board and a practice PVS, not yet on a real board at a real house. If you need your numbers for something important, run the [computer version](../../README.md) too.
 
 ## What it leaves out
 
@@ -18,7 +18,7 @@ It keeps the energy of every hour, and of every panel on every day, for over ten
 
 ## What to buy
 
-- **A board** with one of these chips and at least **4 MB of flash**: **ESP32**, **ESP32-S3**, **ESP32-C3** or **ESP32-C6**. Good choices are Espressif's own ESP32-DevKitC, or any "ESP32 development board" with a USB socket and a button marked **BOOT**. An ESP32-S2, ESP32-C2, ESP32-H2 or ESP8266 does not work.
+- **A board** with one of these chips and at least **4 MB of flash**: **ESP32**, **ESP32-S3**, **ESP32-C3** or **ESP32-C6**. Good choices are Espressif's own ESP32-DevKitC, or any "ESP32 development board" with a USB socket and a button marked **BOOT**. An ESP32-S2, ESP32-C2, ESP32-H2 or ESP8266 does not work. For an ESP8266 there is [a small script](../esp8266/main.py) that prints the live numbers.
 - **A USB cable** that fits the board and carries data. Many cables that came with small gadgets only charge.
 - **A USB charger**, such as an old phone charger.
 - **If you like, an SD card and a reader** to [keep every reading](#save-everything-on-an-sd-card): a microSD card of up to 32 GB, a "microSD card module" with SPI pins, and six jumper wires. Some boards have a card slot already.
@@ -35,10 +35,10 @@ You do this once for each version. It needs [Docker](https://docs.docker.com/get
 ```sh
 git clone https://github.com/km322/solar-monitor.git
 cd solar-monitor
-./esp32/build.sh esp32
+./esp/esp32/build.sh esp32
 ```
 
-For another chip write `esp32s3`, `esp32c3` or `esp32c6` instead of `esp32`. The file is then in `esp32/dist`, for example `solar-monitor-esp32.bin`. You can copy it to another computer for the next step.
+For another chip write `esp32s3`, `esp32c3` or `esp32c6` instead of `esp32`. The file is then in `esp/esp32/dist`, for example `solar-monitor-esp32.bin`. You can copy it to another computer for the next step.
 
 ## 2. Put it on the board
 
@@ -89,7 +89,7 @@ If that doesn't work:
 5. Press **Save and start**, and connect the phone to your home's Wi-Fi again.
 6. After a minute or two open **`http://solar-monitor.local`**. On a phone, add it to the home screen, so that it opens like an app.
 
-The first numbers come within 5 minutes, and energy after the second reading. To see every panel at its place, [show the panels on your roof](../docs/roof.md).
+The first numbers come within 5 minutes, and energy after the second reading. To see every panel at its place, [show the panels on your roof](../../docs/roof.md).
 
 **If the dashboard doesn't open,** a setting may be wrong, or your phone doesn't know `.local` names. Look up the board in your router's list of devices ("solar-monitor") and open its IP address instead. If the board isn't in the list, change the settings.
 
@@ -130,7 +130,7 @@ A day takes about 0.4 MB with 20 panels and 0.8 MB with 48, so 32 GB last for ov
 
 ## Update without losing history
 
-1. [Make the new file](#1-make-the-firmware-file): run `git pull` in the `solar-monitor` folder, then `./esp32/build.sh` as before.
+1. [Make the new file](#1-make-the-firmware-file): run `git pull` in the `solar-monitor` folder, then `./esp/esp32/build.sh` as before.
 2. [Make a backup](#back-up-the-history).
 3. Write the new file with the same command as the first time:
    ```sh
@@ -176,8 +176,8 @@ esptool erase-flash
 
 ## For developers
 
-- `./esp32/build.sh qemu` runs the firmware in an emulator with a practice PVS. `./esp32/build.sh --help` lists the rest.
+- `./esp/esp32/build.sh qemu` runs the firmware in an emulator with a practice PVS. `./esp/esp32/build.sh --help` lists the rest.
 - [DESIGN.md](DESIGN.md) says how it works and why.
-- `make -C esp32/components/solar_core -j test host headers` runs the tests on your computer and builds what the next two need.
-- `python3 esp32/tools/contract_test.py` compares every answer with the computer version's, and `compare_energy.py` the energy of many made-up histories.
-- `python3 esp32/tools/web_test.py <address>` and `load_test.py <address>` test a running board.
+- `make -C esp/esp32/components/solar_core -j test host headers` runs the tests on your computer and builds what the next two need.
+- `python3 esp/esp32/tools/contract_test.py` compares every answer with the computer version's, and `compare_energy.py` the energy of many made-up histories.
+- `python3 esp/esp32/tools/web_test.py <address>` and `load_test.py <address>` test a running board.

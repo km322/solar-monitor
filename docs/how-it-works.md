@@ -78,7 +78,8 @@ The last command needs Node.js 22 or newer. The Python tests that run the page's
 | Elsewhere | What it has |
 |---|---|
 | `Dockerfile`, `docker/` | The Docker image, its Compose files, start-up script and health check |
-| `esp32/` | The firmware for an ESP32 board, with its own [README](../esp32/README.md) and [design notes](../esp32/DESIGN.md) |
+| `esp/esp32/` | The firmware for an ESP32 board, with its own [README](../esp/esp32/README.md) and [design notes](../esp/esp32/DESIGN.md) |
+| `esp/esp8266/` | A MicroPython script that prints the live numbers on an ESP8266 |
 | `tests/` | The unit tests |
 | [research-brief.md](research-brief.md) | The PVS's local API and its quirks, with sources |
 | [pge-billing-spec.md](pge-billing-spec.md) | PG&E's billing rules, with sources |

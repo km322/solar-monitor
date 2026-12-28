@@ -1,9 +1,9 @@
 """Compare the board's energy math with the Python app's over made-up and random histories.
 
-``make -C esp32/components/solar_core host`` builds the board's side. Both get every history and are asked at
-several moments for every hour, every day and every panel's days. Hours and days are compared with one pass of
-the Python app over all readings, because its day chart is less exact next to midnight. ``DESIGN.md`` section
-1 lists the faults where the energy may differ; the random histories stay clear of them.
+``make -C esp/esp32/components/solar_core host`` builds the board's side. Both get every history and are asked
+at several moments for every hour, every day and every panel's days. Hours and days are compared with one pass
+of the Python app over all readings, because its day chart is less exact next to midnight. ``DESIGN.md``
+section 1 lists the faults where the energy may differ; the random histories stay clear of them.
 """
 
 import json

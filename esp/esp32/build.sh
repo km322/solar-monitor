@@ -28,7 +28,7 @@ fail() { echo "build.sh: $*" >&2; exit 2; }
 image="espressif/idf:v6.1.1"
 volume="solar-monitor-esp32"
 here="$(cd "$(dirname "$0")" && pwd)"
-repo="$(dirname "$here")"
+repo="$(dirname "$(dirname "$here")")"
 
 command="build"
 case "${1:-}" in
@@ -70,18 +70,18 @@ mkdir -p "$here/dist" "$here/managed_components"
 in_docker() {
     docker run --rm --init \
         -v "$repo:/work:ro" -v "$volume:/cache" -v "$here/dist:/dist" \
-        -v "$here/managed_components:/work/esp32/managed_components" \
+        -v "$here/managed_components:/work/esp/esp32/managed_components" \
         -e "OWNER=$(id -u):$(id -g)" "$@"
 }
 
 case "$command" in
     build|size)
-        in_docker "$image" /work/esp32/tools/in_docker.sh "$command" "${chips[@]}"
+        in_docker "$image" /work/esp/esp32/tools/in_docker.sh "$command" "${chips[@]}"
         ;;
     qemu)
         echo "Dashboard: http://127.0.0.1:$port (once the board says it is ready)"
         in_docker ${terminal[@]+"${terminal[@]}"} ${card[@]+"${card[@]}"} --name "solar-monitor-qemu-$port" -p "127.0.0.1:$port:8080" \
-            "$image" /work/esp32/tools/in_docker.sh qemu "${chips[0]}" "$port" "$panels" "$fresh"
+            "$image" /work/esp/esp32/tools/in_docker.sh qemu "${chips[0]}" "$port" "$panels" "$fresh"
         ;;
     clean)
         docker volume rm "$volume"

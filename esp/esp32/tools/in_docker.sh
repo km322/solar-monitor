@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-project=/work/esp32
+project=/work/esp/esp32
 export CCACHE_DIR=/cache/ccache PYTHONDONTWRITEBYTECODE=1
 
 build_firmware() {
@@ -11,8 +11,8 @@ build_firmware() {
     mkdir -p "$build"
     exec 9>"$build.lock"
     flock 9
-    stamp="$(cat "$project"/sdkconfig.* "$project"/main/Kconfig* | sha256sum)"
-    [ "$(cat "$build/defaults.sha256" 2>/dev/null)" = "$stamp" ] || rm -f "$build/sdkconfig"
+    stamp="$project $(cat "$project"/sdkconfig.* "$project"/main/Kconfig* | sha256sum)"
+    [ "$(cat "$build/defaults.sha256" 2>/dev/null)" = "$stamp" ] || rm -rf "$build"/*
     idf.py -C "$project" -B "$build" "-DIDF_TARGET=$chip" "-DSDKCONFIG=$build/sdkconfig" \
         "-DSDKCONFIG_DEFAULTS=$defaults" build
     echo "$stamp" >"$build/defaults.sha256"

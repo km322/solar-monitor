@@ -506,7 +506,7 @@ internet time, 4 for the PVS.
   (`nvs`), the crash report and the history come after the app, so an update leaves them alone. That is why the
   **offsets in `partitions.csv` must never change**.
 - ESP-IDF applies `sdkconfig.defaults` only to a new `sdkconfig`. The build keeps a checksum of the defaults and starts
-  a new one when they change.
+  over when they change, or when the project is in another folder.
 - The one managed component (mDNS) has a pinned version, so ESP-IDF's lock file stays in the build folder: there would
   be one per chip that only repeats it.
 - The firmware has the version number of the Python app, whose dashboard files it contains, compressed.

@@ -16,7 +16,7 @@ Solar Monitor asks GitHub only when someone presses the button, and installs onl
 |---|---|
 | Windows | The restart can take a minute longer. |
 | Docker | The new version is kept in the data volume and runs from there, so the container needs no access to Docker. `docker compose exec` commands, such as the connection test, still run the version of the image. |
-| ESP32 board | It has no button. You update it [over USB](../esp32/README.md#update-without-losing-history). |
+| ESP32 board | It has no button. You update it [over USB](../esp/esp32/README.md#update-without-losing-history). |
 
 ### By hand
 
