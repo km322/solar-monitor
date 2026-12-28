@@ -403,15 +403,22 @@ class SupervisorTests(unittest.TestCase):
         self.assertTrue(self.server.closed)
 
     def test_outages_are_looked_for_again_after_an_error(self):
+        """The clock stands still, so that a slow computer does not look like one that slept."""
         self.enterContext(mock.patch.object(run, "CHECK_SECONDS", 0.05))
+        self.enterContext(mock.patch.object(run, "time", mock.Mock(time=lambda: 0)))
         outages = mock.Mock()
-        outages.check.side_effect = [RuntimeError("boom"), None, None, *[None] * 100]
         supervisor = run._Supervisor(None, alerts=outages)
-        self.sigterm_later(0.5)
+
+        def check():
+            if outages.check.call_count == 1:
+                raise RuntimeError("boom")
+            supervisor.shutdown()
+
+        outages.check.side_effect = check
         with self.assertLogs("solar_monitor", level="ERROR") as logs:
             self.assertEqual(supervisor.run(lambda: self.server, 8080), 0)
         self.assertIn("could not check for an outage", logs.output[0])
-        self.assertGreater(outages.check.call_count, 1)
+        self.assertGreaterEqual(outages.check.call_count, 2)
 
     def test_after_a_sleep_the_readings_get_time_to_come_back_before_a_check(self):
         """The wall clock at the start and the end of three waits; the computer slept during the second."""
