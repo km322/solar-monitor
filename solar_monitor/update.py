@@ -239,14 +239,16 @@ def _packages(root: Path) -> list:
     return [project.get(key) for key in ("requires-python", "dependencies", "optional-dependencies")]
 
 
-def this_copy(data_dir: Path) -> GitCopy | DockerCopy | None:
-    """The code this app runs, or None when the button can't update it.
+def can_restart() -> bool:
+    """Whether ``restart`` works: on Windows only the task of ``service_windows`` starts the app again."""
+    return not system.WINDOWS or (PID_FILE.exists() and PID_FILE.read_text() == str(os.getpid()))
 
-    On Windows only the task of ``service_windows`` starts the app again.
-    """
+
+def this_copy(data_dir: Path) -> GitCopy | DockerCopy | None:
+    """The code this app runs, or None when the button can't update it."""
     if system.in_container():
         return DockerCopy(data_dir)
-    if system.WINDOWS and not (PID_FILE.exists() and PID_FILE.read_text() == str(os.getpid())):
+    if not can_restart():
         return None
     places = [] if system.WINDOWS else GIT_PLACES
     git = shutil.which("git", path=os.pathsep.join([*places, os.environ.get("PATH", os.defpath)]))

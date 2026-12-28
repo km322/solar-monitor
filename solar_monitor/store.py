@@ -14,6 +14,7 @@ import json
 import sqlite3
 import zlib
 from collections.abc import Iterable, Mapping
+from itertools import pairwise
 from pathlib import Path
 from typing import NamedTuple
 
@@ -33,6 +34,8 @@ An outage's share of solar takes the readings of the week after it (``outage_fil
 """
 NEGATIVE_HOME_KW = -0.1
 """Home usage below this is a current sensor reading backwards; between it and zero is meter noise."""
+OLD_OUTAGE_SECONDS = 2 * 86400
+"""An outage that ended this long ago is no news any more, for example when email alerts were off then."""
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -105,6 +108,17 @@ class Version(NamedTuple):
     pulls: str | None
     poll: int | None
     polled: int | None
+
+
+class Outage(NamedTuple):
+    """A time without a good poll: from the last one before it to the first one after it, or to now.
+
+    ``error`` is what the last failed poll said, or None when no polls were recorded for most of it.
+    """
+
+    start: int
+    end: int
+    error: str | None
 
 
 def connect(path: Path) -> sqlite3.Connection:
@@ -354,6 +368,27 @@ def home_below_zero_started(conn: sqlite3.Connection, ts: int) -> float | None:
     if previous is not None and previous[0] is not None and previous[0] < NEGATIVE_HOME_KW:
         return None
     return load
+
+
+def next_outage(conn: sqlite3.Connection, after: int, now: int, seconds: int) -> Outage | None:
+    """The first outage of at least ``seconds`` that began later than ``after`` and is still news."""
+    row = conn.execute(
+        """
+        WITH good AS (SELECT ts FROM polls WHERE ok AND ts BETWEEN ? AND ? UNION SELECT ?),
+             gaps AS (SELECT LAG(ts) OVER (ORDER BY ts) AS began, ts AS ended FROM good)
+        SELECT began, ended FROM gaps
+        WHERE began > ? AND ended - began >= ? AND ended > ? ORDER BY ended LIMIT 1
+        """,
+        (after, now, now, after, seconds, now - OLD_OUTAGE_SECONDS),
+    ).fetchone()
+    if row is None:
+        return None
+    polls = conn.execute(
+        "SELECT ts, error FROM polls WHERE ts BETWEEN ? AND ? ORDER BY ts", tuple(row)
+    ).fetchall()
+    was_off = row["ended"] < now and any(b["ts"] - a["ts"] >= seconds for a, b in pairwise(polls))
+    errors = [poll["error"] for poll in polls if poll["error"]]
+    return Outage(*row, errors[-1] if errors and not was_off else None)
 
 
 def window_samples(

@@ -1,0 +1,208 @@
+"""Emails about outages: when one is sent, what it says, and what happens when it can't be sent."""
+
+import smtplib
+import sqlite3
+import ssl
+import tempfile
+import unittest
+from contextlib import closing
+from email import message_from_bytes
+from pathlib import Path
+from unittest import mock
+
+from solar_monitor import alerts, store
+from solar_monitor.alerts import CHECK_SECONDS, OUTAGE_SECONDS, OutageAlerts, send_email
+from tests.helpers import LA, Clock, local_ts
+
+NOON = local_ts(2026, 6, 10, 12)
+LOGIN = ("me@example.com", "abcdefghijklmnop")
+MINUTE = 60
+HOUR = 3600
+UNREACHABLE = "PVSError: could not connect to 192.0.2.10"
+
+
+class OutageTests(unittest.TestCase):
+    """A database with a good poll every 5 minutes until ``NOON``, and a check every ``CHECK_SECONDS``."""
+
+    def setUp(self):
+        self.db = Path(self.enterContext(tempfile.TemporaryDirectory())) / "solar.db"
+        self.clock = Clock(NOON)
+        self.sent = []
+        self.failure = None
+        self.poll(NOON - 3 * HOUR, NOON)
+        self.alerts = self.make()
+        self.alerts.check()
+
+    def make(self) -> OutageAlerts:
+        """The alerts as they are after a start of the app."""
+        return OutageAlerts(
+            self.db, LOGIN, LA, "Our Solar", "http://solarpi.local:8080", send=self.send, clock=self.clock
+        )
+
+    def send(self, login, subject, text):
+        self.assertEqual(login, LOGIN)
+        if self.failure:
+            raise self.failure
+        self.sent.append((subject, text))
+
+    def poll(self, start: int, end: int, error: str | None = None):
+        with closing(store.connect(self.db)) as conn, conn:
+            conn.executemany(
+                "INSERT INTO polls (ts, ok, error) VALUES (?, ?, ?)",
+                [(ts, error is None, error) for ts in range(start, end + 1, 5 * MINUTE)],
+            )
+
+    def check_until(self, end: int):
+        while self.clock.now + CHECK_SECONDS <= end:
+            self.clock.now += CHECK_SECONDS
+            self.alerts.check()
+
+    def test_the_nightly_restart_and_anything_else_under_an_hour_stays_quiet(self):
+        self.poll(NOON + 5 * MINUTE, NOON + 50 * MINUTE, UNREACHABLE)
+        self.poll(NOON + 55 * MINUTE, NOON + 5 * HOUR)
+        self.check_until(NOON + 5 * HOUR)
+        self.assertEqual(self.sent, [])
+
+    def test_an_hour_without_a_reading_is_one_email_with_the_reason_and_none_when_it_is_over(self):
+        self.poll(NOON + 5 * MINUTE, NOON + 6 * HOUR, UNREACHABLE)
+        self.check_until(NOON + OUTAGE_SECONDS - 1)
+        self.assertEqual(self.sent, [])
+        self.check_until(NOON + 6 * HOUR)
+        self.poll(NOON + 6 * HOUR + 5 * MINUTE, NOON + 9 * HOUR)
+        self.check_until(NOON + 9 * HOUR)
+        self.assertEqual(
+            self.sent,
+            [
+                (
+                    "Our Solar: no readings since Wednesday, June 10 at 12:00 PM",
+                    "Solar Monitor has had no reading from your solar system since Wednesday, June 10 at "
+                    f"12:00 PM.\n\nThe last try failed: {UNREACHABLE}\n\nTo test the connection, open "
+                    "http://solarpi.local:8080 and press Troubleshoot.\n",
+                )
+            ],
+        )
+
+    def test_a_restart_during_an_outage_sends_no_second_email(self):
+        self.poll(NOON + 5 * MINUTE, NOON + 6 * HOUR, UNREACHABLE)
+        self.check_until(NOON + 2 * HOUR)
+        self.alerts = self.make()
+        self.check_until(NOON + 6 * HOUR)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_every_outage_gets_its_own_email(self):
+        for start in (NOON, NOON + 4 * HOUR):
+            self.poll(start + 5 * MINUTE, start + 2 * HOUR, UNREACHABLE)
+            self.poll(start + 2 * HOUR + 5 * MINUTE, start + 4 * HOUR)
+            self.check_until(start + 4 * HOUR)
+        self.assertEqual(len(self.sent), 2)
+
+    def test_a_computer_that_was_off_says_so_afterwards(self):
+        """The first poll fails, because the Wi-Fi is not there yet. That is not what went wrong."""
+        back = NOON + 5 * HOUR
+        self.poll(back, back, UNREACHABLE)
+        self.poll(back + 5 * MINUTE, back + 2 * HOUR)
+        self.clock.now = back
+        self.alerts = self.make()
+        self.check_until(back + 2 * HOUR)
+        [(subject, text)] = self.sent
+        self.assertEqual(subject, "Our Solar: no readings for 5 h")
+        self.assertIn("from Wednesday, June 10 at 12:00 PM to Wednesday, June 10 at 5:05 PM", text)
+        self.assertIn("computer was off or asleep", text)
+        self.assertNotIn(UNREACHABLE, text)
+
+    def test_an_email_that_cannot_be_sent_is_tried_again_also_after_the_outage(self):
+        self.failure = OSError("no internet")
+        self.poll(NOON + 5 * MINUTE, NOON + 3 * HOUR, UNREACHABLE)
+        with self.assertLogs("solar_monitor.alerts", level="WARNING"):
+            self.check_until(NOON + 3 * HOUR)
+        self.failure = None
+        self.poll(NOON + 3 * HOUR + 5 * MINUTE, NOON + 5 * HOUR)
+        self.check_until(NOON + 5 * HOUR)
+        [(subject, text)] = self.sent
+        self.assertEqual(subject, "Our Solar: no readings for 3 h")
+        self.assertIn(UNREACHABLE, text)
+
+    def test_polls_that_are_not_recorded_are_an_outage_too(self):
+        self.check_until(NOON + 2 * HOUR)
+        [(_, text)] = self.sent
+        self.assertIn("It could not record anything since then.", text)
+
+    def test_a_database_that_breaks_is_one_email(self):
+        broken = sqlite3.DatabaseError("file is not a database")
+        with (
+            mock.patch.object(store, "connect", side_effect=broken),
+            self.assertLogs("solar_monitor.alerts", level="WARNING"),
+        ):
+            self.check_until(NOON + 5 * HOUR)
+        [(_, text)] = self.sent
+        self.assertIn("the database can't be used (file is not a database)", text)
+        self.poll(NOON + 5 * MINUTE, NOON + 7 * HOUR)
+        self.check_until(NOON + 7 * HOUR)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_an_email_is_sent_once_even_if_the_database_is_read_only(self):
+        self.poll(NOON + 5 * MINUTE, NOON + 5 * HOUR, UNREACHABLE)
+        with (
+            mock.patch.object(store, "set_meta", side_effect=sqlite3.OperationalError("disk is full")),
+            self.assertLogs("solar_monitor.alerts", level="WARNING"),
+        ):
+            self.check_until(NOON + 5 * HOUR)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_an_outage_from_before_the_alerts_were_turned_on_is_no_news(self):
+        for told in (None, NOON - 100 * 86400):
+            with self.subTest(told=told), closing(store.connect(self.db)) as conn:
+                with conn:
+                    conn.execute("DELETE FROM meta")
+                    if told:
+                        store.set_meta(conn, alerts.TOLD, str(told))
+                later = NOON + 10 * 86400
+                self.poll(later, later + HOUR)
+                self.clock.now = later + HOUR if told is None else later + 3 * 86400
+                self.poll(int(self.clock.now), int(self.clock.now))
+                self.alerts = self.make()
+                self.alerts.check()
+                self.alerts.check()
+                self.assertEqual([subject for subject, _ in self.sent if "240 h" in subject], [])
+
+    def test_without_any_reading_yet_there_is_nothing_to_miss(self):
+        with closing(store.connect(self.db)) as conn, conn:
+            conn.execute("DELETE FROM polls")
+        self.alerts = self.make()
+        self.check_until(NOON + 5 * HOUR)
+        self.assertEqual(self.sent, [])
+
+
+class SendTests(unittest.TestCase):
+    def setUp(self):
+        self.smtp = self.enterContext(mock.patch.object(smtplib, "SMTP_SSL"))
+        self.server = self.smtp.return_value.__enter__.return_value
+
+    def test_the_email_goes_from_the_address_to_itself_over_a_verified_connection(self):
+        send_email(LOGIN, "Familie Süß: no readings", "Hello.\n")
+        self.assertEqual(self.smtp.call_args.args, ("smtp.gmail.com",))
+        context = self.smtp.call_args.kwargs["context"]
+        self.assertTrue(context.check_hostname)
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.server.login.assert_called_once_with(*LOGIN)
+        message = message_from_bytes(self.server.send_message.call_args.args[0].as_bytes())
+        self.assertEqual((message["From"], message["To"]), (LOGIN[0], LOGIN[0]))
+        self.assertNotIn(LOGIN[1], message.as_string())
+
+    def test_a_test_email_says_what_went_wrong_without_the_password(self):
+        outages = OutageAlerts(Path("/nonexistent.db"), LOGIN, LA, "Our Solar")
+        self.assertIsNone(outages.test())
+        refused = smtplib.SMTPAuthenticationError(535, b"5.7.8 Username and Password not accepted")
+        for error, words in (
+            (refused, "not your normal one"),
+            (ssl.SSLCertVerificationError("certificate verify failed"), "Install Certificates"),
+            (TimeoutError("timed out"), "Check the internet connection"),
+        ):
+            with self.subTest(error=error), self.assertLogs("solar_monitor.alerts", "WARNING") as logs:
+                self.server.login.side_effect = error
+                self.assertIn(words, outages.test())
+                self.assertNotIn(LOGIN[1], "".join(logs.output))
+
+
+if __name__ == "__main__":
+    unittest.main()

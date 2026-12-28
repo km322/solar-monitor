@@ -36,6 +36,7 @@ import {
 import { compass, drawRoof, placeOn } from "./roof-map.js";
 import { panelIcon } from "./panel-status.js";
 import { getJSON, saveJSON, state } from "./state.js";
+import { field } from "./ui.js";
 
 const root = $("roof-editor");
 const TEXT_PX = 11;
@@ -401,10 +402,6 @@ function drawTray() {
     parts.actions,
   ]);
   chips.scrollLeft = scrolled;
-}
-
-function field(label, control, help = null) {
-  return el("label", { className: "re-field" }, [el("span", { className: "re-label", text: label }), control, help ? el("span", { className: "re-help", text: help }) : null]);
 }
 
 /** The eight directions, and the exact one when a file gave another. */

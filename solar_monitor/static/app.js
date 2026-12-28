@@ -8,13 +8,14 @@ import * as live from "./js/live.js";
 import * as panelDialog from "./js/panel-dialog.js";
 import * as panels from "./js/panels.js";
 import * as pgeDialog from "./js/pge-dialog.js";
+import * as settings from "./js/settings.js";
 import { getJSON, state } from "./js/state.js";
 import { closePopover, hideTooltip, initOverlays, isPopoverOpen, placePopover, reportLoadError } from "./js/ui.js";
 import * as updateDialog from "./js/update-dialog.js";
 
 const REFRESH_MS = 60_000;
 const RESIZE_SETTLE_MS = 150;
-const views = { home, history: historyView, panels };
+const views = { home, history: historyView, panels, settings };
 /** A refresh was skipped because a window or popover was open; it runs when they are closed. */
 let missedRefresh = false;
 /** The server has said which controls to show. Until then every refresh asks again. */
@@ -64,7 +65,7 @@ function afterPgeWindow(changed) {
   refreshIfMissed();
 }
 
-/** Show the footer's links for what this server can do, and start live readings when it has them. */
+/** Show the Settings tab and the footer's links for what this server can do, and start live readings when it has them. */
 async function showSessionControls() {
   try {
     const session = await getJSON("/api/session");
@@ -76,6 +77,7 @@ async function showSessionControls() {
     version.textContent = session.version ? `Version ${session.version}` : "";
     version.hidden = !session.version;
     $("update-open").hidden = !session.update;
+    $("settings-tab").hidden = !session.settings;
     hasSession = true;
   } catch (error) {
     console.warn(error);

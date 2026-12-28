@@ -2,12 +2,20 @@
 
 Two files in the project folder hold the settings:
 
-- **`.env`** has everything private: the PVS's serial number and address, the dashboard's name and sign-in, your bill details and your pge.com sign-in. Git ignores this file, so it stays on your computer. Every setting is explained above its line.
+- **`.env`** has everything private: the PVS's serial number and address, the dashboard's name and sign-in, your bill details, and the sign-ins for pge.com and Gmail. Git ignores this file, so it stays on your computer. Every setting is explained above its line.
 - **`config.toml`** has the time zone, the port and how often to read the PVS.
+
+## The Settings screen
+
+Press **Settings** at the top of the dashboard to change what is no secret: the PVS's address, the dashboard's name, the Gmail address for alerts and your bill details. **Save and restart** checks the values, changes only those lines in `.env` and restarts Solar Monitor. That takes a few seconds, or up to a minute on Windows.
+
+- **Secrets stay in the file.** Passwords, usernames, the PG&E account number and the PVS's serial number, which ends with the PVS's password, can't be seen or changed on the screen. It only says whether each one is set. After you change one in `.env`, press **Save and restart**.
+- **Anyone on your home network can use it,** and see your Gmail address and bill details there. To prevent that, turn on the [sign-in](#sign-in).
+- **In Docker,** and on Windows without the installed service, the screen only shows the settings.
 
 ## Use a changed setting
 
-Changes take effect after a restart:
+Changes in the files take effect after a restart. Press **Save and restart** on the Settings screen, or run:
 
 | Where it runs | Restart with |
 |---|---|
@@ -18,7 +26,7 @@ Changes take effect after a restart:
 
 ## Sign-in
 
-Without a sign-in, anyone on your home network can open the dashboard, change the drawing of the roof and install updates. To ask for a username and password, fill in both in `.env`:
+Without a sign-in, anyone on your home network can open the dashboard, change the drawing of the roof and the [settings](#the-settings-screen), and install updates. To ask for a username and password, fill in both in `.env`:
 
 ```sh
 DASHBOARD_USERNAME=
@@ -31,6 +39,27 @@ DASHBOARD_PASSWORD=
 - Don't use a password that matters elsewhere: it crosses your home network unencrypted, like everything the dashboard shows.
 
 Tick **Stay signed in for a week** to stay signed in on that phone or computer for 7 days. Otherwise you are signed out when you close the browser, or after 12 hours. **Sign out** is at the top right. After 5 wrong tries in a row, that device must wait 15 minutes. Changing the username or password signs everyone out.
+
+## Email alerts
+
+Solar Monitor can email you when it has had no reading for an hour: the PVS is unreachable or refuses the login, or this computer can't save the readings. The email goes from your own Gmail address to itself.
+
+1. Turn on [2-Step Verification](https://myaccount.google.com/security) for your Google account. Work and school accounts often don't allow the next step, so use a personal one.
+2. Make an [app password](https://myaccount.google.com/apppasswords). Gmail refuses your normal password here.
+3. Fill in both in `.env`:
+   ```sh
+   GMAIL_ADDRESS=
+   GMAIL_APP_PASSWORD=
+   ```
+4. On the Settings screen, press **Save and restart**, then **Send a test email**. In Docker, run `docker compose restart` first.
+
+What to expect:
+
+- One email for each outage, 60 to 70 minutes after the last reading, and none when the readings are back. The PVS's restart every night is too short for one.
+- A computer that is off or asleep can't send anything, and neither can Solar Monitor when it doesn't start. You get the email about 10 minutes after it runs again, with the time it missed. The same goes for an outage of your internet connection.
+- If the test email says that Python can't check Gmail's certificate on a Mac, open **Applications**, then the Python folder, and double-click **Install Certificates.command**.
+
+To stop the emails, empty the Gmail address. Anyone who can read `.env` could send emails as you, so delete the app password in your Google account when you no longer use it.
 
 ## The PVS's address
 

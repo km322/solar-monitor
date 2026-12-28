@@ -222,6 +222,10 @@ export function closeOnOutsideClick(dialog) {
   });
 }
 
+/** A form control under its label, with a line of help. */
+export const field = (label, control, help = null) =>
+  el("label", { className: "re-field" }, [el("span", { className: "re-label", text: label }), control, help ? el("span", { className: "re-help", text: help }) : null]);
+
 export function tile({ kind, iconNode, label, value, unit, extra }) {
   return el("div", { className: `tile tile-${kind}` }, [
     el("span", { className: "tile-icon", "aria-hidden": "true" }, [iconNode]),

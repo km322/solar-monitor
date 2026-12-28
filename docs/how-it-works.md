@@ -16,9 +16,11 @@ The app never changes anything on the solar equipment. The code enforces this, a
 
 - Its code never opens a connection to the PVS; a test checks every module it loads. The service hands it the live numbers and the connection test, and nothing in a web request can change what they do or where they connect.
 - It reads the database over a read-only connection. The optional PG&E check also signs in to pge.com and saves PG&E's hourly data.
-- It can change two things: the drawing of your roof, in a file of its own, and which version of Solar Monitor runs.
+- It can change three things: the drawing of your roof, in a file of its own; the settings in `.env` that are no secrets; and which version of Solar Monitor runs.
+- The **Settings** screen has a fixed list of variables that it may show and change, in `settings_page.py`. Passwords, sign-ins and the PVS's serial number are not on it: a request can neither read nor change them.
 - **Check for updates** looks up this project's newest release on GitHub, and **Update** installs it. Nothing else contacts GitHub. A request can only say yes to the release that was found; nothing in it can choose what is installed.
-- It accepts `POST` only for signing in and out, the connection test, the PG&E pull and its code, the roof drawing, and finding and installing an update, and never from another website. Other writes get `501 Not Implemented`.
+- [Email alerts](settings.md#email-alerts) are off until you set them up. They go only to Gmail's server, over an encrypted connection.
+- It accepts `POST` only for signing in and out, the connection test, the PG&E pull and its code, the roof drawing, the settings and a test email, and finding and installing an update, and never from another website. Other writes get `501 Not Implemented`.
 - It answers only to an IP address, `localhost` or a `.local` name. Other names get `421 Misdirected Request` and a page with the right address, so a web page elsewhere can't read the dashboard through a look-alike domain.
 - It uses plain HTTP. Keep it on your home network, and don't open it to the internet.
 
@@ -66,6 +68,7 @@ The last command needs Node.js 22 or newer. The Python tests that run the page's
 | `run.py`, `check.py` | The service; the connection test, also behind **Troubleshoot** |
 | `logger.py`, `store.py` | The loop that reads the PVS; the database |
 | `live.py` | The live numbers on Home |
+| `alerts.py`, `settings_page.py` | The emails about outages; the Settings screen's side of `.env` |
 | `energy.py`, `billing.py`, `tariffs/pge/` | Energy from the counters; money estimates; PG&E's rates |
 | `pge.py`, `pge_sync.py`, `outage_fill.py` | The PG&E sign-in and download; the pulls; sharing an outage over its hours |
 | `api/` | The dashboard's answers, one module per screen; `past.py` keeps what the older readings add up to, so that no answer adds them up again |
@@ -105,6 +108,6 @@ The button replaces only the code, so the release notes must say what else there
 
 - An iPhone app
 - Easy setup for any PVS owner, and a safe way to open the dashboard away from home
-- Notifications, for example when a panel stops reporting or the PVS is offline
+- An email when a panel stops reporting
 - An MCP server, so that AI agents can answer questions about the solar data
 - Reading the plan details from an uploaded PG&E bill

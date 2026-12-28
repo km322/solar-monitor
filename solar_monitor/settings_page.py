@@ -1,0 +1,130 @@
+"""The Settings screen: what anyone in the home may see and change in ``.env``.
+
+A request can only read and change the ``EDITABLE`` variables. The page learns no more about the ``SECRET``
+ones than whether they are set, and only someone at the computer can change them. The PVS's serial number is
+one of them, because it ends with the PVS's password.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+from .alerts import OutageAlerts
+from .config import BILLING_FIELDS, SEED_FIELDS, SEED_REQUIRED, email_address, parse_env_file, update_env_file
+from .discover import normalize_mac
+from .pvs import split_host
+
+log = logging.getLogger("solar_monitor.settings_page")
+
+EDITABLE: dict[str, Callable[[str], object]] = {
+    "PVS_HOST": split_host,
+    "PVS_MAC": normalize_mac,
+    "SOLAR_SITE_NAME": str,
+    "GMAIL_ADDRESS": email_address,
+    **{variable: convert for variable, (_, convert) in {**BILLING_FIELDS, **SEED_FIELDS}.items()},
+}
+"""Each variable with what raises a ValueError for a value that can't be right."""
+SECRET = (
+    "PVS_SERIAL",
+    "DASHBOARD_USERNAME",
+    "DASHBOARD_PASSWORD",
+    "GMAIL_APP_PASSWORD",
+    "PGE_USERNAME",
+    "PGE_PASSWORD",
+    "PGE_ACCOUNT",
+)
+MAX_LENGTH = 100
+
+
+class Refused(ValueError):
+    """Why nothing was saved, with what is wrong with each variable in ``problems``."""
+
+    def __init__(self, reason: str, problems: dict[str, str] | None = None):
+        super().__init__(reason)
+        self.problems = problems or {}
+
+
+class SettingsPage:
+    """Reads and changes ``.env``. ``stop_app`` stops the app, which then starts again if ``restarting``.
+
+    ``busy`` says whether an update is running, which a restart would end.
+    """
+
+    def __init__(self, path: Path, editable: bool, alerts: OutageAlerts | None, busy: Callable[[], bool]):
+        self.path = path
+        self.editable = editable
+        self.alerts = alerts
+        self.busy = busy
+        self.started = time.time()
+        self.stop_app: Callable[[], None] = lambda: None
+        self.restarting = False
+
+    def read(self) -> dict:
+        """What the page shows. ``started`` tells it when the app has restarted."""
+        values = {**parse_env_file(self.path), **os.environ}
+        return {
+            "editable": self.editable,
+            "started": self.started,
+            "alerts": self.alerts is not None,
+            "values": {variable: values.get(variable, "") for variable in EDITABLE},
+            "secrets": {variable: bool(values.get(variable)) for variable in SECRET},
+        }
+
+    def save(self, body: bytes) -> None:
+        """Change the variables in the JSON object ``body``, all of them or none. ``Refused`` says why not."""
+        if not self.editable:
+            raise Refused("These settings can't be changed here.")
+        if self.busy():
+            raise Refused("An update is running. Save again when it is done.")
+        try:
+            changes = json.loads(body)
+        except (ValueError, RecursionError):
+            changes = None
+        if not isinstance(changes, dict) or not changes.keys() <= EDITABLE.keys():
+            raise Refused("These settings can't be changed here.")
+        if not all(isinstance(value, str) for value in changes.values()):
+            raise Refused("Every setting has to be text.")
+        changes = {variable: " ".join(value.split()) for variable, value in changes.items()}
+        if problems := self._problems(changes):
+            raise Refused("Nothing was saved yet. Look at the marked fields.", problems)
+        if changes:
+            try:
+                update_env_file(self.path, changes)
+            except ValueError as error:
+                raise Refused(f"Nothing was saved: {error}.") from None
+            log.info("changed in .env from the dashboard: %s", ", ".join(changes))
+
+    def _problems(self, changes: dict[str, str]) -> dict[str, str]:
+        """What is wrong with the new values, by variable. An empty value is always fine by itself."""
+        problems = {}
+        for variable, value in changes.items():
+            try:
+                if variable in os.environ:
+                    raise ValueError("an environment variable sets this, so .env can't change it")
+                if len(value) > MAX_LENGTH:
+                    raise ValueError(f"expected at most {MAX_LENGTH} characters")
+                if value:
+                    EDITABLE[variable](value)
+            except ValueError as error:
+                message = str(error)
+                problems[variable] = message[:1].upper() + message[1:]
+        if changes.keys() & SEED_FIELDS.keys():
+            values = {**parse_env_file(self.path), **changes}
+            if any(values.get(variable) for variable in SEED_FIELDS):
+                needed = "Needed with the other year-to-date numbers"
+                problems.update({v: needed for v in SEED_REQUIRED if not values.get(v) and v not in problems})
+        return problems
+
+    def test_email(self) -> dict:
+        """Send a test email, if email alerts are on. ``problem`` says what went wrong."""
+        return {"problem": self.alerts.test() if self.alerts else "Email alerts are off."}
+
+    def restart(self) -> None:
+        """Start the app again with the new settings."""
+        self.restarting = True
+        self.stop_app()

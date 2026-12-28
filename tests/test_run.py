@@ -1,6 +1,8 @@
 """The service entry point: time zone, settings errors, and a real start and stop."""
 
 import argparse
+import contextlib
+import http.client
 import json
 import os
 import signal
@@ -19,7 +21,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from solar_monitor import __version__, auth, billing, config, pge, run, store, system
 from solar_monitor.dev import simulate
-from tests.helpers import Clock, clean_environment, closed_port, private_to_this_user
+from solar_monitor.dev.mockpvs import MockPVS
+from tests.helpers import LA, Clock, clean_environment, closed_port, private_to_this_user
 
 START_TIMEOUT = 60
 SMOKE_CONFIG = '[site]\ntimezone = "America/Los_Angeles"\n[dashboard]\nhost = "127.0.0.1"\n'
@@ -398,6 +401,45 @@ class SupervisorTests(unittest.TestCase):
         self.assertFalse(self.server.serving.is_set())
         self.assertTrue(self.server.closed)
 
+    def test_outages_are_looked_for_again_after_an_error(self):
+        self.enterContext(mock.patch.object(run, "CHECK_SECONDS", 0.05))
+        outages = mock.Mock()
+        outages.check.side_effect = [RuntimeError("boom"), None, None, *[None] * 100]
+        supervisor = run._Supervisor(None, alerts=outages)
+        self.sigterm_later(0.5)
+        with self.assertLogs("solar_monitor", level="ERROR") as logs:
+            self.assertEqual(supervisor.run(lambda: self.server, 8080), 0)
+        self.assertIn("could not check for an outage", logs.output[0])
+        self.assertGreater(outages.check.call_count, 1)
+
+    def test_after_a_sleep_the_readings_get_time_to_come_back_before_a_check(self):
+        """The wall clock at the start and the end of three waits; the computer slept during the second."""
+        times = [0, 600, 600, 9000, 9000, 9600, 9600]
+        supervisor = run._Supervisor(None, alerts=mock.Mock())
+        supervisor.stop = mock.Mock(wait=mock.Mock(side_effect=[False, False, False, True]))
+        with mock.patch.object(run, "time", mock.Mock(time=mock.Mock(side_effect=times))):
+            supervisor._watch_outages()
+        self.assertEqual(supervisor.alerts.check.call_count, 2)
+
+
+class ServiceOnlyTests(unittest.TestCase):
+    """Only the service itself sends emails and changes ``.env``."""
+
+    def test_alerts_and_settings_are_off_in_the_demo_and_the_practice_modes(self):
+        settings = config.Settings(gmail_login=("me@example.com", "secret pw"))
+        off = {"demo": False, "mock": False, "trial": False, "no_logger": False, "config": "config.toml"}
+        for mode in ("demo", "mock", "trial", "no_logger"):
+            args = argparse.Namespace(**{**off, mode: True})
+            self.assertIsNone(run._alerts(settings, args, Path("x.db"), LA, ""), mode)
+            self.assertIsNone(run._settings_page(args, None, None), mode)
+        args = argparse.Namespace(**off)
+        with self.assertLogs("solar_monitor", level="INFO") as logs:
+            self.assertIsNotNone(run._alerts(settings, args, Path("x.db"), LA, ""))
+        self.assertNotIn("secret pw", "".join(logs.output))
+        self.assertIsNone(run._alerts(config.Settings(), args, Path("x.db"), LA, ""))
+        with mock.patch.object(system, "in_container", return_value=True):
+            self.assertFalse(run._settings_page(args, None, None).editable)
+
 
 class FakePge:
     """Stands in for ``PgeSync`` in the daily thread: the first check fails, then a pull is due."""
@@ -532,9 +574,8 @@ class ServiceSmokeTests(unittest.TestCase):
         signed_out, session, result, live = replies
         self.assertEqual(signed_out, 401)
         self.assertEqual(live, 404)
-        self.assertEqual(
-            session, {"check": True, "pge": True, "live": False, "update": False, "version": __version__}
-        )
+        features = {"check": True, "pge": True, "live": False, "update": False, "settings": False}
+        self.assertEqual(session, {**features, "version": __version__})
         self.assertTrue(result["practice"])
         self.assertEqual((result["failures"], result["finished"]), (0, True))
         self.assertFalse(result["logger"]["running"])
@@ -546,9 +587,8 @@ class ServiceSmokeTests(unittest.TestCase):
             replies, returncode, stderr = self.start_and_stop(data, "--mock", env, self.sign_in_and_check)
         self.assertEqual(returncode, 0, stderr)
         _, session, result, live = replies
-        self.assertEqual(
-            session, {"check": True, "pge": False, "live": True, "update": False, "version": __version__}
-        )
+        features = {"check": True, "pge": False, "live": True, "update": False, "settings": False}
+        self.assertEqual(session, {**features, "version": __version__})
         self.assertTrue(live["ok"], live)
         self.assertEqual(
             set(live),
@@ -559,6 +599,39 @@ class ServiceSmokeTests(unittest.TestCase):
         self.assertEqual((result["failures"], result["finished"]), (0, True))
         self.assertTrue(result["logger"]["running"])
         self.assertTrue(result["logger"]["address"].startswith("127.0.0.1:"), result["logger"])
+
+    @unittest.skipIf(system.WINDOWS, "on Windows only the installed service can start itself again")
+    def test_saved_settings_are_in_use_after_the_restart(self):
+        with tempfile.TemporaryDirectory() as tmp, clean_environment(), MockPVS() as pvs:
+            env_file = Path(tmp) / ".env"
+            env_file.write_text(f"PVS_HOST={pvs.address}\nPVS_SERIAL={pvs.state.serial}\n")
+            names, returncode, stderr = self.start_and_stop(Path(tmp) / "data", visit=self.rename)
+            self.assertIn("SOLAR_SITE_NAME=New Name\n", env_file.read_text())
+        self.assertEqual(names, ["Our Solar", "New Name"])
+        self.assertEqual(returncode, 0, stderr)
+        self.assertNotIn("Traceback", stderr)
+        self.assertEqual(stderr.count(f"starting Solar Monitor {__version__}"), 2, stderr)
+
+    def rename(self, base: str) -> list[str]:
+        """The dashboard's name before and after changing it on the Settings screen."""
+
+        def get(path: str) -> dict:
+            with urllib.request.urlopen(base + path, timeout=5) as answer:
+                return json.loads(answer.read())
+
+        names = [get("/api/now")["site_name"]]
+        started = get("/api/settings")["started"]
+        change = urllib.request.Request(
+            f"{base}/api/settings", b'{"SOLAR_SITE_NAME": "New Name"}', {"Content-Type": "application/json"}
+        )
+        urllib.request.urlopen(change, timeout=5).close()
+        deadline = time.monotonic() + START_TIMEOUT
+        while time.monotonic() < deadline:
+            with contextlib.suppress(OSError, http.client.HTTPException):
+                if get("/api/settings")["started"] != started:
+                    break
+            time.sleep(0.1)
+        return [*names, get("/api/now")["site_name"]]
 
     def sign_in_and_check(self, base: str) -> tuple:
         """The API's status when signed out; when signed in, its session, check and live answers.
@@ -595,8 +668,8 @@ class ServiceSmokeTests(unittest.TestCase):
             for row in conn.execute("SELECT type, name, sql FROM sqlite_master ORDER BY type, name")
         ]
 
-    def start_and_stop(self, data: Path, mode: str, extra_env=None, visit=None) -> tuple:
-        """Start the service in ``mode``, wait for the dashboard, then ask it to stop.
+    def start_and_stop(self, data: Path, mode: str | None = None, extra_env=None, visit=None) -> tuple:
+        """Start the service, in ``mode`` if given, wait for the dashboard, then ask it to stop.
 
         The first value returned is ``/api/now``, or what ``visit(base_url)`` returns when given.
         """
@@ -604,7 +677,7 @@ class ServiceSmokeTests(unittest.TestCase):
         config_path = data.parent / "config.toml"
         config_path.write_text(SMOKE_CONFIG)
         env = {**os.environ, **(extra_env or {}), "SOLAR_DATA_DIR": str(data), "PYTHONUNBUFFERED": "1"}
-        command = [sys.executable, "-m", "solar_monitor.run", mode, "--port", str(port)]
+        command = [sys.executable, "-m", "solar_monitor.run", *([mode] if mode else []), "--port", str(port)]
         process = subprocess.Popen(
             [*command, "--config", str(config_path)],
             cwd=config.PROJECT_ROOT,

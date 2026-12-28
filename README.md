@@ -54,6 +54,7 @@ Add it to the home screen and it opens like an app. A [sign-in](docs/settings.md
 
 - **Troubleshoot** tests the connection and says what to try.
 - **[Check against PG&E](docs/pge-check.md)** (optional) compares the readings with PG&E's own meter, hour by hour.
+- **[Email alerts](docs/settings.md#email-alerts)** (optional) tell you when there has been no reading for an hour.
 - **After an outage**, the energy made in the meantime is recovered from the solar system's own counters.
 - **Nothing on your solar equipment can be changed**: the app [only reads](docs/how-it-works.md#it-can-only-read-from-the-pvs).
 
@@ -101,13 +102,13 @@ Each guide goes from start to finish. On a computer, you connect the PVS to your
 | [Windows 10 or 11](docs/install-windows.md) | A PC that stays on |
 | [Linux or Raspberry Pi](docs/install-linux.md) | A Raspberry Pi is enough |
 | [Docker](docs/install-docker.md) | For a Linux computer that already uses Docker |
-| [ESP32 board](esp/esp32/README.md) | For hobbyists: a board for about $10, so no computer has to stay on. You make its software yourself with Docker and copy it over USB. Not yet tested on a real board. An SD card can keep every reading. No dollars, no PG&E check and no battery values |
+| [ESP32 board](esp/esp32/README.md) | For hobbyists: a board for about $10, so no computer has to stay on. You make its software yourself with Docker and copy it over USB. Not yet tested on a real board. An SD card can keep every reading. No dollars, no PG&E check, no email alerts and no battery values |
 
 The Mac version has been in use the longest; the others are new. If a step doesn't work for you, please [open an issue](https://github.com/km322/solar-monitor/issues). Issues are public, so leave out serial numbers.
 
 ## More guides
 
-- [Settings](docs/settings.md): the PVS's address, sign-in, time zone and port
+- [Settings](docs/settings.md): the Settings screen, email alerts, sign-in, the PVS's address, time zone and port
 - [Panels on your roof](docs/roof.md)
 - [Replay a day](docs/replay.md)
 - [Money estimates](docs/money.md)

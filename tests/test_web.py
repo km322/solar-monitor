@@ -33,8 +33,12 @@ HISTORY_RANGES = ("day", "week", "month", "year", "lifetime")
 PACKAGE = "solar_monitor"
 PACKAGE_DIR = Path(web.__file__).resolve().parent
 NETWORK_MODULES = {"http.client", "ssl", "socket"}
-PVS_REACHING_MODULES = {"check", "discover", "logger", "pvs", "run", "service", "dev"}
+PVS_REACHING_MODULES = {"check", "discover", "logger", "pvs", "run", "service", "settings_page", "dev"}
 LOGIN = ("family", "sun shine 42")
+NO_FEATURES = {
+    **dict.fromkeys(("check", "pge", "live", "update", "settings"), False),
+    "version": __version__,
+}
 PVS_CLIENT_NAMES = {"PVSClient", "HTTPSConnection", "check_allowed_request"}
 PVS_ALLOWED_IMPORTS = {"to_float", "meter_role", "parse_msmt", "livedata_time"}
 JS_IMPORT = re.compile(r"""\b(?:from|import)\s*\(?\s*["'](\.\.?/[^"']+)["']""")
@@ -905,10 +909,7 @@ class SignInTests(unittest.TestCase):
             "/api/timelapse",
         ):
             self.assertEqual(self.get(path, session)[0], 200, path)
-        self.assertEqual(
-            json.loads(self.get("/api/session", session)[2]),
-            {"check": False, "pge": False, "live": False, "update": False, "version": __version__},
-        )
+        self.assertEqual(json.loads(self.get("/api/session", session)[2]), NO_FEATURES)
 
     def test_a_signed_in_browser_opening_the_sign_in_page_goes_to_the_dashboard(self):
         status, headers, _ = self.get("/login", sign_in(self.base))
@@ -1104,9 +1105,7 @@ class SignInOffTests(unittest.TestCase):
         status, headers, _ = request(base, "POST", "/logout", b"", {"Origin": base})
         self.assertEqual((status, headers["Location"]), (303, "/"))
         session = json.loads(get(base, "/api/session")[2])
-        self.assertEqual(
-            session, {"check": False, "pge": False, "live": False, "update": False, "version": __version__}
-        )
+        self.assertEqual(session, NO_FEATURES)
         self.assertFalse(db.with_name(auth.SECRET_FILE).exists())
 
 
@@ -1138,9 +1137,7 @@ class CheckTests(unittest.TestCase):
             self.assertEqual(json.loads(body), self.RESULT)
             self.assertEqual(len(self.calls), expected_calls)
         session = json.loads(get(base, "/api/session")[2])
-        self.assertEqual(
-            session, {"check": True, "pge": False, "live": False, "update": False, "version": __version__}
-        )
+        self.assertEqual(session, {**NO_FEATURES, "check": True})
 
     def test_nothing_in_the_request_reaches_the_check(self):
         base = self.serve(self.check)
@@ -1307,6 +1304,60 @@ class UpdateTests(unittest.TestCase):
         base = start_server(self.db, self.addCleanup)
         self.assertEqual(get(base, "/api/update")[0], 404)
         for path in ("check", "install"):
+            self.assertEqual(self.post(base, path)[0], 404)
+
+
+class SettingsTests(unittest.TestCase):
+    """The Settings screen's routes, with a pretend ``SettingsPage``."""
+
+    JSON = {"Content-Type": "application/json"}
+
+    def setUp(self):
+        self.db = Path(self.enterContext(tempfile.TemporaryDirectory())) / "solar.db"
+        self.page = mock.Mock()
+        self.page.read.return_value = {"values": {}}
+        self.page.test_email.return_value = {"problem": None}
+
+    def post(self, base: str, path: str, body: bytes = b"{}", headers: dict | None = None) -> tuple:
+        status, _, answer = request(base, "POST", path, body, self.JSON if headers is None else headers)
+        return status, json.loads(answer)
+
+    def test_a_save_restarts_the_app_once_its_answer_is_sent(self):
+        base = start_server(self.db, self.addCleanup, settings=self.page)
+        self.assertTrue(json.loads(get(base, "/api/session")[2])["settings"])
+        self.assertEqual(json.loads(get(base, "/api/settings")[2]), {"values": {}})
+        self.assertEqual(self.post(base, "/api/settings", b'{"PVS_HOST": ""}'), (200, {}))
+        self.assertEqual(self.page.mock_calls[1:], [mock.call.save(b'{"PVS_HOST": ""}'), mock.call.restart()])
+        self.assertEqual(self.post(base, "/api/settings/test-email"), (200, {"problem": None}))
+
+    def test_a_refused_save_says_why_and_does_not_restart(self):
+        refusal = ValueError("Look at the marked fields.")
+        refusal.problems = {"PVS_HOST": "invalid address"}
+        self.page.save.side_effect = refusal
+        base = start_server(self.db, self.addCleanup, settings=self.page)
+        answer = {"error": "Look at the marked fields.", "problems": {"PVS_HOST": "invalid address"}}
+        self.assertEqual(self.post(base, "/api/settings"), (400, answer))
+        self.page.restart.assert_not_called()
+
+    def test_another_website_a_form_or_someone_signed_out_changes_nothing(self):
+        base = start_server(self.db, self.addCleanup, settings=self.page, login=LOGIN)
+        cookie = {"Cookie": sign_in(base)}
+        self.assertEqual(get(base, "/api/settings")[0], 401)
+        for path in ("/api/settings", "/api/settings/test-email"):
+            self.assertEqual(self.post(base, path)[0], 401)
+            website = {**self.JSON, **cookie, "Origin": "http://example.com"}
+            self.assertEqual(self.post(base, path, headers=website)[0], 403)
+        for kind in ("text/plain", "application/x-www-form-urlencoded", "multipart/form-data"):
+            self.assertEqual(
+                self.post(base, "/api/settings", headers={**cookie, "Content-Type": kind})[0], 415
+            )
+        self.assertEqual(self.post(base, "/api/settings", b" " * 5000, {**self.JSON, **cookie})[0], 413)
+        self.assertEqual(self.page.mock_calls, [])
+
+    def test_without_settings_there_is_no_tab_and_no_route(self):
+        base = start_server(self.db, self.addCleanup)
+        self.assertEqual(get(base, "/api/settings")[0], 404)
+        for path in ("/api/settings", "/api/settings/test-email"):
             self.assertEqual(self.post(base, path)[0], 404)
 
 

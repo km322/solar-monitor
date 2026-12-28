@@ -28,11 +28,13 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from . import __version__, auth, billing, check, discover, pge, store, system, update, web
+from .alerts import CHECK_SECONDS, OutageAlerts
 from .config import DEFAULT_CONFIG, SETTINGS_ERRORS, Settings, load_settings, resolve_timezone
 from .energy import add_months
 from .live import LiveFeed
 from .logger import Logger
 from .pge_sync import PgeSync
+from .settings_page import SettingsPage
 
 log = logging.getLogger("solar_monitor")
 
@@ -147,12 +149,42 @@ def _pge(settings: Settings, args: argparse.Namespace, db_path: Path, tz: ZoneIn
     )
 
 
+def _is_service(args: argparse.Namespace) -> bool:
+    """Whether this is the service itself: only that one updates, emails and changes settings."""
+    return not (args.demo or args.mock or args.trial or args.no_logger)
+
+
 def _updater(args: argparse.Namespace, db_path: Path) -> update.Updater | None:
-    """The update button, which only the service itself has, or None where it can't work."""
-    if args.demo or args.mock or args.trial or args.no_logger:
+    """The update button, or None where it can't work."""
+    if not _is_service(args):
         return None
     copy = update.this_copy(db_path.parent)
     return update.Updater(copy, db_path, Path(args.config)) if copy else None
+
+
+def _alerts(
+    settings: Settings, args: argparse.Namespace, db_path: Path, tz: ZoneInfo, home_url: str
+) -> OutageAlerts | None:
+    """The emails about outages, or None without a Gmail address and app password."""
+    if not settings.gmail_login or not _is_service(args):
+        return None
+    log.info("email alerts are on")
+    return OutageAlerts(db_path, settings.gmail_login, tz, settings.site_name, home_url)
+
+
+def _settings_page(
+    args: argparse.Namespace, alerts: OutageAlerts | None, updater: update.Updater | None
+) -> SettingsPage | None:
+    """The Settings screen. It only shows them in a container, whose ``.env`` is a copy."""
+    if not _is_service(args):
+        return None
+    editable = update.can_restart() and not system.in_container()
+    return SettingsPage(
+        Path(args.config).resolve().with_name(".env"),
+        editable,
+        alerts,
+        busy=lambda: updater is not None and updater.step is not None,
+    )
 
 
 def _trial(open_server: Callable[[], web.DashboardServer]) -> int:
@@ -175,7 +207,7 @@ def _trial(open_server: Callable[[], web.DashboardServer]) -> int:
 
 
 class _Supervisor:
-    """Runs the dashboard on the main thread, and the logger and the daily PG&E pull on others.
+    """Runs the dashboard on the main thread, and the logger, the alerts and the daily PG&E pull on others.
 
     A stop signal ends everything with exit code 0. When the logger stops by itself or a poll hangs, the
     exit code is 1, so that the system's service manager starts everything again. ``clock`` tells how long
@@ -189,12 +221,16 @@ class _Supervisor:
         pge: PgeSync | None = None,
         home_url: str = "",
         updater: update.Updater | None = None,
+        alerts: OutageAlerts | None = None,
+        settings_page: SettingsPage | None = None,
     ):
         self.logger = logger
         self.clock = clock
         self.pge = pge
         self.home_url = home_url
         self.updater = updater
+        self.alerts = alerts
+        self.settings_page = settings_page
         self.stop = threading.Event()
         self.server: web.DashboardServer | None = None
         self.exit_code = 0
@@ -220,6 +256,10 @@ class _Supervisor:
             threading.Thread(target=self._watch_logger, name="watchdog", daemon=True).start()
         if self.pge is not None and self.pge.auto:
             threading.Thread(target=self._pull_pge_daily, name="pge-daily", daemon=True).start()
+        if self.alerts is not None:
+            threading.Thread(target=self._watch_outages, name="alerts", daemon=True).start()
+        if self.settings_page is not None:
+            self.settings_page.stop_app = self.shutdown
         if self.updater is not None:
             self.updater.stop_app = self.shutdown
             proof = (self.stop, lambda: self.server is not None)
@@ -281,6 +321,21 @@ class _Supervisor:
             except Exception:
                 log.exception("the daily PG&E pull failed")
 
+    def _watch_outages(self) -> None:
+        """Look for an outage every ``CHECK_SECONDS``.
+
+        After a start, a sleep or a change of the clock, the readings first get that long to come back.
+        """
+        while True:
+            before = time.time()
+            if self.stop.wait(CHECK_SECONDS):
+                return
+            if time.time() - before < 2 * CHECK_SECONDS:
+                try:
+                    self.alerts.check()
+                except Exception:
+                    log.exception("could not check for an outage")
+
     def _run_logger(self) -> None:
         try:
             self.logger.run()
@@ -341,6 +396,8 @@ def main(argv: list[str] | None = None) -> int:
         if settings.dashboard_login:
             log.info("dashboard sign-in is on")
         live_feed = LiveFeed(lambda: logger.host, settings.serial) if logger is not None else None
+        alerts = _alerts(settings, args, db_path, tz, home_url)
+        settings_page = _settings_page(args, alerts, updater)
         pge_sync = _pge(settings, args, db_path, tz)
         if pge_sync is not None:
             stack.callback(pge_sync.close)
@@ -359,11 +416,24 @@ def main(argv: list[str] | None = None) -> int:
             pge=pge_sync,
             live=live_feed,
             update=updater,
+            settings=settings_page,
         )
         if args.trial:
             return _trial(open_server)
-        code = _Supervisor(logger, pge=pge_sync, home_url=home_url, updater=updater).run(open_server, port)
-    return updater.finish(code) if updater is not None else code
+        supervisor = _Supervisor(
+            logger,
+            pge=pge_sync,
+            home_url=home_url,
+            updater=updater,
+            alerts=alerts,
+            settings_page=settings_page,
+        )
+        code = supervisor.run(open_server, port)
+    if updater is not None:
+        code = updater.finish(code)
+    if settings_page is not None and settings_page.restarting:
+        return update.restart(Path.cwd())
+    return code
 
 
 if __name__ == "__main__":

@@ -163,6 +163,9 @@ a { color: inherit; }
   .tabs { grid-column: 1 / -1; margin-left: 0; }
   .tabs a { flex: 1; min-width: 0; padding: 0 8px; gap: 6px; }
   .signout-btn { min-height: 44px; padding: 0 14px 0 11px; }
+  #settings-tab { flex: none; min-width: 48px; }
+  #settings-tab .icon { display: block; }
+  #settings-tab span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 }
 @media (max-width: 380px) {
   .signout-btn { width: 44px; padding: 0; justify-content: center; }
@@ -927,6 +930,16 @@ dialog::backdrop { background: rgba(10, 10, 10, 0.5); }
 .ud-waiting + .cd-step-title { color: var(--muted); }
 .cd-step[aria-current] .cd-step-title { font-weight: 700; }
 .ud-link { display: inline-flex; align-items: center; min-height: 44px; font-weight: 650; text-underline-offset: 3px; }
+
+.set-form { margin: 0; padding: 0; border: 0; min-width: 0; display: grid; gap: 16px; }
+.set-card { padding: 18px 20px 20px; }
+.set-card h2 { font-size: 1.2rem; }
+.set-card > p { margin: 4px 0 0; color: var(--ink-2); }
+.set-card :is(.re-fields, .cd-readings) { margin: 14px 0 0; }
+.set-problem { color: var(--critical); font-weight: 600; font-size: 0.95rem; }
+.set-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-top: 16px; }
+.set-form :disabled { opacity: 0.65; cursor: default; }
+#settings-note { margin-top: 16px; }
 
 .signin-body { display: grid; place-items: center; min-height: 100vh; min-height: 100dvh; padding: 24px max(16px, env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
 .signin { width: 100%; max-width: 420px; }

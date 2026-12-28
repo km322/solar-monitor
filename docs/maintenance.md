@@ -104,7 +104,7 @@ On a Mac, the usual causes are the Local Network permission ([step 6](install-ma
 
 | What happens | What Solar Monitor does |
 |---|---|
-| The Wi-Fi or the PVS is down | It tries again after 1, 2 and then every 5 minutes. The energy made meanwhile is recovered from the PVS's counters and marked as estimated. [PG&E's data](pge-check.md#fill-in-outages) can fill in the hours later. After a day, Home suggests switching the PVS's breaker off and on. |
+| The Wi-Fi or the PVS is down | It tries again after 1, 2 and then every 5 minutes. The energy made meanwhile is recovered from the PVS's counters and marked as estimated. [PG&E's data](pge-check.md#fill-in-outages) can fill in the hours later. After an hour, it can [email you](settings.md#email-alerts). After a day, Home suggests switching the PVS's breaker off and on. |
 | The PVS gets a new address | It looks for the PVS after 3 minutes: first by `PVS_MAC`, then in the whole network. |
 | Solar Monitor crashes, or the computer restarts | The system starts it again, within about a minute after a crash. A Mac has to be logged in for this. |
 | The PVS restarts at night | Gaps up to 25 minutes are not marked as estimated. |

@@ -19,10 +19,12 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import system
+from .auth import write_private
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG = PROJECT_ROOT / "config.toml"
 PRIVATE_TOML_KEYS = {"pvs": ("host", "serial", "mac"), "site": ("name", "data_dir")}
+ENV_LINE = re.compile(r"\s*(?:export\s+)?(?P<key>[^\s#=][^=]*?)\s*=\s*(?P<text>.*)")
 TARIFF_DIR = Path(__file__).resolve().parent / "tariffs"
 SETTINGS_ERRORS = (AttributeError, OSError, TypeError, ValueError, ZoneInfoNotFoundError)
 MIN_POLL_SECONDS = 300
@@ -95,6 +97,12 @@ def _rate_files(kind: str) -> set[str]:
             if kind in tomllib.load(handle):
                 names.add(path.stem)
     return names
+
+
+def email_address(text: str) -> str:
+    if not re.fullmatch(r"[\w.%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)+", text, re.ASCII | re.IGNORECASE):
+        raise ValueError(f"expected an email address like me@gmail.com, got {text!r}")
+    return text
 
 
 def plan_code(text: str) -> str:
@@ -170,6 +178,7 @@ class Settings:
     dashboard_login: tuple[str, str] | None = field(default=None, repr=False)
     pge_login: tuple[str, str] | None = field(default=None, repr=False)
     pge_account: str | None = None
+    gmail_login: tuple[str, str] | None = field(default=None, repr=False)
 
 
 def parse_env_file(path: Path) -> dict[str, str]:
@@ -177,24 +186,48 @@ def parse_env_file(path: Path) -> dict[str, str]:
 
     A ``#`` starts a comment at the start of a value or after a space, but not inside quotes.
     """
-    values: dict[str, str] = {}
     if not path.exists():
-        return values
-    for raw in path.read_text(encoding="utf-8-sig").splitlines():
-        line = raw.strip()
-        if line.startswith("#") or "=" not in line:
-            continue
-        key, _, value = line.partition("=")
-        key = re.sub(r"^export\s+", "", key.strip())
-        value = value.strip()
-        quoted = re.match(r"""(["'])(.*?)\1(\s|$)""", value)
-        if quoted:
-            value = quoted.group(2)
-        else:
-            value = re.split(r"(?:^|\s)#", value, maxsplit=1)[0].strip()
-        if key:
-            values[key] = value
-    return values
+        return {}
+    lines = map(ENV_LINE.fullmatch, path.read_text(encoding="utf-8-sig").splitlines())
+    return {line["key"]: _split_comment(line["text"])[0] for line in lines if line}
+
+
+def _split_comment(text: str) -> tuple[str, str]:
+    """What follows the ``=`` in ``.env``, as the value without its quotes and the rest of the line."""
+    if quoted := re.match(r"""(["'])(.*?)\1(?=\s|$)""", text):
+        return quoted[2], text[quoted.end() :].strip()
+    value = re.split(r"(?:^|\s)(?=#)", text, maxsplit=1)[0]
+    return value.strip(), text[len(value) :].strip()
+
+
+def update_env_file(path: Path, changes: dict[str, str]) -> None:
+    """Set the variables in ``changes``, leaving every other line and all comments as they are.
+
+    ValueError, with nothing changed, for a value that would not be read back the same.
+    """
+    path = path.resolve()
+    lines = path.read_bytes().decode("utf-8-sig").splitlines(keepends=True) if path.exists() else []
+    if lines and not lines[-1].endswith(("\r", "\n")):
+        lines[-1] += "\n"
+    missing = dict(changes)
+    for number, raw in enumerate(lines):
+        line = ENV_LINE.fullmatch(raw.rstrip("\r\n"))
+        if line and line["key"] in changes:
+            missing.pop(line["key"], None)
+            comment = _split_comment(line["text"])[1]
+            value = _quoted(changes[line["key"]], comment)
+            lines[number] = raw[: line.start("text")] + value + raw[line.end("text") :]
+    lines += [f"{key}={_quoted(value)}\n" for key, value in missing.items()]
+    write_private(path, "".join(lines).encode())
+
+
+def _quoted(value: str, comment: str = "") -> str:
+    """``value`` as it is written after the ``=``, in quotes only if it needs them, before ``comment``."""
+    for quote in ("", "'", '"'):
+        text = f"{quote}{value}{quote} {comment}".strip()
+        if len(text.splitlines()) <= 1 and _split_comment(text) == (value, comment):
+            return text
+    raise ValueError(f"{value!r} has a mix of quotes and # that .env can't hold")
 
 
 def load_settings(path: Path = DEFAULT_CONFIG) -> Settings:
@@ -235,25 +268,38 @@ def load_settings(path: Path = DEFAULT_CONFIG) -> Settings:
         poll_seconds=_poll_seconds(int(pvs.get("poll_seconds") or defaults.poll_seconds)),
         site_name=env.get("SOLAR_SITE_NAME") or defaults.site_name,
         billing=billing_from_env(env),
-        dashboard_login=_login_from_env(env, "DASHBOARD", "dashboard sign-in"),
-        pge_login=_login_from_env(env, "PGE", "the PG&E check"),
+        dashboard_login=_login_from_env(env, "DASHBOARD_USERNAME", "DASHBOARD_PASSWORD", "dashboard sign-in"),
+        pge_login=_login_from_env(env, "PGE_USERNAME", "PGE_PASSWORD", "the PG&E check"),
         pge_account=(env.get("PGE_ACCOUNT") or "").strip() or None,
+        gmail_login=_gmail_login(env),
     )
 
 
-def _login_from_env(env: dict[str, str], prefix: str, feature: str) -> tuple[str, str] | None:
-    """``(username, password)`` from the two ``prefix`` variables, or None unless both are set.
+def _login_from_env(env: dict[str, str], name: str, secret: str, feature: str) -> tuple[str, str] | None:
+    """``(username, password)`` from the variables ``name`` and ``secret``, or None unless both are set.
 
     With only one set, a warning names the other, so a sign-in that stays off doesn't go unnoticed.
     """
-    username = env.get(f"{prefix}_USERNAME") or ""
-    password = env.get(f"{prefix}_PASSWORD") or ""
+    username = env.get(name) or ""
+    password = env.get(secret) or ""
     if username and password:
         return username, password
     if username or password:
-        missing = f"{prefix}_PASSWORD" if username else f"{prefix}_USERNAME"
+        missing = secret if username else name
         log.warning("%s is off: %s in .env is empty; set both to turn it on", feature, missing)
     return None
+
+
+def _gmail_login(env: dict[str, str]) -> tuple[str, str] | None:
+    """The Gmail address and app password for the alerts. Google shows that password with spaces in it."""
+    login = _login_from_env(env, "GMAIL_ADDRESS", "GMAIL_APP_PASSWORD", "email alerts")
+    if login is None:
+        return None
+    try:
+        return email_address(login[0].strip()), "".join(login[1].split())
+    except ValueError:
+        log.warning("email alerts are off: GMAIL_ADDRESS in .env is not an email address")
+        return None
 
 
 def _poll_seconds(seconds: int) -> int:

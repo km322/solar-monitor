@@ -1,12 +1,16 @@
 """The dashboard: a small web server for the home network.
 
-It only reads the database. The one thing it writes itself is the roof drawing (``POST /api/roof``).
+It only reads the database. It writes two things itself: the roof drawing (``POST /api/roof``) and, in
+``.env``, the settings that are no secrets (``POST /api/settings``).
 
 * ``/`` and ``/static/*``: the page and its files.
 * ``/api/now``, ``/api/history?range=day|week|month|year|lifetime&date=YYYY-MM-DD``, ``/api/panels``,
   ``/api/panels/<serial>`` and ``/api/timelapse?date=YYYY-MM-DD``: the answers of ``api``.
 * ``/api/live``: the PVS's power right now, or ``404`` without a live feed.
 * ``/api/roof``: the roof drawing, ``{"layout": <object or null>}``; a ``POST`` of the same JSON replaces it.
+* ``/api/settings``: the settings that the page may show. A ``POST`` of a JSON object with the changed ones
+  saves them and restarts the app; ``400`` names the ones that can't be right. ``404`` where there are none.
+* ``POST /api/settings/test-email``: send a test email now.
 * ``/api/session``: which optional features are on, and the app's version.
 * ``/api/update``, ``POST /api/update/check`` and ``POST /api/update/install``: the update button. The form
   field ``version`` says yes to the release the check found. ``404`` where the button can't work.
@@ -83,6 +87,8 @@ POST_PATHS = frozenset(
         "/api/pge/sync",
         "/api/pge/mfa",
         "/api/roof",
+        "/api/settings",
+        "/api/settings/test-email",
         "/api/update/check",
         "/api/update/install",
     }
@@ -249,6 +255,7 @@ class DashboardServer(ThreadingHTTPServer):
         pge: PgeSync | None,
         live,
         update,
+        settings,
     ):
         super().__init__(address, DashboardHandler)
         self.db_path = db_path
@@ -264,6 +271,7 @@ class DashboardServer(ThreadingHTTPServer):
         self.pge = pge
         self.live = live
         self.update = update
+        self.settings = settings
         self.static_version = static_version()
         self.files = page_files(self.static_version, signed_in=sessions is not None)
         self.packed = {name: gzip.compress(body) for name, body in self.files.items()}
@@ -358,6 +366,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._roof()
         elif path == "/api/update":
             self._update(path)
+        elif path == "/api/settings":
+            self._settings()
         elif path.startswith("/api/"):
             self._api(path, parse_qs(self.url.query))
         else:
@@ -380,6 +390,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._signin_required(path)
         elif path == "/api/roof":
             self._save_roof()
+        elif path == "/api/settings":
+            self._save_settings()
         else:
             self._api_post(path)
 
@@ -460,8 +472,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._json(400, {"error": "too many form fields"})
             return None
 
+    def _read_json(self, max_bytes: int) -> bytes | None:
+        """A body of JSON; None after refusing another type, the only ones a form on a website can send."""
+        body = self._read_body(max_bytes)
+        if body is not None and self.headers.get_content_type() != "application/json":
+            self._json(415, {"error": "the content type must be application/json"})
+            return None
+        return body
+
     def _api_post(self, path: str):
-        """Run the connection test, a step of an update or one of the check against PG&E."""
+        """Run the connection test, a test email, a step of an update or one of the check against PG&E."""
         form = self._read_form()
         if form is None:
             return
@@ -469,6 +489,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._check()
         elif path.startswith("/api/update/"):
             self._update(path, form)
+        elif path == "/api/settings/test-email":
+            self._test_email()
         elif self.server.pge is None:
             self._json(*NOT_FOUND)
         elif path == "/api/pge/sync":
@@ -545,12 +567,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._send(200, "application/json", "no-store", body)
 
     def _save_roof(self):
-        """Keep the roof layout that was sent. No form on another website can send this content type."""
-        body = self._read_body(roof.MAX_BYTES)
+        """Keep the roof layout that was sent."""
+        body = self._read_json(roof.MAX_BYTES)
         if body is None:
-            return
-        if self.headers.get_content_type() != "application/json":
-            self._json(415, {"error": "the content type must be application/json"})
             return
         try:
             with API_LOCK:
@@ -560,6 +579,40 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         log.info("roof layout changed from the dashboard by %s", self.client_address[0])
         self._send(200, "application/json", "no-store", saved)
+
+    def _settings(self):
+        if self.server.settings is None:
+            self._json(*NOT_FOUND)
+        else:
+            self._json(200, self.server.settings.read())
+
+    def _save_settings(self):
+        """Save the settings that were sent, then restart the app, also for a browser that left meanwhile."""
+        settings = self.server.settings
+        if settings is None:
+            self._json(*NOT_FOUND)
+            return
+        body = self._read_json(MAX_FORM_BYTES)
+        if body is None:
+            return
+        try:
+            with API_LOCK:
+                settings.save(body)
+        except ValueError as error:
+            self._json(400, {"error": str(error), "problems": error.problems})
+            return
+        log.info("settings saved from the dashboard by %s; restarting", self.client_address[0])
+        try:
+            self._json(200, {})
+        finally:
+            settings.restart()
+
+    def _test_email(self):
+        if self.server.settings is None:
+            self._json(*NOT_FOUND)
+            return
+        log.info("test email requested from the dashboard by %s", self.client_address[0])
+        self._json(200, self.server.settings.test_email())
 
     def _redirect(self, location: str, cookie: str | None = None):
         self.send_response(303)
@@ -584,6 +637,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 "pge": server.pge is not None,
                 "live": server.live is not None,
                 "update": server.update is not None,
+                "settings": server.settings is not None,
                 "version": __version__,
             }
         if path == "/api/pge" and server.pge is None:
@@ -679,13 +733,15 @@ def make_server(
     pge: PgeSync | None = None,
     live=None,
     update=None,
+    settings=None,
 ) -> DashboardServer:
     """The dashboard server, which ``serve_forever()`` runs.
 
     ``home_url`` is the address shown to a request for a name that is not allowed. ``login`` is the
     ``(username, password)`` that turns sign-in on. ``check`` is the connection test and ``live`` an object
     whose ``read()`` gives the live reading; both are handed in so that this module can't reach the PVS.
-    ``update`` is the ``update.Updater``, handed in so that it can't reach the internet either.
+    ``update`` is the ``update.Updater`` and ``settings`` the ``settings_page.SettingsPage``, handed in so
+    that it can't reach the internet either.
     """
     store.connect(db_path).close()
     sessions = None
@@ -693,5 +749,17 @@ def make_server(
         secret = auth.load_secret(db_path.resolve().parent / auth.SECRET_FILE)
         sessions = auth.Sessions(login, secret, clock)
     return DashboardServer(
-        (host, port), db_path, tz, site_name, clock, household, home_url, sessions, check, pge, live, update
+        (host, port),
+        db_path,
+        tz,
+        site_name,
+        clock,
+        household,
+        home_url,
+        sessions,
+        check,
+        pge,
+        live,
+        update,
+        settings,
     )

@@ -39,6 +39,10 @@
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 4h14l1.5 11h-17ZM9.6 4l-.6 11M14.4 4l.6 11M4.3 9.5h15.4M12 15v4.5M8 19.5h8"/></svg>
           <span>Panels</span>
         </a>
+        <a href="#settings" data-view="settings" id="settings-tab" hidden>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 7h8M18 7h2M4 17h2M12 17h8M18 7a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM12 17a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z"/></svg>
+          <span>Settings</span>
+        </a>
       </nav>
       <form class="signout" method="post" action="/logout">
         <button type="submit" class="signout-btn">
@@ -203,6 +207,12 @@
         </div>
       </div>
       <section class="roof-editor" id="roof-editor" aria-labelledby="re-title" hidden></section>
+    </section>
+
+    <section id="view-settings" class="view" aria-labelledby="settings-heading" hidden>
+      <h1 class="sr-only" id="settings-heading">Settings</h1>
+      <div id="settings-body"></div>
+      <div id="settings-note" role="status"></div>
     </section>
   </main>
 
