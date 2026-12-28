@@ -65,11 +65,13 @@ def load_secret(path: Path) -> bytes:
 
 
 def write_private(path: Path, data: bytes) -> None:
-    """Write a file whole or not at all, readable only by this user."""
-    temp = path.with_name(f".{path.name}-{secrets.token_hex(4)}")
+    """Write a file whole or not at all, readable only by this user, even if the power fails meanwhile."""
+    temp = path.with_name(f"{path.name}.{secrets.token_hex(4)}")
     try:
         with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as handle:
             handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
         os.replace(temp, path)
     finally:
         temp.unlink(missing_ok=True)

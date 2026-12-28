@@ -14,7 +14,7 @@ The app never changes anything on the solar equipment. The code enforces this, a
 
 ## What the dashboard may do
 
-- Its code never opens a connection to the PVS; a test checks every module it loads. The service hands it the live numbers and the connection test, and nothing in a web request can change what they do or where they connect.
+- Its code never opens a connection to the PVS; a test checks every module it loads. The service hands it the live numbers and the connection test, and a web request can change where they connect only by saving another PVS address in **Settings**. The PVS's password still goes only to a device that reports your PVS's serial number.
 - It reads the database over a read-only connection. The optional PG&E check also signs in to pge.com and saves PG&E's hourly data.
 - It can change three things: the drawing of your roof, in a file of its own; the settings in `.env` that are no secrets; and which version of Solar Monitor runs.
 - The **Settings** screen has a fixed list of variables that it may show and change, in `settings_page.py`. Passwords, sign-ins and the PVS's serial number are not on it: a request can neither read nor change them.

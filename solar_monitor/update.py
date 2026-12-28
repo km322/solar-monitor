@@ -391,6 +391,10 @@ class Updater:
         self.last = last
         write_private(self.data_dir / STATE_FILE, json.dumps(last).encode())
 
+    def busy(self) -> bool:
+        """Whether an update is running or has yet to prove itself, which a restart would disturb."""
+        return self.step is not None or self._unproven()
+
     def _unproven(self) -> bool:
         return self.last is not None and self.last["ok"] is None
 

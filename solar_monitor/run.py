@@ -173,17 +173,26 @@ def _alerts(
 
 
 def _settings_page(
-    args: argparse.Namespace, alerts: OutageAlerts | None, updater: update.Updater | None
+    args: argparse.Namespace, db_path: Path, alerts: OutageAlerts | None, updater: update.Updater | None
 ) -> SettingsPage | None:
     """The Settings screen. It only shows them in a container, whose ``.env`` is a copy."""
     if not _is_service(args):
         return None
-    editable = update.can_restart() and not system.in_container()
+    config = Path(args.config).absolute()
+
+    def check_start() -> None:
+        """Raise what would stop the app from starting with the settings as they are now."""
+        settings = load_settings(config)
+        resolve_timezone(settings.timezone)
+        _dashboard_port(args.port, settings.web_port)
+        Logger(settings, db_path)
+
     return SettingsPage(
-        Path(args.config).resolve().with_name(".env"),
-        editable,
+        config.with_name(".env"),
+        update.can_restart() and not system.in_container(),
         alerts,
-        busy=lambda: updater is not None and updater.step is not None,
+        busy=updater.busy if updater is not None else lambda: False,
+        check_start=check_start,
     )
 
 
@@ -397,7 +406,7 @@ def main(argv: list[str] | None = None) -> int:
             log.info("dashboard sign-in is on")
         live_feed = LiveFeed(lambda: logger.host, settings.serial) if logger is not None else None
         alerts = _alerts(settings, args, db_path, tz, home_url)
-        settings_page = _settings_page(args, alerts, updater)
+        settings_page = _settings_page(args, db_path, alerts, updater)
         pge_sync = _pge(settings, args, db_path, tz)
         if pge_sync is not None:
             stack.callback(pge_sync.close)

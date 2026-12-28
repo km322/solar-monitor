@@ -211,7 +211,7 @@ def update_env_file(path: Path, changes: dict[str, str]) -> None:
         lines[-1] += "\n"
     missing = dict(changes)
     for number, raw in enumerate(lines):
-        line = ENV_LINE.fullmatch(raw.rstrip("\r\n"))
+        line = ENV_LINE.fullmatch(raw.splitlines()[0])
         if line and line["key"] in changes:
             missing.pop(line["key"], None)
             comment = _split_comment(line["text"])[1]

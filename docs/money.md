@@ -6,7 +6,7 @@ These are estimates from your own solar meters. PG&E's meter and bill decide wha
 
 ## Turn it on
 
-1. Open `.env` and copy the `BILLING_*` values from your PG&E bill. The line above each one says where it is printed. The dashboard's [Settings screen](settings.md#the-settings-screen) has them too. You can write a value as the bill does: `01/2027`, `$1,234.50`, `ETOUC`, `NEM 2.0` or `PG&E`.
+1. Open `.env` and copy the `BILLING_*` values from your PG&E bill. The line above each one says where it is printed. The dashboard's [Settings screen](settings.md#the-settings-screen) has the same fields. You can write a value as the bill does: `01/2027`, `$1,234.50`, `ETOUC`, `NEM 2.0` or `PG&E`.
 2. For the true-up balance, also copy the `BILLING_SEED_*` values from your latest statement. They cover the months before Solar Monitor started.
 3. [Restart Solar Monitor](settings.md#use-a-changed-setting).
 

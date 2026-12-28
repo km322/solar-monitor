@@ -15,7 +15,16 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .alerts import OutageAlerts
-from .config import BILLING_FIELDS, SEED_FIELDS, SEED_REQUIRED, email_address, parse_env_file, update_env_file
+from .auth import write_private
+from .config import (
+    BILLING_FIELDS,
+    SEED_FIELDS,
+    SEED_REQUIRED,
+    SETTINGS_ERRORS,
+    email_address,
+    parse_env_file,
+    update_env_file,
+)
 from .discover import normalize_mac
 from .pvs import split_host
 
@@ -39,6 +48,7 @@ SECRET = (
     "PGE_ACCOUNT",
 )
 MAX_LENGTH = 100
+TEST_PAUSE_SECONDS = 60
 
 
 class Refused(ValueError):
@@ -52,14 +62,24 @@ class Refused(ValueError):
 class SettingsPage:
     """Reads and changes ``.env``. ``stop_app`` stops the app, which then starts again if ``restarting``.
 
-    ``busy`` says whether an update is running, which a restart would end.
+    ``busy`` says whether an update is not done yet, which a restart would disturb. ``check_start`` raises one
+    of ``SETTINGS_ERRORS`` if the app could not start with ``.env`` as it is.
     """
 
-    def __init__(self, path: Path, editable: bool, alerts: OutageAlerts | None, busy: Callable[[], bool]):
+    def __init__(
+        self,
+        path: Path,
+        editable: bool,
+        alerts: OutageAlerts | None,
+        busy: Callable[[], bool],
+        check_start: Callable[[], None],
+    ):
         self.path = path
         self.editable = editable
         self.alerts = alerts
         self.busy = busy
+        self.check_start = check_start
+        self.next_test = 0.0
         self.started = time.time()
         self.stop_app: Callable[[], None] = lambda: None
         self.restarting = False
@@ -80,7 +100,7 @@ class SettingsPage:
         if not self.editable:
             raise Refused("These settings can't be changed here.")
         if self.busy():
-            raise Refused("An update is running. Save again when it is done.")
+            raise Refused("An update is not quite done. Save again in a few minutes.")
         try:
             changes = json.loads(body)
         except (ValueError, RecursionError):
@@ -92,12 +112,23 @@ class SettingsPage:
         changes = {variable: " ".join(value.split()) for variable, value in changes.items()}
         if problems := self._problems(changes):
             raise Refused("Nothing was saved yet. Look at the marked fields.", problems)
-        if changes:
-            try:
+        self._write(changes)
+
+    def _write(self, changes: dict[str, str]) -> None:
+        """Change ``.env``, or leave it as it was if the app could not start with it.
+
+        That also finds a mistake somebody made in the file by hand, while the app still runs.
+        """
+        before = self.path.read_bytes() if self.path.exists() else b""
+        try:
+            if changes:
                 update_env_file(self.path, changes)
-            except ValueError as error:
-                raise Refused(f"Nothing was saved: {error}.") from None
-            log.info("changed in .env from the dashboard: %s", ", ".join(changes))
+            self.check_start()
+        except SETTINGS_ERRORS as error:
+            if changes:
+                write_private(self.path.resolve(), before)
+            raise Refused(f"Solar Monitor could not start with these settings: {error}.") from None
+        log.info("changed in .env from the dashboard: %s", ", ".join(changes) or "nothing")
 
     def _problems(self, changes: dict[str, str]) -> dict[str, str]:
         """What is wrong with the new values, by variable. An empty value is always fine by itself."""
@@ -121,8 +152,14 @@ class SettingsPage:
         return problems
 
     def test_email(self) -> dict:
-        """Send a test email, if email alerts are on. ``problem`` says what went wrong."""
-        return {"problem": self.alerts.test() if self.alerts else "Email alerts are off."}
+        """Send a test email, at most one a minute. ``problem`` says what went wrong."""
+        if self.alerts is None:
+            return {"problem": "Email alerts are off."}
+        now = time.monotonic()
+        if now < self.next_test:
+            return {"problem": "Wait a minute before the next test email."}
+        self.next_test = now + TEST_PAUSE_SECONDS
+        return {"problem": self.alerts.test()}
 
     def restart(self) -> None:
         """Start the app again with the new settings."""

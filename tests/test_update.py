@@ -277,7 +277,9 @@ class GitTests(UpdateTestCase):
         with self.running(NEWEST), mock.patch.object(update, "PROOF_SECONDS", 0.01):
             self.assertTrue(updater.starting())
             self.assertTrue(updater.status()["last"]["ok"])
+            self.assertTrue(updater.busy())
             updater.prove(threading.Event(), lambda: True)
+        self.assertFalse(updater.busy())
         self.assertIs(self.state()["ok"], True)
         self.assertFalse(self.stopped.is_set())
 

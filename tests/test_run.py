@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from solar_monitor import __version__, auth, billing, config, pge, run, store, system
 from solar_monitor.dev import simulate
 from solar_monitor.dev.mockpvs import MockPVS
+from solar_monitor.settings_page import Refused
 from tests.helpers import LA, Clock, clean_environment, closed_port, private_to_this_user
 
 START_TIMEOUT = 60
@@ -431,14 +432,37 @@ class ServiceOnlyTests(unittest.TestCase):
         for mode in ("demo", "mock", "trial", "no_logger"):
             args = argparse.Namespace(**{**off, mode: True})
             self.assertIsNone(run._alerts(settings, args, Path("x.db"), LA, ""), mode)
-            self.assertIsNone(run._settings_page(args, None, None), mode)
+            self.assertIsNone(run._settings_page(args, Path("x.db"), None, None), mode)
         args = argparse.Namespace(**off)
         with self.assertLogs("solar_monitor", level="INFO") as logs:
             self.assertIsNotNone(run._alerts(settings, args, Path("x.db"), LA, ""))
         self.assertNotIn("secret pw", "".join(logs.output))
         self.assertIsNone(run._alerts(config.Settings(), args, Path("x.db"), LA, ""))
         with mock.patch.object(system, "in_container", return_value=True):
-            self.assertFalse(run._settings_page(args, None, None).editable)
+            self.assertFalse(run._settings_page(args, Path("x.db"), None, None).editable)
+
+    def test_a_save_is_refused_where_the_next_start_would_fail(self):
+        """Also for a mistake that somebody made in ``.env`` or ``config.toml`` by hand."""
+        with tempfile.TemporaryDirectory() as tmp, clean_environment():
+            env_file, config_file = Path(tmp) / ".env", Path(tmp) / "config.toml"
+            args = argparse.Namespace(
+                demo=False, mock=False, trial=False, no_logger=False, config=str(config_file), port=None
+            )
+            page = run._settings_page(args, Path(tmp) / "x.db", None, None)
+            page.editable = True
+            for env, toml in (
+                ("PVS_SERIAL=12\n", ""),
+                ("PVS_MAC=nonsense\n", ""),
+                ("", "[site]\ntimezone = 'Nowhere'\n"),
+                ("", "nonsense"),
+            ):
+                with self.subTest(env=env, toml=toml):
+                    env_file.write_text(env)
+                    config_file.write_text(toml)
+                    for body in (b"{}", b'{"SOLAR_SITE_NAME": "Home"}'):
+                        with self.assertRaisesRegex(Refused, "could not start"):
+                            page.save(body)
+                        self.assertEqual(env_file.read_text(), env)
 
 
 class FakePge:

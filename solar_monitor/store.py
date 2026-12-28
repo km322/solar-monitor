@@ -113,7 +113,7 @@ class Version(NamedTuple):
 class Outage(NamedTuple):
     """A time without a good poll: from the last one before it to the first one after it, or to now.
 
-    ``error`` is what the last failed poll said, or None when no polls were recorded for most of it.
+    ``error`` is what the last failed poll said, or None when no polls were recorded for a long part of it.
     """
 
     start: int

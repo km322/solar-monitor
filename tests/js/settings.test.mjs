@@ -63,7 +63,8 @@ test("it shows the settings, and of a secret only whether it is set", async () =
   assert.ok(!control("PVS_SERIAL") && !control("GMAIL_APP_PASSWORD"));
 });
 
-test("a save sends only what changed, and says so once the server is back", async (t) => {
+test("a save sends only what changed, and loads the page again once the server is back", async (t) => {
+  const reloaded = t.mock.method(location, "reload");
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   await load();
   control("SOLAR_SITE_NAME").value = "New";
@@ -76,15 +77,13 @@ test("a save sends only what changed, and says so once the server is back", asyn
   request(URL).answer(ANSWER);
   await settle();
   assert.match(note(), /Restarting/);
+  assert.equal(reloaded.mock.callCount(), 0);
+  await settings.load();
+  assert.ok(!requested().includes(URL));
   await tick(t);
-  const back = { ...ANSWER, started: 2, values: withOthersEmpty({ SOLAR_SITE_NAME: "New" }) };
-  request(URL).answer(back);
+  request(URL).answer({ ...ANSWER, started: 2 });
   await settle();
-  request(URL).answer(back);
-  request("/api/now").fail();
-  await settle();
-  assert.match(note(), /Settings saved/);
-  assert.equal(control("SOLAR_SITE_NAME").value, "New");
+  assert.equal(reloaded.mock.callCount(), 1);
 });
 
 test("Save works without a change too, for one that was made in .env by hand", async () => {
@@ -101,9 +100,14 @@ test("a refused save marks the fields and keeps what was typed", async () => {
   assert.match(body().textContent, /invalid address/);
   assert.equal(control("PVS_HOST").getAttribute("aria-invalid"), "true");
   assert.equal(document.activeElement, control("PVS_HOST"));
+});
+
+test("the refresh each minute and coming back to the screen keep what was typed", async () => {
+  await load();
+  control("PVS_HOST").value = "192.168.1.6";
   await settings.load();
   assert.ok(!requested().includes(URL));
-  assert.equal(control("PVS_HOST").value, "nonsense");
+  assert.equal(control("PVS_HOST").value, "192.168.1.6");
 });
 
 test("a server that does not come back is reported", async (t) => {
@@ -125,9 +129,12 @@ test("where nothing can be changed there is no Save button", async () => {
   assert.match(body().textContent, /can't be changed here/);
 });
 
-test("the test email says how it went, and is only there while alerts are on", async () => {
+test("without alerts there is no button for a test email", async () => {
   await load({ ...ANSWER, alerts: false });
   assert.ok(!body().find("button", "Send a test email"));
+});
+
+test("the test email says how it went", async () => {
   await load();
   const button = body().find("button", "Send a test email");
   for (const [problem, words] of [[null, /Look in your inbox/], ["Gmail refused the sign-in.", /Gmail refused/]]) {

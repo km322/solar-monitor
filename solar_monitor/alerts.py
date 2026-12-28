@@ -30,7 +30,7 @@ CHECK_SECONDS = 600
 SERVER = "smtp.gmail.com"
 TIMEOUT_SECONDS = 30
 TOLD = "outage_emailed"
-"""The ``meta`` key with the start of the newest outage that has had its email."""
+"""The ``meta`` key with the time up to which every outage has had its email."""
 
 
 def send_email(login: tuple[str, str], subject: str, text: str) -> None:
@@ -84,6 +84,7 @@ class OutageAlerts:
         self.send = send
         self.clock = clock
         self.told: int | None = None
+        self.unsaved: int | None = None
         self.readable = int(clock())
 
     def test(self) -> str | None:
@@ -98,6 +99,8 @@ class OutageAlerts:
     def check(self) -> None:
         """Email about an outage that has had no email yet. If that fails, the next check tries again."""
         now = int(self.clock())
+        if self.unsaved is not None:
+            self._remember(self.unsaved)
         outage = self._next_outage(now)
         if outage is None:
             return
@@ -107,12 +110,13 @@ class OutageAlerts:
             log.warning("could not send the email about an outage; will try again: %s", error)
             return
         log.info("sent an email about the outage since %s", self._moment(outage.start))
-        self._remember(outage.start)
+        self._remember(outage.end - 1)
 
     def _next_outage(self, now: int) -> store.Outage | None:
         """The first outage that still needs an email. A database that can't be read is one too.
 
-        Without one, the last reading is less than ``OUTAGE_SECONDS`` old, so the next search starts there.
+        An outage starts at least ``OUTAGE_SECONDS`` ago, so ``told`` is never later than that: it can be when
+        the clock was ahead. Without an outage, the next search starts a little earlier than that.
         """
         try:
             with closing(store.connect(self.db_path)) as conn:
@@ -120,24 +124,26 @@ class OutageAlerts:
                 if told is None:
                     self._remember(now - OUTAGE_SECONDS)
                     return None
-                outage = store.next_outage(conn, int(told), now, OUTAGE_SECONDS)
-        except sqlite3.Error as error:
+                told = min(int(told), now - OUTAGE_SECONDS)
+                outage = store.next_outage(conn, told, now, OUTAGE_SECONDS)
+        except (OSError, sqlite3.Error) as error:
             log.warning("could not look for an outage: %s", error)
             if now - self.readable < OUTAGE_SECONDS or self.readable <= (self.told or 0):
                 return None
             return store.Outage(self.readable, now, f"the database can't be used ({error})")
         self.readable = now
         if outage is None:
-            self.told = max(int(told), now - 2 * OUTAGE_SECONDS)
+            self.told = max(told, now - 2 * OUTAGE_SECONDS)
         return outage
 
-    def _remember(self, start: int) -> None:
-        """Never email again about an outage up to ``start``, even if the database can't keep that."""
-        self.told = start
+    def _remember(self, told: int) -> None:
+        """Never email again about an outage up to ``told``. The next check tries again to save that."""
+        self.told = self.unsaved = told
         try:
             with closing(store.connect(self.db_path)) as conn, conn:
-                store.set_meta(conn, TOLD, str(start))
-        except sqlite3.Error as error:
+                store.set_meta(conn, TOLD, str(told))
+            self.unsaved = None
+        except (OSError, sqlite3.Error) as error:
             log.warning("could not note that an email was sent: %s", error)
 
     def _words(self, outage: store.Outage, now: int) -> tuple[str, str]:
@@ -153,7 +159,10 @@ class OutageAlerts:
                 f"Solar Monitor had no reading from your solar system from {since} "
                 f"to {self._moment(outage.end)}."
             )
-            silent = "It recorded nothing then: this computer was off or asleep, or the app did not run."
+            silent = (
+                "It recorded nothing for a long part of that: this computer was off or asleep, or Solar "
+                "Monitor did not run or could not save."
+            )
         paragraphs = [text, f"The last try failed: {outage.error}" if outage.error else silent]
         if self.home_url:
             paragraphs.append(f"To test the connection, open {self.home_url} and press Troubleshoot.")

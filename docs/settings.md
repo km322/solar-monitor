@@ -2,7 +2,7 @@
 
 Two files in the project folder hold the settings:
 
-- **`.env`** has everything private: the PVS's serial number and address, the dashboard's name and sign-in, your bill details, and the sign-ins for pge.com and Gmail. Git ignores this file, so it stays on your computer. Every setting is explained above its line.
+- **`.env`** has everything private: the PVS's serial number and address, the dashboard's name and sign-in, your bill details, and the sign-ins for pge.com and Gmail. Git ignores this file, so it stays on your computer. `.env.example` explains every setting.
 - **`config.toml`** has the time zone, the port and how often to read the PVS.
 
 ## The Settings screen
@@ -46,7 +46,7 @@ Solar Monitor can email you when it has had no reading for an hour: the PVS is u
 
 1. Turn on [2-Step Verification](https://myaccount.google.com/security) for your Google account. Work and school accounts often don't allow the next step, so use a personal one.
 2. Make an [app password](https://myaccount.google.com/apppasswords). Gmail refuses your normal password here.
-3. Fill in both in `.env`:
+3. Fill in both in `.env`. If you updated from an older version, add the two lines yourself:
    ```sh
    GMAIL_ADDRESS=
    GMAIL_APP_PASSWORD=
@@ -59,7 +59,7 @@ What to expect:
 - A computer that is off or asleep can't send anything, and neither can Solar Monitor when it doesn't start. You get the email about 10 minutes after it runs again, with the time it missed. The same goes for an outage of your internet connection.
 - If the test email says that Python can't check Gmail's certificate on a Mac, open **Applications**, then the Python folder, and double-click **Install Certificates.command**.
 
-To stop the emails, empty the Gmail address. Anyone who can read `.env` could send emails as you, so delete the app password in your Google account when you no longer use it.
+**Know what you store:** whoever has the app password can read your mail and send emails as you. It is only in `.env`, never on the dashboard. If that worries you, make a separate Gmail account for the alerts. To stop the emails, empty the Gmail address, and delete the app password in your Google account.
 
 ## The PVS's address
 

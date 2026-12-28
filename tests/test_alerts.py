@@ -136,8 +136,10 @@ class OutageTests(unittest.TestCase):
             self.check_until(NOON + 5 * HOUR)
         [(_, text)] = self.sent
         self.assertIn("the database can't be used (file is not a database)", text)
-        self.poll(NOON + 5 * MINUTE, NOON + 7 * HOUR)
+        self.poll(NOON + 5 * HOUR, NOON + 7 * HOUR)
         self.check_until(NOON + 7 * HOUR)
+        self.alerts = self.make()
+        self.alerts.check()
         self.assertEqual(len(self.sent), 1)
 
     def test_an_email_is_sent_once_even_if_the_database_is_read_only(self):
@@ -147,6 +149,17 @@ class OutageTests(unittest.TestCase):
             self.assertLogs("solar_monitor.alerts", level="WARNING"),
         ):
             self.check_until(NOON + 5 * HOUR)
+        self.check_until(NOON + 5 * HOUR + CHECK_SECONDS)
+        self.alerts = self.make()
+        self.check_until(NOON + 6 * HOUR)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_a_clock_that_was_ahead_hides_no_outage(self):
+        with closing(store.connect(self.db)) as conn, conn:
+            store.set_meta(conn, alerts.TOLD, str(NOON + 30 * 86400))
+        self.alerts = self.make()
+        self.poll(NOON + 5 * MINUTE, NOON + 2 * HOUR, UNREACHABLE)
+        self.check_until(NOON + 2 * HOUR)
         self.assertEqual(len(self.sent), 1)
 
     def test_an_outage_from_before_the_alerts_were_turned_on_is_no_news(self):

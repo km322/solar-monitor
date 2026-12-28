@@ -38,7 +38,7 @@ class SettingsPageTests(unittest.TestCase):
         self.page = self.make()
 
     def make(self, editable=True, alerts=None) -> SettingsPage:
-        return SettingsPage(self.path, editable, alerts, busy=lambda: self.busy)
+        return SettingsPage(self.path, editable, alerts, busy=lambda: self.busy, check_start=lambda: None)
 
     def save(self, **changes):
         self.page.save(json.dumps(changes).encode())
@@ -104,6 +104,16 @@ class SettingsPageTests(unittest.TestCase):
                 self.assertEqual(after.pop("SOLAR_SITE_NAME"), " ".join(value.split()))
                 self.assertEqual(after, {k: v for k, v in before.items() if k != "SOLAR_SITE_NAME"})
 
+    def test_a_strange_line_end_does_not_hide_a_setting(self):
+        """The file is read with ``splitlines``, so a line can end with more than a line feed."""
+        for end in ("\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"):
+            with self.subTest(end=end):
+                self.path.write_bytes(f"SOLAR_SITE_NAME=Old{end}PVS_HOST=a.local\n".encode())
+                self.save(SOLAR_SITE_NAME="New")
+                self.assertEqual(
+                    self.path.read_bytes().decode(), f"SOLAR_SITE_NAME=New{end}PVS_HOST=a.local\n"
+                )
+
     def test_a_value_that_the_file_cannot_hold_is_refused(self):
         self.assertIn("mix of quotes", str(self.refused(SOLAR_SITE_NAME="""Bobs' "Solar" #1""")))
 
@@ -148,7 +158,7 @@ class SettingsPageTests(unittest.TestCase):
 
     def test_nothing_is_saved_during_an_update_or_where_the_app_cannot_restart(self):
         self.busy = True
-        self.assertIn("update is running", str(self.refused(SOLAR_SITE_NAME="Home")))
+        self.assertIn("update is not quite done", str(self.refused(SOLAR_SITE_NAME="Home")))
         self.busy = False
         self.page = self.make(editable=False)
         self.refused(SOLAR_SITE_NAME="Home")
@@ -158,7 +168,10 @@ class SettingsPageTests(unittest.TestCase):
         self.assertEqual(self.page.test_email(), {"problem": "Email alerts are off."})
         alerts = mock.Mock()
         alerts.test.return_value = None
-        self.assertEqual(self.make(alerts=alerts).test_email(), {"problem": None})
+        page = self.make(alerts=alerts)
+        self.assertEqual(page.test_email(), {"problem": None})
+        self.assertIn("Wait a minute", page.test_email()["problem"])
+        alerts.test.assert_called_once()
 
 
 if __name__ == "__main__":
