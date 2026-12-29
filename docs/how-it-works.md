@@ -30,7 +30,7 @@ Everything stays on your computer. Git ignores all of these:
 
 | Place | What it has |
 |---|---|
-| `.env` | Your private settings |
+| `.env` | Your private settings. The passwords in it can be [protected](passwords.md). |
 | `data/solar.db` | The history. The PVS's raw answers are kept for 30 days, so that readings can be worked out again if a firmware update changes their meaning. |
 | `data/solar.before-update.db` | A copy of the history from just before the last update |
 | `data/update.json` | Which update ran last, and how it ended |
@@ -65,6 +65,7 @@ The last command needs Node.js 22 or newer. The Python tests that run the page's
 |---|---|
 | `pvs.py`, `discover.py` | The read-only PVS client and its request check; finding the PVS on the network |
 | `config.py`, `system.py` | Settings and time zone; everything that differs between macOS, Linux and Windows |
+| `vault.py`, `passwords.py` | Protecting a secret with the Keychain, `systemd-creds` or DPAPI; the command that does it for `.env` |
 | `run.py`, `check.py` | The service; the connection test, also behind **Troubleshoot** |
 | `logger.py`, `store.py` | The loop that reads the PVS; the database |
 | `live.py` | The live numbers on Home |

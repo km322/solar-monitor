@@ -2,7 +2,7 @@
 
 Two files in the project folder hold the settings:
 
-- **`.env`** has everything private: the PVS's serial number and address, the dashboard's name and sign-in, your bill details, and the sign-ins for pge.com and Gmail. Git ignores this file, so it stays on your computer. `.env.example` explains every setting.
+- **`.env`** has everything private: the PVS's serial number and address, the dashboard's name and sign-in, your bill details, and the sign-ins for pge.com and Gmail. Git ignores this file, so it stays on your computer. [One command](passwords.md) protects the passwords in it. `.env.example` explains every setting.
 - **`config.toml`** has the time zone, the port and how often to read the PVS.
 
 ## The Settings screen
@@ -64,7 +64,7 @@ What to expect:
 - A computer that is off or asleep can't send anything, and neither can Solar Monitor when it doesn't start. You get the email about 10 minutes after it runs again, with the time it missed. The same goes for an outage of your internet connection.
 - If the test email says that Python can't check Gmail's certificate on a Mac, open **Applications**, then the Python folder, and double-click **Install Certificates.command**.
 
-**Know what you store:** whoever has the app password can read your mail and send emails as you. It is only in `.env`, never on the dashboard. If that worries you, make a separate Gmail account for the alerts. To stop the emails, empty the Gmail address, and delete the app password in your Google account.
+**Know what you store:** whoever has the app password can read your mail and send emails as you. It is only in `.env`, never on the dashboard, and you can [protect it](passwords.md) there. If that worries you, make a separate Gmail account for the alerts. To stop the emails, empty the Gmail address, and delete the app password in your Google account.
 
 ## The PVS's address
 

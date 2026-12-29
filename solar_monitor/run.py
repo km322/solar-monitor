@@ -146,6 +146,7 @@ def _pge(settings: Settings, args: argparse.Namespace, db_path: Path, tz: ZoneIn
         lambda: pge.OpowerClient(*settings.pge_login, settings.pge_account),
         auto=not args.mock,
         problem=problem,
+        protect=settings.pge_protected,
     )
 
 

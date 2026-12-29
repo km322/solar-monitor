@@ -92,6 +92,7 @@ On an iPhone or iPad, tap **Share > Add to Home Screen** to open it like an app.
 
 - [Show the panels on your roof](roof.md)
 - [Turn on a sign-in](settings.md#sign-in) and other settings
+- [Protect your passwords](passwords.md)
 - [Turn on the money estimates](money.md)
 - [Check the readings against PG&E's meter](pge-check.md)
 - [Update, back up and fix problems](maintenance.md)

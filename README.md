@@ -109,6 +109,7 @@ The Mac version has been in use the longest; the others are new. If a step doesn
 ## More guides
 
 - [Settings](docs/settings.md): the Settings screen, email alerts, sign-in, the PVS's address, time zone and port
+- [Protect your passwords](docs/passwords.md), so that they are not in a file as plain text
 - [Panels on your roof](docs/roof.md)
 - [Replay a day](docs/replay.md)
 - [Money estimates](docs/money.md)

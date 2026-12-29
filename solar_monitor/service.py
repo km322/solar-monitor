@@ -46,7 +46,7 @@ def install() -> int:
     if sys.platform == "darwin":
         return backend.install()
     try:
-        port = load_settings().web_port
+        port = load_settings(reveal=False).web_port
     except SETTINGS_ERRORS as exc:
         print(f"The settings are not valid ({exc}); fix config.toml or .env, then run this again.")
         return 1
@@ -108,7 +108,7 @@ def status() -> int:
     for hint in found.hints:
         print(hint)
     try:
-        settings = load_settings()
+        settings = load_settings(reveal=False)
     except SETTINGS_ERRORS as exc:
         print(f"The settings are not valid ({exc}); fix config.toml or .env.")
         return 1

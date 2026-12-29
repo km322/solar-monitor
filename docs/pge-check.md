@@ -78,4 +78,4 @@ Once PG&E has published those hours, the dashboard uses them to share the outage
 
 ## Your PG&E password
 
-It is stored only in `.env`. After the code, PG&E also hands back a sign-in token, which is saved in `data/solar.pge-login.json` for only your user to read. Never share either one. Delete that file to make PG&E ask for a code again.
+It is stored only in `.env`. After the code, PG&E also hands back a sign-in token, which is saved in `data/solar.pge-login.json` for only your user to read. Never share either one. [One command](passwords.md) protects both, so that a copy of the files gives nothing away. Delete that file to make PG&E ask for a code again.

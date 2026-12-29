@@ -13,6 +13,7 @@ from unittest import mock
 from zoneinfo import ZoneInfo
 
 from solar_monitor import store
+from solar_monitor.config import SIGN_INS
 from solar_monitor.energy import midnight
 
 LA = ZoneInfo("America/Los_Angeles")
@@ -29,13 +30,9 @@ ENVIRONMENT_SETTINGS = (
     "SOLAR_DATA_DIR",
     "SOLAR_IN_DOCKER",
     "TZ",
-    "DASHBOARD_USERNAME",
-    "DASHBOARD_PASSWORD",
-    "PGE_USERNAME",
-    "PGE_PASSWORD",
     "PGE_ACCOUNT",
     "GMAIL_ADDRESS",
-    "GMAIL_APP_PASSWORD",
+    *SIGN_INS,
 )
 
 

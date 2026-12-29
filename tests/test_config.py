@@ -5,10 +5,12 @@ import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
+from unittest import mock
 
-from solar_monitor import config
+from solar_monitor import config, vault
 from solar_monitor.config import (
     MAX_POLL_SECONDS,
+    SIGN_INS,
     Settings,
     billing_from_env,
     load_settings,
@@ -107,6 +109,26 @@ class ConfigTests(ConfigTestCase):
         self.write(".env", "PGE_USERNAME=me@example.com\nPGE_PASSWORD=from-file\n")
         os.environ["PGE_PASSWORD"] = "from-env"
         self.assertEqual(load_settings(self.dir / "config.toml").pge_login, ("me@example.com", "from-env"))
+
+    def test_unreadable_sign_ins_turn_their_features_off_but_never_open_the_dashboard(
+        self,
+    ):
+        self.write(
+            ".env",
+            "PVS_SERIAL=ZT01234Z9999\nGMAIL_ADDRESS=me@gmail.com\n"
+            + "".join(f"{name}=protected:x\n" for name in SIGN_INS),
+        )
+        with (
+            mock.patch.object(vault, "reveal", side_effect=vault.VaultError("another computer")),
+            self.assertLogs("solar_monitor.config", level="WARNING") as logs,
+        ):
+            first, second = (load_settings(self.dir / "config.toml") for _ in range(2))
+        self.assertEqual(first.serial, "ZT01234Z9999")
+        self.assertEqual((first.pge_login, first.gmail_login), (None, None))
+        self.assertTrue(all(first.dashboard_login))
+        self.assertNotEqual(first.dashboard_login, second.dashboard_login)
+        for name in SIGN_INS:
+            self.assertIn(f"can't read {name} in .env (another computer)", "\n".join(logs.output))
 
     def test_environment_overrides_dotenv(self):
         self.write(".env", "PVS_SERIAL=FROMFILE\n")

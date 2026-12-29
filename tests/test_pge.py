@@ -22,7 +22,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from solar_monitor import api, billing, pge, pge_sync, store
+from solar_monitor import api, billing, pge, pge_sync, store, vault
 from solar_monitor.api import pge_view
 from solar_monitor.dev import simulate
 from solar_monitor.energy import midnight
@@ -777,6 +777,38 @@ class PgeSyncTests(unittest.TestCase):
         demo = PgeSync(self.dir / "demo.db", LA, self.script.client)
         self.assertEqual(demo.login_file, self.dir / "demo.pge-login.json")
 
+    def test_protected_login_data_is_never_in_the_file_as_it_is(self):
+        path = self.dir / "solar.pge-login.json"
+        kept = {}
+
+        def protect(name, secret):
+            kept[name] = secret
+            return "protected:x"
+
+        with (
+            mock.patch.object(vault, "protect", protect),
+            mock.patch.object(
+                vault, "reveal", lambda name, text: kept[name] if text == "protected:x" else text
+            ),
+        ):
+            self.save_login_data()
+            for _ in range(2):
+                self.assertEqual(self.make(protect=True).sync()["state"], "idle")
+                self.assertEqual(path.read_text(), "protected:x")
+            path.unlink()
+            self.sign_in(self.make(protect=True))
+        self.assertEqual(path.read_text(), "protected:x")
+        self.assertEqual(kept, {"solar.pge-login.json": '{"token": "t1"}'})
+
+    def test_login_data_that_cannot_be_protected_is_not_saved(self):
+        with (
+            mock.patch.object(vault, "protect", side_effect=vault.VaultError("locked")),
+            self.assertLogs("solar_monitor.pge", "WARNING") as logs,
+        ):
+            self.sign_in(self.make(protect=True))
+        self.assertIn("(locked); PG&E may ask for a code next time", logs.output[0])
+        self.assertFalse((self.dir / "solar.pge-login.json").exists())
+
     def test_an_unreadable_login_data_file_is_ignored(self):
         path = self.dir / "solar.pge-login.json"
         for text in ("not json", "[1, 2]", "\udcff"):
@@ -833,7 +865,7 @@ class PgeSyncTests(unittest.TestCase):
             self.assertLogs("solar_monitor.pge", "WARNING") as logs,
         ):
             status = self.sign_in(self.make())
-        self.assertIn("(No space left on device); PG&E will ask for a code next time", logs.output[0])
+        self.assertIn("(No space left on device); PG&E may ask for a code next time", logs.output[0])
         self.assertEqual((status["last_error"], len(self.stored())), (None, 1))
 
     def test_a_damaged_status_in_the_database_counts_as_none(self):

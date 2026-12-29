@@ -21,6 +21,7 @@ from .config import (
     SEED_FIELDS,
     SEED_REQUIRED,
     SETTINGS_ERRORS,
+    SIGN_INS,
     email_address,
     parse_env_file,
     update_env_file,
@@ -38,15 +39,7 @@ EDITABLE: dict[str, Callable[[str], object]] = {
     **{variable: convert for variable, (_, convert) in {**BILLING_FIELDS, **SEED_FIELDS}.items()},
 }
 """Each variable with what raises a ValueError for a value that can't be right."""
-SECRET = (
-    "PVS_SERIAL",
-    "DASHBOARD_USERNAME",
-    "DASHBOARD_PASSWORD",
-    "GMAIL_APP_PASSWORD",
-    "PGE_USERNAME",
-    "PGE_PASSWORD",
-    "PGE_ACCOUNT",
-)
+SECRET = ("PVS_SERIAL", "PGE_ACCOUNT", *SIGN_INS)
 MAX_LENGTH = 100
 TEST_PAUSE_SECONDS = 60
 

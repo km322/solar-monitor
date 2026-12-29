@@ -61,7 +61,7 @@ docker compose cp solar:/data/roof.json "$HOME/roof.json"
 
 The history and the settings move between all systems except the ESP32 board, for example from a Mac to a Raspberry Pi.
 
-1. On the new computer, follow its [install guide](../README.md#install-it) up to and including the connection test. Instead of making a new `.env`, copy your old one into the `solar-monitor` folder (on a Mac, **Cmd+Shift+.** shows it in Finder). For Docker, also add your time zone to it, for example `TZ=America/Los_Angeles`.
+1. On the new computer, follow its [install guide](../README.md#install-it) up to and including the connection test. Instead of making a new `.env`, copy your old one into the `solar-monitor` folder (on a Mac, **Cmd+Shift+.** shows it in Finder). Type [protected passwords](passwords.md) into it again, because only the old computer can read them. For Docker, also add your time zone to it, for example `TZ=America/Los_Angeles`.
 2. On the old computer, [make a backup](#back-up). Copy it to the new computer's home folder, with `roof.json` if you have one.
 3. On the new computer, put the backup in place. If there is a `data` folder already, skip the first line, and without a roof drawing the last one:
    ```sh

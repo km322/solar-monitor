@@ -41,11 +41,13 @@ TIMEZONE_FILE = Path("/etc/timezone")
 UNSET_TIME_ZONES = ("", "UTC", "Etc/UTC")
 
 
-def run_hidden(command: Sequence[str], encoding: str = "utf-8", **options) -> subprocess.CompletedProcess:
-    """Run a command that can't wait for an answer; on Windows it gets a hidden console of its own."""
+def run_hidden(
+    command: Sequence[str], encoding: str = "utf-8", input: str = "", **options
+) -> subprocess.CompletedProcess:
+    """Run a command that gets no more than ``input``; on Windows it gets a hidden console of its own."""
     return subprocess.run(
         command,
-        stdin=subprocess.DEVNULL,
+        input=input,
         capture_output=True,
         encoding=encoding,
         errors="replace",
@@ -268,6 +270,18 @@ def background_tip() -> str:
     return (
         "If the test passes in a terminal (python3 -m solar_monitor.check) but the service fails, restart "
         "the computer. If it still fails, check that no firewall there blocks it from the home network."
+    )
+
+
+def vault_hint() -> str:
+    """What to try when ``vault`` can't protect or read a password."""
+    if MACOS:
+        return "Run this in Terminal on the Mac itself: its Keychain is locked for a connection over SSH."
+    if WINDOWS:
+        return "Restart the computer, then try again."
+    return (
+        "This needs systemd 256 or newer, which Debian 13, Raspberry Pi OS (Trixie), Ubuntu 26.04 and "
+        "Fedora have. With an older one they stay in .env, which only you can read after  chmod 600 .env"
     )
 
 

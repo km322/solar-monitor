@@ -6,8 +6,8 @@ unless it is a full one and the other is not.
 
 PG&E sometimes wants a one-time code. The sign-in then stays open while the person chooses where PG&E
 sends it (state ``choose``) and types it in (state ``code``). What PG&E hands back for the code, the login
-data, skips it for months. It is saved next to the database in a file only this user can read. The
-password and the code are never logged or saved.
+data, skips it for months. It is saved next to the database in a file only this user can read, and with
+``protect`` also protected by ``vault``. The password and the code are never logged or saved.
 
 The daily pull never asks for a code, which would send texts nobody expects: it stops and sets
 ``needs_code``. After ``AUTH_PAUSE_AFTER`` rejections of the password in a row it stops too
@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from . import store, system
+from . import store, system, vault
 from .api.pge_view import first_day_checked
 from .auth import write_private
 from .pge import LoginRejected, NeedsCode, PgeUnavailable
@@ -79,7 +79,8 @@ class PgeSync:
     """PG&E pulls and their sign-in steps, safe to call from any thread.
 
     ``make_client`` makes a client for each sign-in. ``auto`` turns on the daily pull, and ``problem``
-    (opower missing) turns every pull off. ``timeout`` is in seconds for a whole operation.
+    (opower missing) turns every pull off. ``timeout`` is in seconds for a whole operation. ``protect``
+    saves the login data protected by ``vault``.
     """
 
     def __init__(
@@ -91,6 +92,7 @@ class PgeSync:
         auto: bool = False,
         problem: str | None = None,
         timeout: float = OPERATION_TIMEOUT,
+        protect: bool = False,
     ):
         self.db_path = Path(db_path)
         self.tz = tz
@@ -99,6 +101,7 @@ class PgeSync:
         self.auto = auto
         self.problem = problem
         self.timeout = timeout
+        self.protect = protect
         self.login_file = self.db_path.with_name(self.db_path.stem + LOGIN_SUFFIX)
         self._lock = threading.Lock()
         self._loop_lock = threading.Lock()
@@ -414,23 +417,34 @@ class PgeSync:
                 log.warning("PG&E: could not save the pull status (%s)", exc)
 
     def _load_login_data(self) -> dict | None:
-        """The saved login data, or None when missing or unreadable: PG&E then asks for a code."""
+        """The saved login data, or None when missing or unreadable: PG&E then asks for a code.
+
+        With ``protect``, login data from before that is saved again, protected.
+        """
         try:
-            data = json.loads(self.login_file.read_text(encoding="utf-8"))
+            text = self.login_file.read_text(encoding="utf-8")
+            data = json.loads(vault.reveal(self.login_file.name, text))
         except FileNotFoundError:
             return None
         except (OSError, ValueError) as exc:
-            log.warning("PG&E: ignoring the unreadable %s (%s)", self.login_file.name, type(exc).__name__)
+            log.warning("PG&E: ignoring the unreadable %s (%s)", self.login_file.name, exc)
             return None
-        return data if isinstance(data, dict) else None
+        if not isinstance(data, dict):
+            return None
+        if self.protect and not vault.is_protected(text):
+            self._save_login_data(data)
+        return data
 
     def _save_login_data(self, data: dict) -> None:
         """Keep the login data where only this user can read it."""
+        text = json.dumps(data)
         try:
-            write_private(self.login_file, json.dumps(data).encode())
+            if self.protect:
+                text = vault.protect(self.login_file.name, text)
+            write_private(self.login_file, text.encode())
         except OSError as exc:
             log.warning(
-                "PG&E: could not save the sign-in to %s (%s); PG&E will ask for a code next time",
+                "PG&E: could not save the sign-in to %s (%s); PG&E may ask for a code next time",
                 self.login_file.name,
                 exc.strerror or exc,
             )

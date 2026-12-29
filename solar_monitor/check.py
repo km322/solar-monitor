@@ -584,7 +584,7 @@ def main(argv: list[str] | None = None) -> int:
 
     practice = args.mock or args.mock_night
     try:
-        settings = load_settings(Path(args.config))
+        settings = load_settings(Path(args.config), reveal=False)
     except SETTINGS_ERRORS as exc:
         print(f"The settings are not valid ({exc}); fix config.toml or .env.")
         return 1

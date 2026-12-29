@@ -2,6 +2,7 @@
 
 Whatever could identify the household (the PVS, the site name, the sign-ins and the bill) comes only from
 the environment, which wins, or from ``.env``, which git ignores. ``.env.example`` explains each variable.
+The sign-ins in ``.env`` can be protected by ``vault``.
 ``config.toml`` is committed to git, so private values in it are ignored with a warning.
 """
 
@@ -11,6 +12,7 @@ import logging
 import math
 import os
 import re
+import secrets
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -18,7 +20,7 @@ from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from . import system
+from . import system, vault
 from .auth import write_private
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -26,6 +28,14 @@ DEFAULT_CONFIG = PROJECT_ROOT / "config.toml"
 PRIVATE_TOML_KEYS = {"pvs": ("host", "serial", "mac"), "site": ("name", "data_dir")}
 ENV_LINE = re.compile(r"\s*(?:export\s+)?(?P<key>[^\s#=][^=]*?)\s*=\s*(?P<text>.*)")
 TARIFF_DIR = Path(__file__).resolve().parent / "tariffs"
+SIGN_INS = (
+    "DASHBOARD_USERNAME",
+    "DASHBOARD_PASSWORD",
+    "GMAIL_APP_PASSWORD",
+    "PGE_USERNAME",
+    "PGE_PASSWORD",
+)
+"""The variables that ``passwords`` protects."""
 SETTINGS_ERRORS = (AttributeError, OSError, TypeError, ValueError, ZoneInfoNotFoundError)
 MIN_POLL_SECONDS = 300
 MAX_POLL_SECONDS = 600
@@ -161,7 +171,8 @@ log = logging.getLogger("solar_monitor.config")
 class Settings:
     """All settings. ``timezone`` (an IANA name) and ``hostname`` are None for this computer's own.
 
-    The sign-ins are left out of the ``repr``, so that they never end up in a log.
+    The sign-ins are left out of the ``repr``, so that they never end up in a log. ``pge_protected`` says
+    whether pge.com's is protected in ``.env``, so that the login data PG&E hands back has to be too.
     """
 
     host: str | None = None
@@ -178,6 +189,7 @@ class Settings:
     dashboard_login: tuple[str, str] | None = field(default=None, repr=False)
     pge_login: tuple[str, str] | None = field(default=None, repr=False)
     pge_account: str | None = None
+    pge_protected: bool = False
     gmail_login: tuple[str, str] | None = field(default=None, repr=False)
 
 
@@ -230,9 +242,15 @@ def _quoted(value: str, comment: str = "") -> str:
     raise ValueError(f"{value!r} has a mix of quotes and # that .env can't hold")
 
 
-def load_settings(path: Path = DEFAULT_CONFIG) -> Settings:
-    """The settings from the environment, ``config.toml`` at ``path`` and the ``.env`` next to it."""
+def load_settings(path: Path = DEFAULT_CONFIG, reveal: bool = True) -> Settings:
+    """The settings from the environment, ``config.toml`` at ``path`` and the ``.env`` next to it.
+
+    Without ``reveal``, protected sign-ins stay as they are, for a caller that doesn't use them.
+    """
     env = {**parse_env_file(path.parent / ".env"), **os.environ}
+    pge_protected = vault.is_protected(env.get("PGE_PASSWORD", ""))
+    if reveal:
+        env.update(_sign_ins(env))
 
     data: dict = {}
     if path.exists():
@@ -271,8 +289,24 @@ def load_settings(path: Path = DEFAULT_CONFIG) -> Settings:
         dashboard_login=_login_from_env(env, "DASHBOARD_USERNAME", "DASHBOARD_PASSWORD", "dashboard sign-in"),
         pge_login=_login_from_env(env, "PGE_USERNAME", "PGE_PASSWORD", "the PG&E check"),
         pge_account=(env.get("PGE_ACCOUNT") or "").strip() or None,
+        pge_protected=pge_protected,
         gmail_login=_gmail_login(env),
     )
+
+
+def _sign_ins(env: dict[str, str]) -> dict[str, str]:
+    """The ``SIGN_INS`` in plain text. One that this computer can't read counts as empty, with a warning.
+
+    The dashboard's gets a random value instead: an empty one would open the dashboard to everyone.
+    """
+    values = {}
+    for name in SIGN_INS:
+        try:
+            values[name] = vault.reveal(name, env.get(name, ""))
+        except vault.VaultError as exc:
+            log.warning("this computer can't read %s in .env (%s); see docs/passwords.md", name, exc)
+            values[name] = secrets.token_hex() if name.startswith("DASHBOARD_") else ""
+    return values
 
 
 def _login_from_env(env: dict[str, str], name: str, secret: str, feature: str) -> tuple[str, str] | None:
