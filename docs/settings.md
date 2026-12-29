@@ -45,7 +45,7 @@ Tick **Stay signed in for a week** to stay signed in on that phone or computer f
 Solar Monitor can send you an email, from your own Gmail address to itself, about two things:
 
 - **An outage:** there has been no reading for an hour. The PVS is unreachable or refuses the login, or this computer can't save the readings.
-- **A panel that stopped working:** it made no power in the last 8 hours of sun, while at least half of the panels did. Nights and dark days don't count, so the email usually comes the next day. It has the panel's number on the Panels screen, its serial number and when it last made power.
+- **A panel that stopped working:** it reported no power in the last 8 hours of sun, while at least half of the panels did. Nights and dark days don't count, so the email usually comes the next day. It has the panel's number on the Panels screen, its serial number and when it last reported power.
 
 1. Turn on [2-Step Verification](https://myaccount.google.com/security) for your Google account. Work and school accounts often don't allow the next step, so use a personal one.
 2. Make an [app password](https://myaccount.google.com/apppasswords). Gmail refuses your normal password here.
@@ -58,7 +58,9 @@ Solar Monitor can send you an email, from your own Gmail address to itself, abou
 
 What to expect:
 
-- One email for each outage, 60 to 70 minutes after the last reading, and one for each stopped panel. The PVS's restart every night is too short for one. There is no email when something works again.
+- One email for each outage, 60 to 70 minutes after the last reading. The PVS's restart every night is too short for one.
+- One email when a panel stops. Panels that stop together share it, and one that comes and goes gets no email each day.
+- No email when something works again.
 - A computer that is off or asleep can't send anything, and neither can Solar Monitor when it doesn't start. You get the email about 10 minutes after it runs again, with the time it missed. The same goes for an outage of your internet connection.
 - If the test email says that Python can't check Gmail's certificate on a Mac, open **Applications**, then the Python folder, and double-click **Install Certificates.command**.
 

@@ -86,7 +86,8 @@ test("a save sends only what changed, and loads the page again once the server i
   assert.equal(reloaded.mock.callCount(), 1);
 });
 
-test("Save works without a change too, for one that was made in .env by hand", async () => {
+test("Save works without a change too, for one that was made in .env by hand", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   await load();
   assert.deepEqual(await save({}), {});
   assert.match(note(), /Restarting/);

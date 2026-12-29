@@ -396,7 +396,7 @@ def panel_hours(conn: sqlite3.Connection, start: int, above_kw: float) -> defaul
     """The hours since ``start``, counted from 1970, in which each panel made more than ``above_kw``."""
     hours = defaultdict(set)
     for sn, hour in conn.execute(
-        "SELECT DISTINCT sn, msmt / 3600 FROM panel_readings WHERE msmt >= ? AND p_kw > ?", (start, above_kw)
+        "SELECT sn, msmt / 3600 FROM panel_readings WHERE msmt >= ? AND p_kw > ?", (start, above_kw)
     ):
         hours[sn].add(hour)
     return hours

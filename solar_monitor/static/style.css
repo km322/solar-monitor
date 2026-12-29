@@ -166,9 +166,6 @@ a { color: inherit; }
   .tabs a { flex: 1; min-width: 0; padding: 0 8px; gap: 6px; }
   .top-btn { min-height: 44px; }
   .settings-btn { width: 44px; }
-  .signout-btn { padding: 0 14px 0 11px; }
-}
-@media (max-width: 380px) {
   .signout-btn { width: 44px; padding: 0; }
   .signout-btn span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 }

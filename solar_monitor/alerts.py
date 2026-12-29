@@ -4,8 +4,8 @@ An outage is ``OUTAGE_SECONDS`` without a reading. The PVS restarts every night,
 that. An outage that nobody could be told about while it lasted, because the computer or its internet
 connection was off, gets its email afterwards.
 
-A panel has stopped when it made no power in the last ``STOPPED_HOURS`` hours of sun, the hours in which at
-least half of the panels did. So nights, dark days and a computer that was off don't count.
+A panel has stopped when it reported no power in the last ``STOPPED_HOURS`` hours of sun, the hours in which
+at least half of the panels did. So nights, dark days and a computer that was off don't count.
 
 Both are read from the database, not from the logger, so that a logger that hangs is noticed too. There is no
 email to say that something works again.
@@ -20,10 +20,11 @@ import sqlite3
 import ssl
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from contextlib import closing
 from datetime import datetime
 from email.message import EmailMessage
+from itertools import chain
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -40,7 +41,7 @@ TIMEOUT_SECONDS = 30
 TOLD_OUTAGES = "outage_emailed"
 """The ``meta`` key with the time up to which every outage has had its email."""
 STOPPED_HOURS = 8
-STOPPED_LOOKBACK_SECONDS = 3 * 86400
+STOPPED_LOOKBACK_SECONDS = 7 * 86400
 TOLD_PANELS = "stopped_panels_emailed"
 """The ``meta`` key with the serials of the stopped panels that have had their email."""
 
@@ -74,12 +75,11 @@ def _why_not_sent(error: OSError) -> str:
     return f"Could not send it through Gmail. Check the internet connection. {system.log_name()} says more."
 
 
-def _stopped(hours: dict[str, set[int]], panels: Iterable[str]) -> set[str]:
-    """The ``panels`` that made no power in the last hours of sun, from the ``hours`` in which each did."""
-    panels = set(panels)
-    working = Counter(hour for sn in panels for hour in hours[sn])
-    sunny = sorted(hour for hour, count in working.items() if count * 2 >= len(panels))[-STOPPED_HOURS:]
-    return {sn for sn in panels if hours[sn].isdisjoint(sunny)} if len(sunny) == STOPPED_HOURS else set()
+def _last_sun(panels: list[set[int]]) -> set[int]:
+    """The last ``STOPPED_HOURS`` hours of sun, from the hours in which each panel made power, or none yet."""
+    working = Counter(chain.from_iterable(panels))
+    sunny = sorted(hour for hour, count in working.items() if count * 2 >= len(panels))
+    return set(sunny[-STOPPED_HOURS:]) if len(sunny) >= STOPPED_HOURS else set()
 
 
 class Alerts:
@@ -166,8 +166,8 @@ class Alerts:
     def _stopped_panels(self, now: int) -> list[tuple[int, str, int | None]]:
         """The stopped panels that still need an email: the number, the serial and when it last made power.
 
-        It also saves ``told_panels``. A panel stays in it until it has worked for ``STOPPED_HOURS`` hours, so
-        that one that comes and goes is not an email a day.
+        It also saves ``told_panels``. A panel stays in it until it has worked in each of the last hours of
+        sun, so that one that comes and goes is not an email a day.
         """
         try:
             with closing(store.connect(self.db_path)) as conn, conn:
@@ -176,21 +176,28 @@ class Alerts:
                     told = set(json.loads(store.get_meta(conn, TOLD_PANELS) or "[]"))
                 numbers = panel_numbers(conn)
                 hours = store.panel_hours(conn, now - STOPPED_LOOKBACK_SECONDS, IDLE_KW)
-                stopped = _stopped(hours, numbers)
-                told = {sn for sn in told if sn in stopped or len(hours[sn]) < STOPPED_HOURS}
+                sun = _last_sun([hours[sn] for sn in numbers])
+                if not sun:
+                    return []
+                told = {sn for sn in told if sun - hours[sn]}
                 store.set_meta(conn, TOLD_PANELS, json.dumps(sorted(told)))
-                new = sorted((numbers[sn], sn, store.last_power(conn, sn, IDLE_KW)) for sn in stopped - told)
+                known = conn.execute("SELECT sn FROM panels WHERE first_seen <= ?", (min(sun) * 3600,))
+                stopped = [
+                    (numbers[sn], sn, store.last_power(conn, sn, IDLE_KW))
+                    for (sn,) in known
+                    if sn in numbers and sn not in told and sun.isdisjoint(hours[sn])
+                ]
         except (OSError, sqlite3.Error) as error:
             log.warning("could not look for a stopped panel: %s", error)
             return []
         self.told_panels = told
-        return new
+        return sorted(stopped)
 
     def _panel_words(self, stopped: list[tuple[int, str, int | None]]) -> tuple[str, str]:
         """The subject and the text of the email about the ``stopped`` panels."""
         subject = ", ".join(f"panel {number}" for number, _, _ in stopped) + " stopped working"
         paragraphs = [
-            f"Panel {number} (serial number {sn}) has made no power "
+            f"Panel {number} (serial number {sn}) has reported no power "
             + (f"since {self._moment(last)}, " if last else "so far, ")
             + "while most other panels did."
             for number, sn, last in stopped
