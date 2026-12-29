@@ -467,7 +467,7 @@ class ServiceOnlyTests(unittest.TestCase):
                     env_file.write_text(env)
                     config_file.write_text(toml)
                     for body in (b"{}", b'{"SOLAR_SITE_NAME": "Home"}'):
-                        with self.assertRaisesRegex(Refused, "could not start"):
+                        with self.assertRaisesRegex(Refused, "Nothing was saved"):
                             page.save(body)
                         self.assertEqual(env_file.read_text(), env)
 

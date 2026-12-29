@@ -82,9 +82,10 @@ class OutageTests(unittest.TestCase):
             ],
         )
 
-    def test_a_restart_during_an_outage_sends_no_second_email(self):
+    def test_a_restart_right_after_the_email_sends_no_second_one(self):
         self.poll(NOON + 5 * MINUTE, NOON + 6 * HOUR, UNREACHABLE)
-        self.check_until(NOON + 2 * HOUR)
+        self.check_until(NOON + HOUR)
+        self.assertEqual(len(self.sent), 1)
         self.alerts = self.make()
         self.check_until(NOON + 6 * HOUR)
         self.assertEqual(len(self.sent), 1)
@@ -94,6 +95,19 @@ class OutageTests(unittest.TestCase):
             self.poll(start + 5 * MINUTE, start + 2 * HOUR, UNREACHABLE)
             self.poll(start + 2 * HOUR + 5 * MINUTE, start + 4 * HOUR)
             self.check_until(start + 4 * HOUR)
+        self.assertEqual(len(self.sent), 2)
+
+    def test_outages_without_internet_get_their_emails_together(self):
+        self.failure = OSError("no internet")
+        for start in (NOON, NOON + 4 * HOUR):
+            self.poll(start + 5 * MINUTE, start + 2 * HOUR, UNREACHABLE)
+            self.poll(start + 2 * HOUR + 5 * MINUTE, start + 4 * HOUR)
+        with self.assertLogs("solar_monitor.alerts", level="WARNING"):
+            self.check_until(NOON + 8 * HOUR)
+        self.failure = None
+        self.alerts = self.make()
+        self.alerts.check()
+        self.alerts.check()
         self.assertEqual(len(self.sent), 2)
 
     def test_a_computer_that_was_off_says_so_afterwards(self):
@@ -153,6 +167,7 @@ class OutageTests(unittest.TestCase):
         self.alerts = self.make()
         self.check_until(NOON + 6 * HOUR)
         self.assertEqual(len(self.sent), 1)
+        self.assertIn("disk is full", self.sent[0][1])
 
     def test_a_clock_that_was_ahead_hides_no_outage(self):
         with closing(store.connect(self.db)) as conn, conn:

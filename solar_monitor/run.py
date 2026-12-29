@@ -149,6 +149,12 @@ def _pge(settings: Settings, args: argparse.Namespace, db_path: Path, tz: ZoneIn
     )
 
 
+def _load(args: argparse.Namespace) -> tuple[Settings, ZoneInfo, int]:
+    """The settings, the time zone and the port. One of ``SETTINGS_ERRORS`` if something is not valid."""
+    settings = load_settings(Path(args.config))
+    return settings, resolve_timezone(settings.timezone), _dashboard_port(args.port, settings.web_port)
+
+
 def _is_service(args: argparse.Namespace) -> bool:
     """Whether this is the service itself: only that one updates, emails and changes settings."""
     return not (args.demo or args.mock or args.trial or args.no_logger)
@@ -178,21 +184,12 @@ def _settings_page(
     """The Settings screen. It only shows them in a container, whose ``.env`` is a copy."""
     if not _is_service(args):
         return None
-    config = Path(args.config).absolute()
-
-    def check_start() -> None:
-        """Raise what would stop the app from starting with the settings as they are now."""
-        settings = load_settings(config)
-        resolve_timezone(settings.timezone)
-        _dashboard_port(args.port, settings.web_port)
-        Logger(settings, db_path)
-
     return SettingsPage(
-        config.with_name(".env"),
+        Path(args.config).with_name(".env"),
         update.can_restart() and not system.in_container(),
         alerts,
         busy=updater.busy if updater is not None else lambda: False,
-        check_start=check_start,
+        check_start=lambda: Logger(_load(args)[0], db_path),
     )
 
 
@@ -374,9 +371,7 @@ def main(argv: list[str] | None = None) -> int:
         log.error("cannot start: %s", problem)
         return 1
     try:
-        settings = load_settings(Path(args.config))
-        tz = resolve_timezone(settings.timezone)
-        port = _dashboard_port(args.port, settings.web_port)
+        settings, tz, port = _load(args)
     except SETTINGS_ERRORS as exc:
         log.error("cannot start: the settings are not valid (%s); fix config.toml or .env", exc)
         return 1

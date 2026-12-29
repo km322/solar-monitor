@@ -84,8 +84,7 @@ class OutageAlerts:
         self.send = send
         self.clock = clock
         self.told: int | None = None
-        self.unsaved: int | None = None
-        self.readable = int(clock())
+        self.usable = int(clock())
 
     def test(self) -> str | None:
         """Send a test email now. Returns what went wrong, if anything."""
@@ -97,54 +96,40 @@ class OutageAlerts:
         return None
 
     def check(self) -> None:
-        """Email about an outage that has had no email yet. If that fails, the next check tries again."""
+        """Email about every outage that has had no email yet. If that fails, the next check tries again."""
         now = int(self.clock())
-        if self.unsaved is not None:
-            self._remember(self.unsaved)
-        outage = self._next_outage(now)
-        if outage is None:
-            return
-        try:
-            self.send(self.login, *self._words(outage, now))
-        except OSError as error:
-            log.warning("could not send the email about an outage; will try again: %s", error)
-            return
-        log.info("sent an email about the outage since %s", self._moment(outage.start))
-        self._remember(outage.end - 1)
+        while outage := self._next_outage(now):
+            try:
+                self.send(self.login, *self._words(outage, now))
+            except OSError as error:
+                log.warning("could not send the email about an outage; will try again: %s", error)
+                return
+            log.info("sent an email about the outage since %s", self._moment(outage.start))
+            self.told = outage.end - 1
 
     def _next_outage(self, now: int) -> store.Outage | None:
-        """The first outage that still needs an email. A database that can't be read is one too.
+        """The first outage that still needs an email. A database that can't be used is one too.
 
-        An outage starts at least ``OUTAGE_SECONDS`` ago, so ``told`` is never later than that: it can be when
-        the clock was ahead. Without an outage, the next search starts a little earlier than that.
+        It also saves ``told``. An outage starts at least ``OUTAGE_SECONDS`` ago, so ``told`` is never later
+        than that, even if the clock was ahead, and without an outage it is exactly that.
         """
         try:
-            with closing(store.connect(self.db_path)) as conn:
+            with closing(store.connect(self.db_path)) as conn, conn:
                 told = self.told if self.told is not None else store.get_meta(conn, TOLD)
-                if told is None:
-                    self._remember(now - OUTAGE_SECONDS)
-                    return None
-                told = min(int(told), now - OUTAGE_SECONDS)
+                latest = now - OUTAGE_SECONDS
+                told = latest if told is None else min(int(told), latest)
                 outage = store.next_outage(conn, told, now, OUTAGE_SECONDS)
+                if outage is None:
+                    told = latest
+                store.set_meta(conn, TOLD, str(told))
         except (OSError, sqlite3.Error) as error:
             log.warning("could not look for an outage: %s", error)
-            if now - self.readable < OUTAGE_SECONDS or self.readable <= (self.told or 0):
+            if now - self.usable < OUTAGE_SECONDS or self.usable <= (self.told or 0):
                 return None
-            return store.Outage(self.readable, now, f"the database can't be used ({error})")
-        self.readable = now
-        if outage is None:
-            self.told = max(told, now - 2 * OUTAGE_SECONDS)
+            return store.Outage(self.usable, now, f"the database can't be used ({error})")
+        self.usable = now
+        self.told = told
         return outage
-
-    def _remember(self, told: int) -> None:
-        """Never email again about an outage up to ``told``. The next check tries again to save that."""
-        self.told = self.unsaved = told
-        try:
-            with closing(store.connect(self.db_path)) as conn, conn:
-                store.set_meta(conn, TOLD, str(told))
-            self.unsaved = None
-        except (OSError, sqlite3.Error) as error:
-            log.warning("could not note that an email was sent: %s", error)
 
     def _words(self, outage: store.Outage, now: int) -> tuple[str, str]:
         """The subject and the text of the email about ``outage``, which goes on if it ends ``now``."""

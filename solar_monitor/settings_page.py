@@ -127,7 +127,7 @@ class SettingsPage:
         except SETTINGS_ERRORS as error:
             if changes:
                 write_private(self.path.resolve(), before)
-            raise Refused(f"Solar Monitor could not start with these settings: {error}.") from None
+            raise Refused(f"Nothing was saved: {error}.") from None
         log.info("changed in .env from the dashboard: %s", ", ".join(changes) or "nothing")
 
     def _problems(self, changes: dict[str, str]) -> dict[str, str]:

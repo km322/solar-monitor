@@ -185,14 +185,7 @@ async function onsubmit(event) {
     return;
   }
   setChildren($("settings-note"), [loadingView("Saved. Restarting Solar Monitor")]);
-  const isBack = await serverIsBack();
-  if (isLeaving()) return;
-  if (isBack) {
-    location.reload();
-    return;
-  }
-  $("settings-fields").disabled = false;
-  setChildren($("settings-note"), [verdictCard("fail", "The solar computer did not come back", "The settings are saved. Look at the solar computer, and restart Solar Monitor there.")]);
+  await followRestart();
 }
 
 /** Mark the fields with something wrong, and go to the first one. */
@@ -204,14 +197,18 @@ function showProblems(problems) {
   [...controls].find(([variable]) => variable in problems)?.[1].control.focus();
 }
 
-/** Wait until the server answers after its restart; false if that takes too long. */
-async function serverIsBack() {
+/** Load the page again once the server is back after its restart, or say that it takes too long. */
+async function followRestart() {
   const since = Date.now();
   while (Date.now() - since < RESTART_LIMIT_MS) {
     await new Promise((resolve) => setTimeout(resolve, POLL_MS));
     const answer = await getJSON("/api/settings", AbortSignal.timeout?.(ANSWER_LIMIT_MS)).catch(() => null);
-    if (isLeaving()) return false;
-    if (answer && answer.started !== settings.started) return true;
+    if (isLeaving()) return;
+    if (answer && answer.started !== settings.started) {
+      location.reload();
+      return;
+    }
   }
-  return false;
+  $("settings-fields").disabled = false;
+  setChildren($("settings-note"), [verdictCard("fail", "The solar computer did not come back", "The settings are saved. Look at the solar computer, and restart Solar Monitor there.")]);
 }
