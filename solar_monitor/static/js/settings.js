@@ -33,7 +33,7 @@ const CARDS = [
   },
   {
     title: "Email alerts",
-    text: "One email when there has been no reading for an hour, from your Gmail address to itself.",
+    text: "One email when there has been no reading for an hour or a panel stops working, from your Gmail address to itself.",
     guide: "settings.md#email-alerts",
     fields: [["GMAIL_ADDRESS", "Gmail address", "Empty: no emails."]],
     secrets: [["GMAIL_APP_PASSWORD", "App password"]],

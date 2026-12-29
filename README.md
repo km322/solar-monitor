@@ -54,7 +54,7 @@ Add it to the home screen and it opens like an app. A [sign-in](docs/settings.md
 
 - **Troubleshoot** tests the connection and says what to try.
 - **[Check against PG&E](docs/pge-check.md)** (optional) compares the readings with PG&E's own meter, hour by hour.
-- **[Email alerts](docs/settings.md#email-alerts)** (optional) tell you when there has been no reading for an hour.
+- **[Email alerts](docs/settings.md#email-alerts)** (optional) tell you when there has been no reading for an hour, or when a panel stops working.
 - **After an outage**, the energy made in the meantime is recovered from the solar system's own counters.
 - **Nothing on your solar equipment can be changed**: the app [only reads](docs/how-it-works.md#it-can-only-read-from-the-pvs).
 

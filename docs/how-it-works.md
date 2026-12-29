@@ -68,7 +68,7 @@ The last command needs Node.js 22 or newer. The Python tests that run the page's
 | `run.py`, `check.py` | The service; the connection test, also behind **Troubleshoot** |
 | `logger.py`, `store.py` | The loop that reads the PVS; the database |
 | `live.py` | The live numbers on Home |
-| `alerts.py`, `settings_page.py` | The emails about outages; the Settings screen's side of `.env` |
+| `alerts.py`, `settings_page.py` | The emails about outages and stopped panels; the Settings screen's side of `.env` |
 | `energy.py`, `billing.py`, `tariffs/pge/` | Energy from the counters; money estimates; PG&E's rates |
 | `pge.py`, `pge_sync.py`, `outage_fill.py` | The PG&E sign-in and download; the pulls; sharing an outage over its hours |
 | `api/` | The dashboard's answers, one module per screen; `past.py` keeps what the older readings add up to, so that no answer adds them up again |
@@ -108,6 +108,6 @@ The button replaces only the code, so the release notes must say what else there
 
 - An iPhone app
 - Easy setup for any PVS owner, and a safe way to open the dashboard away from home
-- An email when a panel stops reporting
+- SMS notifications
 - An MCP server, so that AI agents can answer questions about the solar data
 - Reading the plan details from an uploaded PG&E bill

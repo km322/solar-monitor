@@ -1,20 +1,26 @@
-"""Emails about outages, from a Gmail address to itself: one for each ``OUTAGE_SECONDS`` without a reading.
+"""Emails from a Gmail address to itself, about an outage and about a panel that stopped working.
 
-The PVS restarts every night, which is over long before that. An outage that nobody could be told about
-while it lasted, because the computer or its internet connection was off, gets its email afterwards. There
-is none to say that the readings are back.
+An outage is ``OUTAGE_SECONDS`` without a reading. The PVS restarts every night, which is over long before
+that. An outage that nobody could be told about while it lasted, because the computer or its internet
+connection was off, gets its email afterwards.
 
-Outages are read from the database, not from the logger, so that a logger that hangs is noticed too.
+A panel has stopped when it made no power in the last ``STOPPED_HOURS`` hours of sun, the hours in which at
+least half of the panels did. So nights, dark days and a computer that was off don't count.
+
+Both are read from the database, not from the logger, so that a logger that hangs is noticed too. There is no
+email to say that something works again.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import smtplib
 import sqlite3
 import ssl
 import time
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Iterable
 from contextlib import closing
 from datetime import datetime
 from email.message import EmailMessage
@@ -22,6 +28,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from . import store, system
+from .api.common import panel_numbers
+from .api.panels_view import IDLE_KW
 
 log = logging.getLogger("solar_monitor.alerts")
 
@@ -29,8 +37,12 @@ OUTAGE_SECONDS = 3600
 CHECK_SECONDS = 600
 SERVER = "smtp.gmail.com"
 TIMEOUT_SECONDS = 30
-TOLD = "outage_emailed"
+TOLD_OUTAGES = "outage_emailed"
 """The ``meta`` key with the time up to which every outage has had its email."""
+STOPPED_HOURS = 8
+STOPPED_LOOKBACK_SECONDS = 3 * 86400
+TOLD_PANELS = "stopped_panels_emailed"
+"""The ``meta`` key with the serials of the stopped panels that have had their email."""
 
 
 def send_email(login: tuple[str, str], subject: str, text: str) -> None:
@@ -62,8 +74,16 @@ def _why_not_sent(error: OSError) -> str:
     return f"Could not send it through Gmail. Check the internet connection. {system.log_name()} says more."
 
 
-class OutageAlerts:
-    """Emails about each outage once, also when Solar Monitor restarts during it."""
+def _stopped(hours: dict[str, set[int]], panels: Iterable[str]) -> set[str]:
+    """The ``panels`` that made no power in the last hours of sun, from the ``hours`` in which each did."""
+    panels = set(panels)
+    working = Counter(hour for sn in panels for hour in hours[sn])
+    sunny = sorted(hour for hour, count in working.items() if count * 2 >= len(panels))[-STOPPED_HOURS:]
+    return {sn for sn in panels if hours[sn].isdisjoint(sunny)} if len(sunny) == STOPPED_HOURS else set()
+
+
+class Alerts:
+    """Emails about each outage and each stopped panel once, also when Solar Monitor restarts meanwhile."""
 
     def __init__(
         self,
@@ -83,7 +103,8 @@ class OutageAlerts:
         self.home_url = home_url
         self.send = send
         self.clock = clock
-        self.told: int | None = None
+        self.told_outages: int | None = None
+        self.told_panels: set[str] | None = None
         self.usable = int(clock())
 
     def test(self) -> str | None:
@@ -96,42 +117,89 @@ class OutageAlerts:
         return None
 
     def check(self) -> None:
-        """Email about every outage that has had no email yet. If that fails, the next check tries again."""
+        """Email about everything that has had no email yet. If that fails, the next check tries again."""
         now = int(self.clock())
         while outage := self._next_outage(now):
-            try:
-                self.send(self.login, *self._words(outage, now))
-            except OSError as error:
-                log.warning("could not send the email about an outage; will try again: %s", error)
+            if not self._sent(*self._outage_words(outage, now)):
                 return
-            log.info("sent an email about the outage since %s", self._moment(outage.start))
-            self.told = outage.end - 1
+            self.told_outages = outage.end - 1
+        while stopped := self._stopped_panels(now):
+            if not self._sent(*self._panel_words(stopped)):
+                return
+            self.told_panels |= {sn for _, sn, _ in stopped}
+
+    def _sent(self, subject: str, text: str) -> bool:
+        try:
+            self.send(self.login, f"{self.site_name}: {subject}", text)
+        except OSError as error:
+            log.warning('could not send the email "%s"; will try again: %s', subject, error)
+            return False
+        log.info('sent the email "%s"', subject)
+        return True
 
     def _next_outage(self, now: int) -> store.Outage | None:
         """The first outage that still needs an email. A database that can't be used is one too.
 
-        It also saves ``told``. An outage starts at least ``OUTAGE_SECONDS`` ago, so ``told`` is never later
-        than that, even if the clock was ahead, and without an outage it is exactly that.
+        It also saves ``told_outages``. An outage starts at least ``OUTAGE_SECONDS`` ago, so that is never
+        later, even if the clock was ahead, and without an outage it is exactly then.
         """
         try:
             with closing(store.connect(self.db_path)) as conn, conn:
-                told = self.told if self.told is not None else store.get_meta(conn, TOLD)
+                told = self.told_outages
+                if told is None:
+                    told = store.get_meta(conn, TOLD_OUTAGES)
                 latest = now - OUTAGE_SECONDS
                 told = latest if told is None else min(int(told), latest)
                 outage = store.next_outage(conn, told, now, OUTAGE_SECONDS)
                 if outage is None:
                     told = latest
-                store.set_meta(conn, TOLD, str(told))
+                store.set_meta(conn, TOLD_OUTAGES, str(told))
         except (OSError, sqlite3.Error) as error:
             log.warning("could not look for an outage: %s", error)
-            if now - self.usable < OUTAGE_SECONDS or self.usable <= (self.told or 0):
+            if now - self.usable < OUTAGE_SECONDS or self.usable <= (self.told_outages or 0):
                 return None
             return store.Outage(self.usable, now, f"the database can't be used ({error})")
         self.usable = now
-        self.told = told
+        self.told_outages = told
         return outage
 
-    def _words(self, outage: store.Outage, now: int) -> tuple[str, str]:
+    def _stopped_panels(self, now: int) -> list[tuple[int, str, int | None]]:
+        """The stopped panels that still need an email: the number, the serial and when it last made power.
+
+        It also saves ``told_panels``. A panel stays in it until it has worked for ``STOPPED_HOURS`` hours, so
+        that one that comes and goes is not an email a day.
+        """
+        try:
+            with closing(store.connect(self.db_path)) as conn, conn:
+                told = self.told_panels
+                if told is None:
+                    told = set(json.loads(store.get_meta(conn, TOLD_PANELS) or "[]"))
+                numbers = panel_numbers(conn)
+                hours = store.panel_hours(conn, now - STOPPED_LOOKBACK_SECONDS, IDLE_KW)
+                stopped = _stopped(hours, numbers)
+                told = {sn for sn in told if sn in stopped or len(hours[sn]) < STOPPED_HOURS}
+                store.set_meta(conn, TOLD_PANELS, json.dumps(sorted(told)))
+                new = sorted((numbers[sn], sn, store.last_power(conn, sn, IDLE_KW)) for sn in stopped - told)
+        except (OSError, sqlite3.Error) as error:
+            log.warning("could not look for a stopped panel: %s", error)
+            return []
+        self.told_panels = told
+        return new
+
+    def _panel_words(self, stopped: list[tuple[int, str, int | None]]) -> tuple[str, str]:
+        """The subject and the text of the email about the ``stopped`` panels."""
+        subject = ", ".join(f"panel {number}" for number, _, _ in stopped) + " stopped working"
+        paragraphs = [
+            f"Panel {number} (serial number {sn}) has made no power "
+            + (f"since {self._moment(last)}, " if last else "so far, ")
+            + "while most other panels did."
+            for number, sn, last in stopped
+        ]
+        if self.home_url:
+            paragraphs.append(f"To see more, open {self.home_url} and press Panels.")
+        return subject, "\n\n".join(paragraphs) + "\n"
+
+    def _outage_words(self, outage: store.Outage, now: int) -> tuple[str, str]:
         """The subject and the text of the email about ``outage``, which goes on if it ends ``now``."""
         since = self._moment(outage.start)
         if outage.end == now:
@@ -151,7 +219,7 @@ class OutageAlerts:
         paragraphs = [text, f"The last try failed: {outage.error}" if outage.error else silent]
         if self.home_url:
             paragraphs.append(f"To test the connection, open {self.home_url} and press Troubleshoot.")
-        return f"{self.site_name}: {subject}", "\n\n".join(paragraphs) + "\n"
+        return subject, "\n\n".join(paragraphs) + "\n"
 
     def _moment(self, ts: int) -> str:
         when = datetime.fromtimestamp(ts, self.tz)

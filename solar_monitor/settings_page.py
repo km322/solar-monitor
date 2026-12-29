@@ -14,7 +14,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from .alerts import OutageAlerts
+from .alerts import Alerts
 from .auth import write_private
 from .config import (
     BILLING_FIELDS,
@@ -70,7 +70,7 @@ class SettingsPage:
         self,
         path: Path,
         editable: bool,
-        alerts: OutageAlerts | None,
+        alerts: Alerts | None,
         busy: Callable[[], bool],
         check_start: Callable[[], None],
     ):

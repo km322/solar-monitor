@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import zlib
+from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from itertools import pairwise
 from pathlib import Path
@@ -389,6 +390,23 @@ def next_outage(conn: sqlite3.Connection, after: int, now: int, seconds: int) ->
     was_off = row["ended"] < now and any(b["ts"] - a["ts"] >= seconds for a, b in pairwise(polls))
     errors = [poll["error"] for poll in polls if poll["error"]]
     return Outage(*row, errors[-1] if errors and not was_off else None)
+
+
+def panel_hours(conn: sqlite3.Connection, start: int, above_kw: float) -> defaultdict[str, set[int]]:
+    """The hours since ``start``, counted from 1970, in which each panel made more than ``above_kw``."""
+    hours = defaultdict(set)
+    for sn, hour in conn.execute(
+        "SELECT DISTINCT sn, msmt / 3600 FROM panel_readings WHERE msmt >= ? AND p_kw > ?", (start, above_kw)
+    ):
+        hours[sn].add(hour)
+    return hours
+
+
+def last_power(conn: sqlite3.Connection, sn: str, above_kw: float) -> int | None:
+    """When the panel ``sn`` last made more than ``above_kw``."""
+    return conn.execute(
+        "SELECT MAX(msmt) FROM panel_readings WHERE sn = ? AND p_kw > ?", (sn, above_kw)
+    ).fetchone()[0]
 
 
 def window_samples(

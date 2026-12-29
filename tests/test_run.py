@@ -417,7 +417,7 @@ class SupervisorTests(unittest.TestCase):
         outages.check.side_effect = check
         with self.assertLogs("solar_monitor", level="ERROR") as logs:
             self.assertEqual(supervisor.run(lambda: self.server, 8080), 0)
-        self.assertIn("could not check for an outage", logs.output[0])
+        self.assertIn("could not check for something to email about", logs.output[0])
         self.assertGreaterEqual(outages.check.call_count, 2)
 
     def test_after_a_sleep_the_readings_get_time_to_come_back_before_a_check(self):
@@ -426,7 +426,7 @@ class SupervisorTests(unittest.TestCase):
         supervisor = run._Supervisor(None, alerts=mock.Mock())
         supervisor.stop = mock.Mock(wait=mock.Mock(side_effect=[False, False, False, True]))
         with mock.patch.object(run, "time", mock.Mock(time=mock.Mock(side_effect=times))):
-            supervisor._watch_outages()
+            supervisor._check_alerts()
         self.assertEqual(supervisor.alerts.check.call_count, 2)
 
 

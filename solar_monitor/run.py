@@ -28,7 +28,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from . import __version__, auth, billing, check, discover, pge, store, system, update, web
-from .alerts import CHECK_SECONDS, OutageAlerts
+from .alerts import CHECK_SECONDS, Alerts
 from .config import DEFAULT_CONFIG, SETTINGS_ERRORS, Settings, load_settings, resolve_timezone
 from .energy import add_months
 from .live import LiveFeed
@@ -170,16 +170,16 @@ def _updater(args: argparse.Namespace, db_path: Path) -> update.Updater | None:
 
 def _alerts(
     settings: Settings, args: argparse.Namespace, db_path: Path, tz: ZoneInfo, home_url: str
-) -> OutageAlerts | None:
-    """The emails about outages, or None without a Gmail address and app password."""
+) -> Alerts | None:
+    """The emails about outages and stopped panels, or None without a Gmail address and app password."""
     if not settings.gmail_login or not _is_service(args):
         return None
     log.info("email alerts are on")
-    return OutageAlerts(db_path, settings.gmail_login, tz, settings.site_name, home_url)
+    return Alerts(db_path, settings.gmail_login, tz, settings.site_name, home_url)
 
 
 def _settings_page(
-    args: argparse.Namespace, db_path: Path, alerts: OutageAlerts | None, updater: update.Updater | None
+    args: argparse.Namespace, db_path: Path, alerts: Alerts | None, updater: update.Updater | None
 ) -> SettingsPage | None:
     """The Settings screen. It only shows them in a container, whose ``.env`` is a copy."""
     if not _is_service(args):
@@ -227,7 +227,7 @@ class _Supervisor:
         pge: PgeSync | None = None,
         home_url: str = "",
         updater: update.Updater | None = None,
-        alerts: OutageAlerts | None = None,
+        alerts: Alerts | None = None,
         settings_page: SettingsPage | None = None,
     ):
         self.logger = logger
@@ -263,7 +263,7 @@ class _Supervisor:
         if self.pge is not None and self.pge.auto:
             threading.Thread(target=self._pull_pge_daily, name="pge-daily", daemon=True).start()
         if self.alerts is not None:
-            threading.Thread(target=self._watch_outages, name="alerts", daemon=True).start()
+            threading.Thread(target=self._check_alerts, name="alerts", daemon=True).start()
         if self.settings_page is not None:
             self.settings_page.stop_app = self.shutdown
         if self.updater is not None:
@@ -327,8 +327,8 @@ class _Supervisor:
             except Exception:
                 log.exception("the daily PG&E pull failed")
 
-    def _watch_outages(self) -> None:
-        """Look for an outage every ``CHECK_SECONDS``.
+    def _check_alerts(self) -> None:
+        """Look for something to email about every ``CHECK_SECONDS``.
 
         After a start, a sleep or a change of the clock, the readings first get that long to come back.
         """
@@ -340,7 +340,7 @@ class _Supervisor:
                 try:
                     self.alerts.check()
                 except Exception:
-                    log.exception("could not check for an outage")
+                    log.exception("could not check for something to email about")
 
     def _run_logger(self) -> None:
         try:

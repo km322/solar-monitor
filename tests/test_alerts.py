@@ -1,4 +1,4 @@
-"""Emails about outages: when one is sent, what it says, and what happens when it can't be sent."""
+"""The emails: when one is sent, what it says, and what happens when it can't be sent."""
 
 import smtplib
 import sqlite3
@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from solar_monitor import alerts, store
-from solar_monitor.alerts import CHECK_SECONDS, OUTAGE_SECONDS, OutageAlerts, send_email
+from solar_monitor.alerts import CHECK_SECONDS, OUTAGE_SECONDS, Alerts, send_email
 from tests.helpers import LA, Clock, local_ts
 
 NOON = local_ts(2026, 6, 10, 12)
@@ -33,9 +33,9 @@ class OutageTests(unittest.TestCase):
         self.alerts = self.make()
         self.alerts.check()
 
-    def make(self) -> OutageAlerts:
+    def make(self) -> Alerts:
         """The alerts as they are after a start of the app."""
-        return OutageAlerts(
+        return Alerts(
             self.db, LOGIN, LA, "Our Solar", "http://solarpi.local:8080", send=self.send, clock=self.clock
         )
 
@@ -171,7 +171,7 @@ class OutageTests(unittest.TestCase):
 
     def test_a_clock_that_was_ahead_hides_no_outage(self):
         with closing(store.connect(self.db)) as conn, conn:
-            store.set_meta(conn, alerts.TOLD, str(NOON + 30 * 86400))
+            store.set_meta(conn, alerts.TOLD_OUTAGES, str(NOON + 30 * 86400))
         self.alerts = self.make()
         self.poll(NOON + 5 * MINUTE, NOON + 2 * HOUR, UNREACHABLE)
         self.check_until(NOON + 2 * HOUR)
@@ -183,7 +183,7 @@ class OutageTests(unittest.TestCase):
                 with conn:
                     conn.execute("DELETE FROM meta")
                     if told:
-                        store.set_meta(conn, alerts.TOLD, str(told))
+                        store.set_meta(conn, alerts.TOLD_OUTAGES, str(told))
                 later = NOON + 10 * 86400
                 self.poll(later, later + HOUR)
                 self.clock.now = later + HOUR if told is None else later + 3 * 86400
@@ -199,6 +199,150 @@ class OutageTests(unittest.TestCase):
         self.alerts = self.make()
         self.check_until(NOON + 5 * HOUR)
         self.assertEqual(self.sent, [])
+
+
+class PanelTests(unittest.TestCase):
+    """Four panels that report every 30 minutes of ten hours of sun a day, and a check after each day."""
+
+    DAY = 86400
+    MORNING = local_ts(2026, 6, 10, 7)
+    PANELS = ("A", "B", "C", "D")
+
+    def setUp(self):
+        self.db = Path(self.enterContext(tempfile.TemporaryDirectory())) / "solar.db"
+        self.clock = Clock(self.MORNING)
+        self.days = 0
+        self.sent = []
+        self.failure = None
+        self.alerts = self.make()
+        self.sun()
+
+    def make(self) -> Alerts:
+        """The alerts as they are after a start of the app."""
+        return Alerts(
+            self.db, LOGIN, LA, "Our Solar", "http://solarpi.local:8080", send=self.send, clock=self.clock
+        )
+
+    def send(self, login, subject, text):
+        if self.failure:
+            raise self.failure
+        self.sent.append((subject, text))
+
+    def sun(self, hours: float = 10, off: str = "", silent: str = "", kw: float = 0.2):
+        """The next day: panels in ``off`` report no power, and those in ``silent`` nothing at all."""
+        morning = self.MORNING + self.days * self.DAY
+        self.days += 1
+        times = range(morning, morning + int(hours * HOUR), 30 * MINUTE)
+        with closing(store.connect(self.db)) as conn, conn:
+            for sn in set(self.PANELS) - set(silent):
+                power = 0.0 if sn in off else kw
+                conn.executemany(
+                    "INSERT INTO panel_readings (sn, msmt, p_kw) VALUES (?, ?, ?)",
+                    [(sn, ts, power) for ts in times],
+                )
+                conn.execute(
+                    "INSERT INTO panels (sn, first_seen, last_seen) VALUES (?, ?, ?)"
+                    " ON CONFLICT (sn) DO UPDATE SET last_seen = excluded.last_seen",
+                    (sn, times[0], times[-1]),
+                )
+            conn.executemany(
+                "INSERT INTO polls (ts, ok) VALUES (?, 1)",
+                [(ts,) for ts in range(morning, morning + self.DAY, 30 * MINUTE)],
+            )
+        self.clock.now = morning + self.DAY - 1
+        self.alerts.check()
+
+    def subjects(self) -> list[str]:
+        return [subject for subject, _ in self.sent]
+
+    def test_a_stopped_panel_is_one_email_whether_it_is_silent_or_makes_nothing(self):
+        for fault in ("silent", "off"):
+            with self.subTest(fault=fault):
+                self.setUp()
+                for _ in range(6):
+                    self.sun(**{fault: "C"})
+                self.assertEqual(
+                    self.sent,
+                    [
+                        (
+                            "Our Solar: panel 3 stopped working",
+                            "Panel 3 (serial number C) has made no power since Wednesday, June 10 at "
+                            "4:30 PM, while most other panels did.\n\nTo see more, open http://solarpi.local:8080 and "
+                            "press Panels.\n",
+                        )
+                    ],
+                )
+
+    def test_it_takes_eight_hours_of_sun_also_over_two_days(self):
+        self.sun(hours=7, silent="C")
+        self.assertEqual(self.sent, [])
+        self.sun(hours=1, silent="C")
+        self.assertEqual(len(self.sent), 1)
+
+    def test_dark_days_and_a_computer_that_was_off_are_no_fault_of_a_panel(self):
+        for _ in range(4):
+            self.sun(kw=0.0)
+        self.days += 10
+        self.sun(hours=1, silent="C")
+        self.sun(hours=3, silent="ABD")
+        self.assertEqual(self.subjects(), ["Our Solar: no readings for 240 h"])
+
+    def test_when_most_panels_stop_it_is_not_a_panel(self):
+        for _ in range(3):
+            self.sun(silent="ABC")
+        self.assertEqual(self.sent, [])
+
+    def test_panels_that_stop_together_share_an_email(self):
+        self.sun(silent="B", off="D")
+        [(subject, text)] = self.sent
+        self.assertEqual(subject, "Our Solar: panel 2, panel 4 stopped working")
+        self.assertIn("serial number B", text)
+        self.assertIn("serial number D", text)
+
+    def test_a_panel_that_never_made_power_says_so(self):
+        with closing(store.connect(self.db)) as conn, conn:
+            conn.execute("DELETE FROM panel_readings WHERE sn = 'C'")
+        self.alerts.check()
+        self.assertIn("has made no power so far, while", self.sent[0][1])
+
+    def test_a_panel_that_worked_again_can_stop_again_but_one_that_comes_and_goes_is_no_daily_email(self):
+        for _ in range(4):
+            self.sun(silent="C")
+        for _ in range(4):
+            self.sun(hours=1)
+            self.sun(hours=9, silent="C")
+        self.assertEqual(len(self.sent), 1)
+        self.sun()
+        self.sun(silent="C")
+        self.assertEqual(self.subjects(), ["Our Solar: panel 3 stopped working"] * 2)
+
+    def test_a_restart_or_days_without_data_do_not_repeat_the_email(self):
+        self.sun(silent="C")
+        self.alerts = self.make()
+        self.alerts.check()
+        self.days += 10
+        self.sun(hours=1, silent="C")
+        self.sun(silent="C")
+        self.assertEqual(self.subjects().count("Our Solar: panel 3 stopped working"), 1)
+
+    def test_an_email_that_cannot_be_sent_is_tried_again(self):
+        self.failure = OSError("no internet")
+        with self.assertLogs("solar_monitor.alerts", level="WARNING"):
+            self.sun(silent="C")
+        self.failure = None
+        self.alerts.check()
+        self.alerts.check()
+        self.assertEqual(self.subjects(), ["Our Solar: panel 3 stopped working"])
+
+    def test_without_a_place_to_note_it_there_is_no_email_each_time(self):
+        error = sqlite3.OperationalError("disk is full")
+        with (
+            mock.patch.object(store, "set_meta", side_effect=error),
+            self.assertLogs("solar_monitor.alerts", level="WARNING"),
+        ):
+            self.sun(silent="C")
+            self.alerts.check()
+        self.assertNotIn("Our Solar: panel 3 stopped working", self.subjects())
 
 
 class SendTests(unittest.TestCase):
@@ -218,7 +362,7 @@ class SendTests(unittest.TestCase):
         self.assertNotIn(LOGIN[1], message.as_string())
 
     def test_a_test_email_says_what_went_wrong_without_the_password(self):
-        outages = OutageAlerts(Path("/nonexistent.db"), LOGIN, LA, "Our Solar")
+        outages = Alerts(Path("/nonexistent.db"), LOGIN, LA, "Our Solar")
         self.assertIsNone(outages.test())
         refused = smtplib.SMTPAuthenticationError(535, b"5.7.8 Username and Password not accepted")
         for error, words in (
