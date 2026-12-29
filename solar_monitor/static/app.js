@@ -34,7 +34,7 @@ async function refresh() {
 
 function showView(view) {
   state.view = view;
-  for (const link of document.querySelectorAll(".tabs a")) {
+  for (const link of document.querySelectorAll("[data-view]")) {
     if (link.dataset.view === view) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
@@ -65,7 +65,7 @@ function afterPgeWindow(changed) {
   refreshIfMissed();
 }
 
-/** Show the Settings tab and the footer's links for what this server can do, and start live readings when it has them. */
+/** Show the Settings button and the footer's links for what this server can do, and start live readings when it has them. */
 async function showSessionControls() {
   try {
     const session = await getJSON("/api/session");
@@ -77,7 +77,7 @@ async function showSessionControls() {
     version.textContent = session.version ? `Version ${session.version}` : "";
     version.hidden = !session.version;
     $("update-open").hidden = !session.update;
-    $("settings-tab").hidden = !session.settings;
+    $("settings-open").hidden = !session.settings;
     hasSession = true;
   } catch (error) {
     console.warn(error);

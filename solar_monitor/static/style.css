@@ -145,29 +145,31 @@ a { color: inherit; }
 .tabs a[aria-current="page"] { background: var(--ink); color: var(--card); }
 .signout { display: none; flex: none; }
 .signin-on .signout { display: block; }
-.signout-btn {
-  display: inline-flex; align-items: center; gap: 8px; min-height: 48px; padding: 0 18px 0 14px;
+.top-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; flex: none; min-height: 48px;
   border: 1px solid var(--hair); border-radius: 999px; background: transparent; color: var(--ink-2);
   font-weight: 650; cursor: pointer; white-space: nowrap;
 }
-.signout-btn:hover { background: var(--wash); color: var(--ink); }
+.top-btn:hover { background: var(--wash); color: var(--ink); }
+.top-btn[aria-current="page"] { background: var(--ink); color: var(--card); }
+.settings-btn { width: 48px; }
+.signout-btn { padding: 0 18px 0 14px; }
 .signout-btn .icon { width: 22px; height: 22px; }
 @media (max-width: 900px) {
-  .topbar-inner { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 16px; }
-  .tabs { grid-column: 1 / -1; margin-left: 0; }
-  .signin-on .signout { grid-row: 1; grid-column: 2; }
+  .topbar-inner { flex-wrap: wrap; gap: 8px 16px; }
+  .brand { flex: 1; }
+  .tabs { order: 1; width: 100%; }
 }
 @media (max-width: 640px) {
   .topbar-inner { gap: 8px 12px; padding: 10px 14px 12px; }
   .brand { min-height: 44px; }
   .tabs a { flex: 1; min-width: 0; padding: 0 8px; gap: 6px; }
-  .signout-btn { min-height: 44px; padding: 0 14px 0 11px; }
-  #settings-tab { flex: none; min-width: 48px; }
-  #settings-tab .icon { display: block; }
-  #settings-tab span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .top-btn { min-height: 44px; }
+  .settings-btn { width: 44px; }
+  .signout-btn { padding: 0 14px 0 11px; }
 }
 @media (max-width: 380px) {
-  .signout-btn { width: 44px; padding: 0; justify-content: center; }
+  .signout-btn { width: 44px; padding: 0; }
   .signout-btn span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 }
 @media (max-width: 360px) {

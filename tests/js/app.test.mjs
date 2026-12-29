@@ -12,14 +12,14 @@ mock.timers.enable({ apis: ["setInterval"] });
 await import("../../solar_monitor/static/app.js");
 
 test("the footer's links come with the next refresh when the server did not answer the first time", async () => {
-  $("footer-tools").hidden = $("pge-open").hidden = $("update-open").hidden = $("settings-tab").hidden = true;
+  $("footer-tools").hidden = $("pge-open").hidden = $("update-open").hidden = $("settings-open").hidden = true;
   request("/api/session").fail();
   await settle();
   assert.ok($("footer-tools").hidden && $("update-open").hidden);
   mock.timers.tick(60_000);
   request("/api/session").answer(SESSION);
   await settle();
-  assert.deepEqual([$("footer-tools"), $("pge-open"), $("update-open"), $("settings-tab")].map((node) => node.hidden), [false, false, false, false]);
+  assert.deepEqual([$("footer-tools"), $("pge-open"), $("update-open"), $("settings-open")].map((node) => node.hidden), [false, false, false, false]);
   assert.equal($("app-version").textContent, "Version 1.2.3");
   mock.timers.tick(60_000);
   assert.ok(!requested().includes("/api/session"));
