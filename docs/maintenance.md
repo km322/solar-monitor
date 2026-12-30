@@ -17,6 +17,7 @@ Solar Monitor asks GitHub only when someone presses the button, and installs onl
 | Windows | The restart can take a minute longer. |
 | Docker | The new version is kept in the data volume and runs from there, so the container needs no access to Docker. `docker compose exec` commands, such as the connection test, still run the version of the image. |
 | ESP32 board | It has no button. You update it [over USB](../esp/esp32/README.md#update-without-losing-history). |
+| ESP8266 board | It has no button either. You [copy the new files](../esp/esp8266/README.md#update) to it. |
 
 ### By hand
 
@@ -59,7 +60,7 @@ docker compose cp solar:/data/roof.json "$HOME/roof.json"
 
 ## Move to another computer
 
-The history and the settings move between all systems except the ESP32 board, for example from a Mac to a Raspberry Pi.
+The history and the settings move between all systems except the ESP32 and ESP8266 boards, for example from a Mac to a Raspberry Pi.
 
 1. On the new computer, follow its [install guide](../README.md#install-it) up to and including the connection test. Instead of making a new `.env`, copy your old one into the `solar-monitor` folder (on a Mac, **Cmd+Shift+.** shows it in Finder). Type [protected passwords](passwords.md) into it again, because only the old computer can read them. For Docker, also add your time zone to it, for example `TZ=America/Los_Angeles`.
 2. On the old computer, [make a backup](#back-up). Copy it to the new computer's home folder, with `roof.json` if you have one.

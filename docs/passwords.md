@@ -36,6 +36,7 @@ If Solar Monitor is already running, [restart it](settings.md#use-a-changed-sett
 | Linux, Raspberry Pi | `systemd-creds`, with a key of this computer that only its administrator can read | Programs that run as you, and the administrator |
 | Docker | Not possible: leave them in `.env` as they are | Your user, and whoever controls Docker |
 | [ESP32](../esp/esp32/README.md#before-you-give-the-board-away) | Not possible. The board has no Gmail or PG&E password | Whoever holds the board |
+| [ESP8266](../esp/esp8266/README.md#safety) | Not possible. `settings.py` has only your Wi-Fi password and the PVS's serial number | Whoever holds the board, and whoever can open the file on your computer |
 
 **Linux needs systemd 256 or newer.** Debian 13, Raspberry Pi OS (Trixie), Ubuntu 26.04 and Fedora have it. Older ones, such as Debian 12, Raspberry Pi OS (Bookworm) and Ubuntu 24.04, don't. The command says so and changes nothing. `chmod 600 .env` then keeps other users of the computer out.
 

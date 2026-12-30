@@ -18,7 +18,7 @@ It keeps the energy of every hour, and of every panel on every day, for over ten
 
 ## What to buy
 
-- **A board** with one of these chips and at least **4 MB of flash**: **ESP32**, **ESP32-S3**, **ESP32-C3** or **ESP32-C6**. Good choices are Espressif's own ESP32-DevKitC, or any "ESP32 development board" with a USB socket and a button marked **BOOT**. An ESP32-S2, ESP32-C2, ESP32-H2 or ESP8266 does not work. For an ESP8266 there is [a small script](../esp8266/main.py) that prints the live numbers.
+- **A board** with one of these chips and at least **4 MB of flash**: **ESP32**, **ESP32-S3**, **ESP32-C3** or **ESP32-C6**. Good choices are Espressif's own ESP32-DevKitC, or any "ESP32 development board" with a USB socket and a button marked **BOOT**. An ESP32-S2, ESP32-C2, ESP32-H2 or ESP8266 does not work. For an ESP8266 there is [a much smaller dashboard](../esp8266/README.md).
 - **A USB cable** that fits the board and carries data. Many cables that came with small gadgets only charge.
 - **A USB charger**, such as an old phone charger.
 - **If you like, an SD card and a reader** to [keep every reading](#save-everything-on-an-sd-card): a microSD card of up to 32 GB, a "microSD card module" with SPI pins, and six jumper wires. Some boards have a card slot already.

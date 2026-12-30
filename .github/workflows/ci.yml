@@ -248,6 +248,18 @@ jobs:
         if: success() || failure()
         run: python esp/esp32/tools/compare_energy.py
 
+  esp8266-tests:
+    name: ESP8266 tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Get the code (actions/checkout v7.0.1)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Build a MicroPython with the board's TLS and memory
+        run: docker build -t solar-esp8266 esp/esp8266/tests
+      - name: Run the board's program against the practice PVS
+        run: docker run --rm -v "$PWD:/repo:ro" solar-esp8266
+
   esp32-firmware:
     name: ESP32 firmware (${{ matrix.chip }})
     strategy:

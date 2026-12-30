@@ -103,6 +103,7 @@ Each guide goes from start to finish. On a computer, you connect the PVS to your
 | [Linux or Raspberry Pi](docs/install-linux.md) | A Raspberry Pi is enough |
 | [Docker](docs/install-docker.md) | For a Linux computer that already uses Docker |
 | [ESP32 board](esp/esp32/README.md) | For hobbyists: a board for about $10, so no computer has to stay on. You make its software yourself with Docker and copy it over USB. Not yet tested on a real board. An SD card can keep every reading. No dollars, no PG&E check, no email alerts and no battery values |
+| [ESP8266 board](esp/esp8266/README.md) | An older, smaller board that some people already have. It shows only the power right now and a chart of today. Not yet tested on a real board |
 
 The Mac version has been in use the longest; the others are new. If a step doesn't work for you, please [open an issue](https://github.com/km322/solar-monitor/issues). Issues are public, so leave out serial numbers.
 

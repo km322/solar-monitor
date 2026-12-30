@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Solar Monitor</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'%3E%3Ccircle cx='4' cy='4' r='4' fill='%23eb6834'/%3E%3C/svg%3E">
+<style>
+:root {
+  color-scheme: light dark;
+  --page: #f2f1ec; --card: #fcfcfb; --ink: #0b0b0b; --muted: #65645f; --line: #e1e0d9;
+  --solar: #eb6834; --home: #2a78d6;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #0d0d0d; --card: #1a1a19; --ink: #f0efec; --muted: #a3a29b; --line: #2c2c2a;
+    --solar: #d95926; --home: #3987e5;
+  }
+}
+body { margin: 0 auto; max-width: 720px; padding: 16px; font: 17px/1.4 system-ui, sans-serif; background: var(--page); color: var(--ink); }
+h1, h2 { margin: 0; font-size: 1.2rem; }
+p { margin: 4px 0 16px; font-size: 0.9rem; color: var(--muted); }
+section { padding: 16px; border-radius: 16px; background: var(--card); }
+dl { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 0 0 16px; }
+dl div { padding: 12px 10px; border-radius: 16px; background: var(--card); }
+dt { font-size: 0.85rem; color: var(--muted); }
+dd { margin: 0; font-size: min(5vw, 1.5rem); font-weight: 650; white-space: nowrap; }
+.old dd { opacity: 0.6; }
+#moment { white-space: nowrap; }
+i { display: inline-block; width: 10px; height: 10px; border-radius: 5px; }
+.solar { background: var(--solar); stroke: var(--solar); }
+.home { background: var(--home); stroke: var(--home); }
+svg { display: block; width: 100%; height: 220px; touch-action: pan-y; -webkit-user-select: none; }
+svg * { pointer-events: none; }
+path { fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+line { stroke: var(--line); }
+text { font-size: 12px; fill: var(--muted); }
+</style>
+</head>
+<body>
+<h1>Solar Monitor</h1>
+<p id="status" role="status">Loading…</p>
+<dl id="now">
+  <div><dt><i class="solar"></i> Solar</dt><dd id="solar">–</dd></div>
+  <div><dt><i class="home"></i> Home</dt><dd id="home">–</dd></div>
+  <div><dt id="direction">Grid</dt><dd id="grid">–</dd></div>
+</dl>
+<section>
+  <h2>Today</h2>
+  <p id="moment"></p>
+  <svg id="chart" role="img" aria-label="Solar and home power since midnight"></svg>
+</section>
+<script>
+const REFRESH_MS = 30000, TIMEOUT_MS = 25000, OLD_SECONDS = 300, GAP_SECONDS = 900;
+const LEFT = 30, TOP = 8, BOTTOM = 24;
+const $ = id => document.getElementById(id);
+const kw = value => isNaN(value) ? "–" : `${value.toFixed(2).replace("-0.00", "0.00")} kW`;
+const clock = (seconds, weekday) => new Date(seconds * 1000).toLocaleTimeString([], {weekday, hour: "numeric", minute: "2-digit"});
+const todayAt = hour => new Date().setHours(hour, 0, 0, 0) / 1000;
+let today = [], x;
+
+/** The readings, oldest first. Each has 16 bytes: the unix time, then solar, home and grid power in kW. */
+function decode(buffer) {
+  const times = new Uint32Array(buffer), power = new Float32Array(buffer), readings = [];
+  for (let i = 0; i < times.length; i += 4) {
+    if (times[i]) readings.push({time: times[i], solar: power[i + 1], home: power[i + 2], grid: power[i + 3]});
+  }
+  return readings.sort((a, b) => a.time - b.time);
+}
+
+function showNow(newest) {
+  const old = !newest || Date.now() / 1000 - newest.time > OLD_SECONDS;
+  $("now").classList.toggle("old", old);
+  $("status").textContent = !newest ? "No reading from the PVS yet."
+    : old ? `No reading from the PVS since ${clock(newest.time, "short")}.` : `Updated at ${clock(newest.time)}`;
+  if (!newest) return;
+  $("solar").textContent = kw(newest.solar);
+  $("home").textContent = kw(newest.home);
+  $("grid").textContent = kw(Math.abs(newest.grid));
+  $("direction").textContent = newest.grid < 0 ? "To grid" : "From grid";
+}
+
+function drawToday() {
+  const width = $("chart").clientWidth, height = $("chart").clientHeight - BOTTOM;
+  const start = todayAt(0), end = todayAt(24);
+  const highest = Math.max(0.5, ...today.flatMap(r => [r.solar, r.home]).filter(value => value > 0));
+  const step = [0.25, 0.5, 1, 2, 5, 10, 20, 50].find(s => highest <= 4 * s) ?? highest;
+  const top = Math.ceil(highest / step) * step;
+  x = time => LEFT + (time - start) / (end - start) * (width - LEFT);
+  const y = value => height - Math.max(0, value) / top * (height - TOP);
+  let marks = "";
+  for (let value = 0; value <= top; value += step) {
+    marks += `<line x1="${LEFT}" x2="${width}" y1="${y(value)}" y2="${y(value)}"/><text y="${y(value) + 4}">${value}</text>`;
+  }
+  for (const hour of [6, 12, 18]) {
+    marks += `<text x="${x(todayAt(hour))}" y="${height + 18}" text-anchor="middle">${clock(todayAt(hour))}</text>`;
+  }
+  for (const name of ["home", "solar"]) {
+    let last = 0, path = "";
+    for (const reading of today.filter(r => !isNaN(r[name]))) {
+      const point = `${x(reading.time).toFixed(1)} ${y(reading[name]).toFixed(1)}`;
+      path += reading.time - last > GAP_SECONDS ? `M${point}h0` : `L${point}`;
+      last = reading.time;
+    }
+    marks += `<path class="${name}" d="${path}"/>`;
+  }
+  $("chart").innerHTML = `${marks}<line id="cursor" y1="${TOP}" y2="${height}"/>`;
+  showMoment();
+}
+
+/** The numbers where the chart was tapped, until the next refresh. */
+function showMoment(event) {
+  const distance = reading => Math.abs(x(reading.time) - event.offsetX);
+  const reading = event && today.length && today.reduce((a, b) => distance(a) < distance(b) ? a : b);
+  $("moment").textContent = reading
+    ? `${clock(reading.time)}: solar ${kw(reading.solar)}, home ${kw(reading.home)}`
+    : "Power in kW. Tap for the numbers.";
+  $("cursor").style.display = reading ? "" : "none";
+  if (reading) $("cursor").setAttribute("transform", `translate(${x(reading.time)})`);
+}
+
+async function refresh() {
+  try {
+    const answer = await fetch("readings", {cache: "no-store", signal: AbortSignal.timeout(TIMEOUT_MS)});
+    const readings = decode(await answer.arrayBuffer());
+    today = readings.filter(reading => reading.time >= todayAt(0));
+    showNow(readings.at(-1));
+    drawToday();
+  } catch {
+    $("now").classList.add("old");
+    $("status").textContent = "The board doesn't answer. Trying again…";
+  }
+}
+
+$("chart").addEventListener("pointermove", showMoment);
+$("chart").addEventListener("pointerdown", showMoment);
+addEventListener("resize", drawToday);
+document.addEventListener("visibilitychange", () => document.hidden || refresh());
+setInterval(refresh, REFRESH_MS);
+drawToday();
+refresh();
+</script>
+</body>
+</html>
