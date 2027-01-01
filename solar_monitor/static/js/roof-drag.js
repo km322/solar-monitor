@@ -1,15 +1,16 @@
 /** Dragging in the roof editor with a mouse, pen or finger: when a drag starts and ends, and scrolling on the way. */
 
 const START_PX = 6;
-/** This close to an edge, in pixels, a drag scrolls, by at most this much per frame. */
+/** This close to an edge, and to one at the side, in pixels, a drag scrolls, by at most this much per frame. */
 const EDGE_PX = 48;
+const SIDE_EDGE_PX = 16;
 const SCROLL_PX = 12;
 
 /** How far to scroll for a pointer at `at`: negative near or before the low edge, positive near or past the high one. */
-function push(at, low, high) {
-  const speed = (depth) => Math.min(1, depth / EDGE_PX) * SCROLL_PX;
-  if (at < low + EDGE_PX) return -speed(low + EDGE_PX - at);
-  return at > high - EDGE_PX ? speed(at - high + EDGE_PX) : 0;
+function push(at, low, high, edge = EDGE_PX) {
+  const speed = (depth) => Math.min(1, depth / edge) * SCROLL_PX;
+  if (at < low + edge) return -speed(low + edge - at);
+  return at > high - edge ? speed(at - high + edge) : 0;
 }
 
 /**
@@ -30,7 +31,7 @@ export function initDragging(root, pick, scroller, view) {
       const down = push(drag.last.clientY, top, bottom);
       drag.hasLeftEdge ||= down === 0;
       if (drag.hasLeftEdge) window.scrollBy(0, down);
-      scroller().scrollBy(push(drag.last.clientX, box.left, box.right), 0);
+      scroller().scrollBy(push(drag.last.clientX, box.left, box.right, SIDE_EDGE_PX), 0);
       drag.item.onMove(drag.last);
     }
     requestAnimationFrame(step);

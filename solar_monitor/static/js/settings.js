@@ -62,7 +62,7 @@ const CARDS = [
     text: "From your latest NEM statement, for the true-up balance. A credit is negative.",
     guide: "money.md",
     fields: [
-      ["BILLING_SEED_PERIOD_END", "Last day of the statement period", "As MM/DD/YYYY."],
+      ["BILLING_SEED_PERIOD_END", "Last day of the statement", "As MM/DD/YYYY."],
       ["BILLING_SEED_YTD_NEM_BEFORE_TAXES", "YTD NEM Charges Before Taxes"],
       ["BILLING_SEED_YTD_NBC", "Non-bypassable charges", "YTD State Mandated Non-Bypassable Charges."],
       ["BILLING_SEED_YTD_MDC", "Minimum delivery charges", "Total Electric Minimum Delivery Charges."],

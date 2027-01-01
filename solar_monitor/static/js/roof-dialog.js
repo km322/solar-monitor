@@ -1,4 +1,4 @@
-/** The roof editor's window: a question before something is lost, or what is in a roof file before it is used. */
+/** The roof editor's window: a question before something is lost, how to use a file, or what is in a roof file before it is used. */
 
 import { $, el, icon, setChildren } from "./dom.js";
 import { plural } from "./format.js";
@@ -15,7 +15,7 @@ const MAX_PROBLEMS = 12;
 const TEXT_PX = 9;
 
 /** Open the window. actions: [label, what it does after closing the window] pairs; the last one stands out. */
-function show(title, closeLabel, content, actions) {
+export function show(title, closeLabel, content, actions) {
   $("rd-title").textContent = title;
   const buttons = [[closeLabel, () => {}], ...actions].map(([label, action], index) =>
     el("button", {

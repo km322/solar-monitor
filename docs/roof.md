@@ -8,18 +8,20 @@ Press **Edit** above the drawing, then arrange the roof by hand, read it from a 
 
 ## By hand
 
-1. Have a section for each side of the roof that has panels, and choose the direction it slopes down to. **Add another section** adds one.
-2. Drag each panel to its place, or tap the panel and then the place.
+Tap a panel or the roof. What you can do with it shows below the drawing.
+
+1. Have a section for each side of the roof that has panels. **Add a section** adds one. Tap a section's roof or name to change its name, the direction it slopes down to, and its rows and columns.
+2. Drag each panel to its place. With a finger, tap the panel first. Without dragging, tap the panel, press **Move** and tap its new place. Two panels swap their places.
 
 You can save an unfinished roof and go on later. Its empty places are not kept.
 
 ## With a file
 
-1. Press **Download the file** and open it in any spreadsheet program.
+1. Press **Use a file**, then **Download the roof**, and open the file in any spreadsheet program.
 2. Move the serial numbers until they look like your roof, and save the file as CSV.
-3. Choose it in the editor. The app shows the roof it understood, and what to fix in which row.
+3. Press **Use a file** again and choose it. The app shows the roof it understood, and what to fix in which row.
 
-[roof-example.csv](roof-example.csv) is a finished example. **Download this roof** in the editor saves your own drawing as such a file, but not where its sections are on the drawing or the panels' numbers.
+[roof-example.csv](roof-example.csv) is a finished example. The file does not keep where the sections are on the drawing, or the panels' numbers.
 
 | In the file | Meaning |
 |---|---|
@@ -35,8 +37,8 @@ In the rows below `Layout`, write the last characters of each serial number, eno
 
 Solar Monitor numbers the panels in the order it first saw them, which is rarely their order on the roof. In the editor you can change that:
 
-- **Number them in order** numbers the panels section by section, from the top left of each one. The button shows while they are in another order.
-- To change a single panel, tap it on the roof and choose another **Number**. It swaps with the panel that has that number.
+- **Number in order** numbers the panels section by section, from the top left of each one. The button shows while they are in another order and nothing is chosen.
+- To change a single panel, tap it and choose another **Number**. It swaps with the panel that has that number.
 
 Every screen and email uses these numbers. When a microinverter is replaced, the new one gets the number of the old one.
 

@@ -9,9 +9,9 @@ export const LIMITS = { sections: 12, panels: 64, name: 40, faces: 359, tilt: 60
 export const USUAL_TILT = 20;
 /** Clockwise from north, 45 degrees apart. */
 export const DIRECTIONS = ["North", "North-east", "East", "South-east", "South", "South-west", "West", "North-west"];
-/** The nearest existing place is preferred to a new spot, and a full row to half a row, by this much of a panel. */
+/** The nearest existing place is preferred to a new spot, and being in line with the others to half a panel beside them, by this much of a panel. */
 const PLACE_PULL = 0.2;
-const HALF_ROW_PUSH = 0.15;
+const HALF_STEP_PUSH = 0.15;
 
 /** "South-west", or "200°" for a direction without a name. */
 export const directionName = (faces) => DIRECTIONS[faces / 45] || `${faces}°`;
@@ -78,7 +78,7 @@ export function putPanel(sections, sn, spot) {
     const swap = (cell) => (cell === place ? { ...cell, sn } : cell.sn === sn ? { ...cell, sn: place.sn } : cell);
     return sections.map((section) => ({ ...section, cells: section.cells.map(swap) }));
   }
-  const added = changeCells(sections, spot.section, (cells) => [...cells.filter((cell) => cell.sn !== sn && (cell.sn || !overlaps(cell, spot))), { sn, row: spot.row, col: spot.col }]);
+  const added = changeCells(sections, spot.section, (cells) => [...cells.filter((cell) => cell.sn !== sn && (cell.sn || !overlaps(cell, spot))), { sn, row: spot.row, col: spot.col }].sort((a, b) => a.row - b.row || a.col - b.col));
   return from && from.section !== spot.section ? changeCells(added, from.section, (cells) => cells.filter((cell) => cell.sn !== sn)) : added;
 }
 
@@ -118,11 +118,12 @@ function isNear(cells, { row, col }) {
 export function snap({ cells }, point, sn) {
   const halfSteps = (value) => [-0.5, 0, 0.5].map((step) => Math.round(value * 2) / 2 + step);
   const distance = (spot) => Math.max(Math.abs(spot.row - point.row), Math.abs(spot.col - point.col));
+  const isInLine = (spot) => cells.every((cell) => cell.sn === sn || cell.row !== spot.row || Number.isInteger(cell.col - spot.col));
   const places = cells.map((cell) => ({ row: cell.row, col: cell.col, off: distance(cell) - PLACE_PULL }));
   const spots = halfSteps(point.row)
     .flatMap((row) => halfSteps(point.col).map((col) => ({ row, col })))
     .filter((spot) => isNear(cells, spot) && !isTaken(cells, spot, sn))
-    .map((spot) => ({ ...spot, off: distance(spot) + (Number.isInteger(spot.row) ? 0 : HALF_ROW_PUSH) }));
+    .map((spot) => ({ ...spot, off: distance(spot) + (Number.isInteger(spot.row) ? 0 : HALF_STEP_PUSH) + (isInLine(spot) ? 0 : HALF_STEP_PUSH) }));
   const [nearest = null] = [...places, ...spots].filter((spot) => distance(spot) <= 1).sort((a, b) => a.off - b.off);
   return nearest;
 }

@@ -31,6 +31,15 @@ function dragNode(node, finish = () => fire(root, "pointerup", { pointerId: 1, c
   finish();
 }
 
+/** Move a panel without dragging it: where is a place, or the panel to swap it with. */
+function move(panel, where) {
+  tap(panel);
+  tap("move");
+  tap(where);
+}
+
+const selected = (key) => byKey(key).querySelector("option[selected]").value;
+
 function type(key, text) {
   byKey(key).value = text;
   fire(byKey(key), "change");
@@ -50,16 +59,55 @@ beforeEach(() => {
   roofEditor.open();
 });
 
-afterEach(() => {
+/** The click that follows a drag is ignored for a moment, which must be over before the next test. */
+afterEach(async () => {
+  await settled();
   if (dialog.open) dialog.close();
   if (!roofEditor.isOpen()) return;
   press("Cancel");
   if (dialog.open) answer("Leave without saving");
 });
 
-test("tapping two panels swaps them, and Save sends the roof and closes the editor", async () => {
+test("a tap on another panel only chooses that one", () => {
   tap("panel-A1");
   tap("panel-C3");
+  assert.deepEqual([message(), selected("number")], ["Panel 3 is chosen. Drag it, or change it below.", "3"]);
+  press("Cancel");
+  assert.deepEqual([dialog.open, roofEditor.isOpen()], [false, false]);
+});
+
+test("only what can be done with the chosen thing shows, and closing it brings the focus back to it", () => {
+  const shown = () => ["add", "move", "name"].filter(byKey);
+  assert.deepEqual(shown(), ["add"]);
+  for (const [key, tools] of [["panel-A1", ["move"]], ["name-0", ["name"]], ["add", []]]) {
+    tap(key);
+    assert.deepEqual(shown(), tools);
+    fire(root.querySelector('button[aria-label="Close"]'), "click");
+    assert.deepEqual([shown(), document.activeElement], [["add"], byKey(key)]);
+  }
+});
+
+test("a tap on an empty place moves a panel only after Move", () => {
+  tap("name-0");
+  tap("column");
+  tap("panel-A1");
+  tap("place-0-0-3");
+  assert.equal(message(), "This place is chosen. Tap the panel that belongs here.");
+  tap("close");
+  move("panel-A1", "place-0-0-3");
+  assert.equal(message(), "Panel 1 is in House.");
+});
+
+test("the focus goes to the title when what had it can't be used any more", async () => {
+  drag("name-0");
+  await settled();
+  byKey("undo").focus();
+  tap("undo");
+  assert.equal(document.activeElement, $("re-title"));
+});
+
+test("Move and another panel swaps the two, and Save sends the roof and closes the editor", async () => {
+  move("panel-A1", "panel-C3");
   assert.equal(message(), "Panel 1 is in House. Panel 3 took its old place.");
   press("Save");
   await settled();
@@ -69,8 +117,7 @@ test("tapping two panels swaps them, and Save sends the roof and closes the edit
 
 test("the panels are numbered in the order of their places, and the Panels screen has the numbers after Save", async () => {
   assert.ok(!byKey("number-all"));
-  tap("panel-A1");
-  tap("panel-C3");
+  move("panel-A1", "panel-C3");
   tap("number-all");
   assert.match(message(), /numbered from the top left/);
   assert.ok(!byKey("number-all"));
@@ -107,6 +154,7 @@ test("placing a waiting panel chooses the next one", () => {
   tap("panel-A1");
   press("Take off");
   assert.equal(message(), "Panel 1 is off the roof.");
+  tap("name-0");
   tap("column");
   tap("panel-A1");
   tap("place-0-0-0");
@@ -116,6 +164,7 @@ test("placing a waiting panel chooses the next one", () => {
 });
 
 test("the row of a chosen place moves by half a panel, and the place stays chosen", () => {
+  tap("name-0");
   tap("column");
   tap("place-0-0-3");
   tap("shift-0.5");
@@ -126,6 +175,7 @@ test("the row of a chosen place moves by half a panel, and the place stays chose
 });
 
 test("leaving asks first only when something changed, and undo takes that back", () => {
+  tap("name-0");
   tap("row");
   press("Cancel");
   assert.equal(dialog.open, true);
@@ -136,17 +186,20 @@ test("leaving asks first only when something changed, and undo takes that back",
 });
 
 test("a typed name is used when the key or click that ended the typing is over", async () => {
+  tap("name-0");
   type("name", "Front");
   assert.notEqual(message(), "The section is called Front now.");
   await settled();
   assert.equal(message(), "The section is called Front now.");
   page.isPressed = true;
   type("name", "Back");
+  tap("panel-A1");
   tap("name-0");
   assert.equal(message(), "Back is chosen. Drag it, or change it below.");
 });
 
 test("a button that ends the typing of a name already calls the section by it", () => {
+  tap("name-0");
   page.isPressed = true;
   type("name", "Front");
   tap("landscape");
@@ -154,14 +207,15 @@ test("a button that ends the typing of a name already calls the section by it", 
 });
 
 test("a typed name is not lost when the press that ended the typing drags a panel", () => {
+  tap("name-0");
   page.isPressed = true;
   type("name", "Front");
   drag("panel-B2");
-  assert.equal(message(), "Panel 2 is off the roof.");
-  assert.equal(byKey("name").value, "Front");
+  assert.deepEqual([message(), byKey("name-0").textContent], ["Panel 2 is off the roof.", "Front"]);
 });
 
 test("values typed in two fields are both used when no click came between them", async () => {
+  tap("name-0");
   page.isPressed = true;
   type("name", "Front");
   page.isPressed = false;
@@ -171,6 +225,7 @@ test("values typed in two fields are both used when no click came between them",
 });
 
 test("a drag that starts beside the roof does not move its only section", () => {
+  tap("name-0");
   const before = message();
   for (const node of [root.querySelectorAll("button").find((button) => button.textContent === "Save"), byKey("name"), $("re-title")]) dragNode(node);
   assert.equal(message(), before);
@@ -186,6 +241,26 @@ test("undo ends a drag, so that the drop does not bring the undone move back", (
     fire(root, "pointerup", { pointerId: 1, clientX: 50, clientY: 0 });
   });
   assert.equal(message(), "The last change is undone.");
+});
+
+test("a section is added with a shape, and its first place waits for a panel that is not on the roof", () => {
+  tap("add");
+  type("add-faces", "270");
+  fire(root.querySelector('button[aria-label="2 rows of 3"]'), "click");
+  assert.equal(message(), "Roof 1 is added. Panel 4 is first: tap its place, or choose another panel.");
+  tap("place-1-1-2");
+  assert.equal(message(), "Panel 4 is in Roof 1.");
+  tap("name-1");
+  assert.equal(selected("faces"), "270");
+});
+
+test("removing the last section leaves an empty roof, which Save removes", async () => {
+  tap("name-0");
+  press("Remove section");
+  assert.match(message(), /^The roof is empty\./);
+  press("Save");
+  await settled();
+  assert.deepEqual([sent, roofEditor.isOpen()], [[null], false]);
 });
 
 test("the roof from a file is used after it was shown", async () => {
@@ -210,8 +285,7 @@ test("a file that is read only after the editor closed is not shown", async () =
 });
 
 test("a roof that somebody else saved is replaced only after asking", async () => {
-  tap("panel-A1");
-  tap("panel-C3");
+  move("panel-A1", "panel-C3");
   onServer = OTHER;
   press("Save");
   await settled();
@@ -222,11 +296,9 @@ test("a roof that somebody else saved is replaced only after asking", async () =
 });
 
 test("what changes while the server saves stays in the editor for the next save", async () => {
-  tap("panel-A1");
-  tap("panel-C3");
+  move("panel-A1", "panel-C3");
   press("Save");
-  tap("panel-A1");
-  tap("panel-B2");
+  move("panel-A1", "panel-B2");
   await settled();
   assert.deepEqual([sent.map(onRoof), roofEditor.isOpen()], [[["C3", "B2", "A1"]], true]);
   press("Save");
@@ -235,8 +307,7 @@ test("what changes while the server saves stays in the editor for the next save"
 });
 
 test("an undo while the server saves is kept by the next save", async () => {
-  tap("panel-A1");
-  tap("panel-C3");
+  move("panel-A1", "panel-C3");
   press("Save");
   tap("undo");
   await settled();
@@ -247,9 +318,9 @@ test("an undo while the server saves is kept by the next save", async () => {
 });
 
 test("a value still being typed when a save closes the editor is dropped", async () => {
-  tap("panel-A1");
-  tap("panel-C3");
+  move("panel-A1", "panel-C3");
   press("Save");
+  tap("name-0");
   page.isPressed = true;
   type("name", "Front");
   await settled();
@@ -264,10 +335,10 @@ test("a roof that could not be saved stays open and says why", async (t) => {
     [() => ({ status: 500 }), "The roof was not saved: error 500."],
     [() => Promise.reject(new TypeError("no answer")), "The roof was not saved, because the solar computer did not answer. Try again in a moment."],
   ]) {
+    tap("name-0");
     tap("row");
     tap("undo");
-    tap("panel-A1");
-    tap("panel-C3");
+    move("panel-A1", "panel-C3");
     page.answer = failure;
     press("Save");
     await settled();

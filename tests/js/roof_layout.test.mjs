@@ -123,6 +123,7 @@ test("dropping snaps to places first, then to half steps, never onto part of ano
   assert.deepEqual(at(0.2, 2.3), [0, 2]);
   assert.deepEqual(at(0, 2.5), [0, 2.5]);
   assert.deepEqual(at(1.1, 0.6), [1, 0.5]);
+  assert.deepEqual(at(0, 2.7, "B"), [0, 3]);
   assert.deepEqual(at(0, 0.5, "A"), [0, 0]);
   assert.deepEqual(at(0.1, 1.4), [0, 1]);
   assert.equal(at(5, 0), null);
