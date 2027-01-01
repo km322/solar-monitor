@@ -102,6 +102,21 @@ bool SectorLog::append(uint32_t time, const void* payload, size_t size) {
     return true;
 }
 
+bool SectorLog::take_over(const SectorLog& former) {
+    uint8_t piece[256];
+    const uint32_t newest = former.newest_;
+    for (uint32_t sequence = newest > sectors_ ? newest - sectors_ + 1 : 1; sequence <= newest; ++sequence) {
+        if (!former.sector(sequence)) continue;
+        if (!flash_.erase_sector(base(sequence))) return false;
+        for (uint32_t at = 0; at < kSectorBytes; at += sizeof piece) {
+            std::memcpy(piece, flash_.data() + former.base(sequence) + at, sizeof piece);
+            if (!flash_.write(base(sequence) + at, piece, sizeof piece)) return false;
+        }
+    }
+    open(first_sector_, sectors_);
+    return true;
+}
+
 bool SectorLog::withdraw_from(const Record& first) {
     end_ = 0;
     for (uint32_t sequence = newest_; sequence >= first.sequence; --sequence) {

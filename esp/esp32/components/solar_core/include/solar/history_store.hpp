@@ -14,6 +14,7 @@ struct Layout {
     uint16_t days = 0;
     uint16_t readings = 0;
     static Layout for_size(size_t flash_bytes);
+    size_t bytes() const { return (size_t{state} + days + readings) * kSectorBytes; }
 };
 
 /// The history on flash. Only the readings are recorded; the day records and everything in RAM follow from them.
@@ -71,8 +72,12 @@ class HistoryStore final : public HistoryReader, public ReadingStore, private Da
         Time noon() const { return Time{totals.start} + 12 * kHourSeconds; }
     };
 
-    void load_state();
+    /// The split that the state was written with; all 0 without one.
+    Layout load_state();
     bool write_state();
+    /// Moves the newest readings to where they are in a partition that became smaller. The new state comes last, so a
+    /// power cut before that only repeats it.
+    void take_over(const Layout& former);
     void replay();
     /// Puts what is new in this poll into reading_ and gives new panels an id.
     void gather(Time polled, const Readings& readings);

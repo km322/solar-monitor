@@ -14,14 +14,13 @@ from datetime import date, datetime, timedelta
 from random import Random
 from zoneinfo import ZoneInfo
 
-from contract_test import COUNTERS, Board, PythonApp
+from contract_test import COUNTERS, PANEL_KWH, SITE_KWH, STORED_HOURS, STORED_PANEL_KWH, Board, PythonApp
 from made_up_home import POLL_OFFSET, POLL_SECONDS, Home, Reading
 
 from solar_monitor.api.common import fill_site_buckets, precise
 from solar_monitor.energy import local_date, span_buckets
 
 ZONE = ZoneInfo("America/Los_Angeles")
-TOLERANCE_KWH = 0.0000021
 HOUR = 3600
 RANDOM_HISTORIES = 200
 FAULTS = ("outage", "outage", "bad", "bad", "reset", "source", "missing", "panel_bad", "panel_reset")
@@ -222,19 +221,21 @@ class Comparison:
         self.values = 0
         self.differences: list[str] = []
 
-    def expect(self, what: str, python: object, board: object) -> None:
+    def expect(self, what: str, python: object, board: object, tolerance: float = SITE_KWH) -> None:
         self.values += 1
         numbers = isinstance(python, float) and isinstance(board, float)
-        if abs(python - board) > TOLERANCE_KWH if numbers else python != board:
+        if abs(python - board) > tolerance * 1.05 if numbers else python != board:
             self.differences.append(f"{what}: Python {python}, board {board}")
 
-    def buckets(self, what: str, python: list[dict], board: list[dict]) -> None:
+    def buckets(self, what: str, python: list[dict], board: list[dict], stored_until: int = 0) -> None:
         """Whether a bucket without data is "estimated" is never shown."""
         for expected, found in zip(python, board, strict=True):
             place = f"{what} {datetime.fromtimestamp(expected['start'], ZONE):%b %d %H:%M}"
+            stored = STORED_HOURS if expected["start"] < stored_until else {}
             for name, value in expected.items():
                 if name != "estimated" or expected["has_data"]:
-                    self.expect(f"{place} {name}", value, found[name])
+                    tolerance = stored.get(f".buckets.{name}", SITE_KWH)
+                    self.expect(f"{place} {name}", value, found[name], tolerance)
 
 
 def python_buckets(python: PythonApp, kind: str, first: date, last: date) -> list[dict]:
@@ -266,7 +267,8 @@ def compare_answers(result: Comparison, python: PythonApp, board: Board, now: in
     for kind, starts in (("day", days), ("week", sundays)):
         answers = [ask_board(f"/api/history?range={kind}&date={start}") for start in starts]
         found = [bucket for answer in answers for bucket in answer["buckets"]]
-        result.buckets(f"{asked}, {kind}", python_buckets(python, kind, first, today), found)
+        stored_until = at(today) if kind == "day" else 0
+        result.buckets(f"{asked}, {kind}", python_buckets(python, kind, first, today), found, stored_until)
     for kind in ("month", "year", "lifetime"):
         path = f"/api/history?range={kind}"
         expected, found = python.ask(now, path), ask_board(path)
@@ -277,12 +279,13 @@ def compare_answers(result: Comparison, python: PythonApp, board: Board, now: in
     for expected, found in cards:
         serial = expected["sn"]
         for name in ("sn", "today_kwh", "status"):
-            result.expect(f"{asked}, {serial} {name}", expected[name], found[name])
+            result.expect(f"{asked}, {serial} {name}", expected[name], found[name], PANEL_KWH)
         path = f"/api/panels/{serial}"
         days = zip(python.ask(now, path)["daily"], ask_board(path)["daily"], strict=True)
         for expected_day, found_day in days:
             for name, value in expected_day.items():
-                result.expect(f"{asked}, {serial} {expected_day['date']} {name}", value, found_day[name])
+                what = f"{asked}, {serial} {expected_day['date']} {name}"
+                result.expect(what, value, found_day[name], STORED_PANEL_KWH + PANEL_KWH)
 
 
 def compare(history: History) -> tuple[str, int, list[str]]:

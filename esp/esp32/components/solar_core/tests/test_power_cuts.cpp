@@ -59,6 +59,9 @@ std::string answers(const HistoryStore& store) {
         const PanelInfo panel = store.panel(i);
         text += std::string(panel.serial) + " " + std::to_string(panel.last.measured) + "\n";
     }
+    if (const auto below = store.home_below_zero(0)) {
+        text += std::to_string(below->count) + " below zero until " + std::to_string(below->last) + "\n";
+    }
     return text + std::to_string(store.newest());
 }
 
@@ -145,9 +148,47 @@ void test_cuts(bool wrong_clock) {
                 cuts.size());
 }
 
+std::string start(SimFlash& flash) {
+    flash.power_on();
+    HistoryStore store(flash, los_angeles());
+    store.open();
+    return answers(store);
+}
+
+/// The first start after the partition became smaller: whenever the power goes, the next one does all of it.
+void test_cuts_while_the_readings_move() {
+    SimFlash former = former_flash({4, 21, 15});
+    {
+        HistoryStore store(former, los_angeles());
+        store.open();
+        for (Poll& poll : MadeHouse(6).polls(minutes_into(kFirst, 0), minutes_into(add_days(kFirst, 4), 0))) {
+            if (poll.time > minutes_into(add_days(kFirst, 3), 0)) poll.readings.live.home_kw = -200'000;
+            EXPECT(store.add(poll.time, poll.readings) == ReadingStore::Added::kStored);
+        }
+    }
+    former.shrink(16);
+    SimFlash moved = former;
+    const std::string whole = start(moved);
+    const int operations = moved.operations() - former.operations();
+    EXPECT(start(moved) == whole && moved.operations() - former.operations() == operations);
+    for (int operation = 1; operation <= operations; ++operation) {
+        for (int damage = 0; damage < SimFlash::kDamageKinds; ++damage) {
+            SimFlash flash = former;
+            flash.cut_at(operation, damage);
+            start(flash);
+            EXPECT(!flash.powered());
+            flash.cut_at(operation * 7 % operations + 1, damage);
+            start(flash);
+            EXPECT(start(flash) == whole);
+        }
+    }
+    std::printf("moving the readings: %d writes and erases, each cut in %d ways\n", operations, SimFlash::kDamageKinds);
+}
+
 }
 
 int main() {
     test_cuts(false);
     test_cuts(true);
+    test_cuts_while_the_readings_move();
 }

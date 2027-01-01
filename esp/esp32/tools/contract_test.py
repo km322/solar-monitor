@@ -38,20 +38,30 @@ from solar_monitor.api import scales
 from solar_monitor.live import LiveFeed
 
 HOST_PROGRAM = REPO / "esp/esp32/components/solar_core/build/host"
-FLASH_SECTORS = 616
-MAX_DIFFERENCE = 0.000002
-KWH = {
-    "production",
-    "consumption",
-    "net",
-    "max_kwh",
-    "today_kwh",
-    "kwh",
-    "today_kwh_max",
-    "daily_kwh_max",
-    "seven_day_average_kwh",
-    "energy_kwh",
+FLASH_SECTORS = 248
+SERIES = ("production", "consumption", "net")
+SITE_KWH = 0.000002
+PANEL_KWH = 0.00002
+PANEL_WATTS = 0.05
+STORED_HOUR_KWH = 0.0015
+STORED_PANEL_KWH = 0.001
+TOLERANCE = {
+    **{f"{part}.{series}": SITE_KWH for part in (".today", ".buckets", ".totals") for series in SERIES},
+    ".scale.max_kwh": SITE_KWH,
+    **dict.fromkeys((".panels.today_kwh", ".today_kwh", ".details.lifetime_kwh"), PANEL_KWH),
+    **dict.fromkeys((".scale.today_kwh_max", ".scale.daily_kwh_max", ".frames.energy_kwh"), PANEL_KWH),
+    **dict.fromkeys((".panels.power_w", ".total_power_w", ".scale.power_w_max"), PANEL_WATTS),
+    **dict.fromkeys((".today_curve.w", ".peak_w_today", ".frames.power_w"), PANEL_WATTS),
+    **dict.fromkeys((".daily.kwh", ".seven_day_average_kwh"), STORED_PANEL_KWH),
 }
+"""How far each number may be from the Python app's, by its place. DESIGN.md section 1 says why."""
+STORED_HOURS = {
+    ".buckets.production": STORED_HOUR_KWH,
+    ".buckets.consumption": STORED_HOUR_KWH,
+    ".buckets.net": 2 * STORED_HOUR_KWH,
+    ".totals.net": 2 * STORED_HOUR_KWH,
+}
+"""Likewise for the day chart of a day that the board has written to its flash."""
 SITE_VALUES = ("solar_kw", "home_kw", "grid_kw", "solar_kwh", "home_kwh", "grid_kwh")
 COUNTERS = ("solar_kwh", "home_kwh", "grid_kwh")
 Change = Callable[[Reading], None]
@@ -136,25 +146,28 @@ class PythonApp:
         return api.panel_detail(self.conn, url.path.rpartition("/")[2], self.zone, now)
 
 
-def differences(expected: object, got: object, where: str = "") -> Iterable[str]:
-    """Where the two answers differ, each as one line."""
+def differences(
+    expected: object, got: object, tolerance: dict[str, float] = TOLERANCE, where: str = "", parts: int = 1
+) -> Iterable[str]:
+    """Where the two answers differ, each as one line. ``parts``: the numbers that one beside them adds up."""
     if type(expected) is not type(got):
         yield f"{where}: expected {expected!r}, got {got!r}"
     elif isinstance(expected, dict):
         if list(expected) != list(got):
             yield f"{where}: expected members {list(expected)}, got {list(got)}"
             return
+        parts = max(1, len(expected.get("panels", ())))
         for name in expected:
-            yield from differences(expected[name], got[name], f"{where}.{name}")
+            yield from differences(expected[name], got[name], tolerance, f"{where}.{name}", parts)
     elif isinstance(expected, list):
         if len(expected) != len(got):
             yield f"{where}: expected {len(expected)} entries, got {len(got)}"
             return
         for index, pair in enumerate(zip(expected, got, strict=True)):
-            yield from differences(*pair, f"{where}[{index}]")
+            yield from differences(*pair, tolerance, f"{where}[{index}]")
     elif expected != got:
-        name = re.search(r"\.(\w+)(\[\d+])?$", where)
-        if not (name and name[1] in KWH and abs(expected - got) <= MAX_DIFFERENCE * 1.01):
+        allowed = tolerance.get(re.sub(r"\[\d+]", "", where))
+        if allowed is None or abs(expected - got) > allowed * parts * 1.01:
             yield f"{where}: expected {expected!r}, got {got!r}"
 
 
@@ -170,6 +183,8 @@ class Case:
         self.problems: Problems = []
         self.adjust: Callable[[object], None] | None = None
         """Turns Python's answer into the board's own, where DESIGN.md says that they differ."""
+        self.tolerance: dict[str, float] = {}
+        """Where this case allows more than ``TOLERANCE``."""
 
     def at(self, moment: str) -> int:
         return int(datetime.fromisoformat(moment).replace(tzinfo=self.zone).timestamp())
@@ -226,7 +241,9 @@ class Case:
                 self.adjust(expected)
             _, _, body = self.board.ask(self.now, path)
             got = json.loads(body)
-            found = [f"{moment} {path} {line}" for line in differences(expected, got)]
+            is_stored_day = "range=day&" in path and str(self.day(self.now)) not in path
+            tolerance = TOLERANCE | (STORED_HOURS if is_stored_day else {}) | self.tolerance
+            found = [f"{moment} {path} {line}" for line in differences(expected, got, tolerance)]
             if expected == got and body != json.dumps(expected):
                 found = [f"{moment} {path}: the numbers are written differently"]
             self.problems += found
@@ -259,8 +276,8 @@ class Case:
         """The board's total for a period, in millionths."""
         return round(self.answer(f"/api/history?{period}")["totals"][series] * UNIT)
 
-    def expect_energy(self, got: int, wanted: int, what: str) -> None:
-        if abs(got - wanted) > 2:
+    def expect_energy(self, got: int, wanted: int, what: str, most: float = SITE_KWH) -> None:
+        if abs(got - wanted) > most * UNIT:
             self.problems.append(f"{what}: expected {wanted} millionths of a kWh, got {got}")
 
     def restart(self, zone: str | None = None, **settings: object) -> int:
@@ -574,8 +591,10 @@ def bad_reads_of_one_panel_over_midnight() -> Problems:
     after = panel.kwh
     c.run("2026-08-06 20:00")
     days = {day["date"]: day["kwh"] for day in c.answer("/api/panels/E00000000000002")["daily"]}
-    c.expect_energy(round(days["2026-08-06"] * UNIT), panel.kwh - after, "the day after")
-    c.expect_energy(round(days["2026-08-05"] * UNIT), before - midnight, "the day before")
+    c.expect_energy(round(days["2026-08-06"] * UNIT), panel.kwh - after, "the day after", PANEL_KWH)
+    c.expect_energy(
+        round(days["2026-08-05"] * UNIT), before - midnight, "the day before", STORED_PANEL_KWH + PANEL_KWH
+    )
     return c.finish()
 
 
@@ -586,9 +605,10 @@ def late_reading_of_a_stored_day() -> Problems:
     panel = c.home.panels["E00000000000002"]
     c.run("2026-08-04 15:00")
     c.polls(1)
-    path, on_time = "/api/panels/E00000000000002", c.answer("/api/panels/E00000000000002")["daily"][-1]
     panel.reports = False
     c.run("2026-08-05 03:30")
+    path = "/api/panels/E00000000000002"
+    on_time = c.answer(path)["daily"][-2]
     evening = c.at("2026-08-04 20:00")
     c.polls(1, lambda reading: reading.panels.update(E00000000000002=(evening, 0, panel.kwh)))
     python, board = c.python.ask(c.now, path)["daily"][-2], c.answer(path)["daily"][-2]
@@ -926,7 +946,9 @@ def full_rings() -> Problems:
 
 @case(17, ("America/New_York",), ("Pacific/Honolulu",))
 def another_time_zone(zone: str) -> Problems:
-    """Hours already stored stay the hours they were. The best day so far stays one of the old zone."""
+    """Hours already stored stay the hours they were: a day of the new zone has those of two stored days. The
+    best day so far stays one of the old zone.
+    """
     c = Case("2026-08-01 08:00")
     c.run("2026-08-03 11:58")
     c.home.home_kwh += 5 * UNIT
@@ -939,6 +961,7 @@ def another_time_zone(zone: str) -> Problems:
 
     c.compare("/api/history?range=week")
     c.adjust = keep_best_day
+    c.tolerance = {place: 2 * STORED_HOUR_KWH for place, most in TOLERANCE.items() if most == SITE_KWH}
     c.restart(zone)
     c.zone = c.python.zone = ZoneInfo(zone)
     c.run(c.now + 2 * 86400)
@@ -1152,7 +1175,8 @@ class WebPair:
         )
         own = expected[0] in (501, 421) or expected[1]["Cache-Control"] == "no-cache" or path == "/api/check"
         if not own and expected[2].startswith("{"):
-            self.case.problems += differences(json.loads(expected[2]), json.loads(got[2]), what)
+            found = differences(json.loads(expected[2]), json.loads(got[2]))
+            self.case.problems += [f"{what} {line}" for line in found]
         elif not own:
             self.case.expect(got[2], expected[2], f"{what} body")
         return expected, got

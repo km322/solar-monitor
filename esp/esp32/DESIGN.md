@@ -25,8 +25,8 @@ restart as while running.
 
 | Log | One record | Written | Kept |
 | --- | --- | --- | --- |
-| readings | one poll: site values, and every panel with a new measurement | after each good poll | 8 to 32 days |
-| days | one local day: hourly solar, home, grid; each panel's kWh; totals | once, when the day has been over for 3 hours | 11 to 16 years |
+| readings | one poll: site values, and every panel with a new measurement | after each good poll | 5 to 20 days |
+| days | one local day: hourly solar, home, grid; each panel's kWh; totals | once, when the day has been over for 3 hours | 5 to 8 years |
 | state | panel serials and models, PVS addresses, layout | a new panel, a panel silent for a day, a new address | the newest |
 
 RAM holds the running counters and the open days. After a restart it is rebuilt by replaying the
@@ -86,17 +86,18 @@ but not back: it did start over.
 panel remembers `G` when it last had made more than 1 Wh. Red needs 24 h of `G` since then; a panel
 without any interval in those 24 h is not judged.
 
-**Chart scales** read only the 40-byte day totals: the best hour and day that aren't estimated, and the best week,
-month and year, from two years back, with the panels' rating as the floor. They are worked out for each answer, not kept.
-**Home below zero** keeps the lowest value, last time and count per hour for 169 hours.
+**Chart scales** read only the day totals, 36 bytes of each record: the best hour and day that aren't estimated, and
+the best week, month and year, from two years back, with the panels' rating as the floor. They are worked out for each
+answer, not kept. **Home below zero** keeps the lowest value, last time and count per hour for 169 hours.
 
 ### The replay of a day (`Timelapse`)
 
 `/api/timelapse` counts the stored readings again, with the `PanelCounter` that the engine uses too. So a panel's last
 value is what `/api/panels/<sn>` has for that day.
 
-- It starts with the 3 days before, for what each panel's energy is measured from. When the readings ring has gone round,
-  a day has frames only if all readings of those 3 days are still there too: 8 days back with 48 panels, about 21 with 20.
+- It starts with the 3 days before, for what each panel's energy is measured from. When the readings ring has gone
+  round, a day has frames only if all readings of those 3 days are still there too: in June 11 days back with 20
+  panels, 3 with 48 and 1 with 64.
 - Then it reads one frame (5 minutes) after the other, and between them the lock is free. A frame may be in several polls:
   the start finds the longest time between measuring and polling, and each frame looks that far ahead. The order of the
   readings doesn't matter.
@@ -129,8 +130,8 @@ before every other question.
 
 - 21 situations: normal days, both time changes, outages (20 min, 6 h, 4 days, over midnight), resets at 3:00, 13:00
   and 23:00, one panel's reset, bad reads, missing values, changes of source, no home meter, dead, silent and new
-  panels. No difference above 0.000002 kWh.
-- 200 random weeks with 3 to 7 faults each, the same ones in every run: no difference.
+  panels. No difference above the rounding in the table below.
+- 200 random weeks with 3 to 7 faults each, the same ones in every run: no difference either.
 - Hours and days come from one pass of the Python app over all readings, not from its day chart, and the random bad
   reads of a panel are kept off the night and off its last readings of a day: the table says why.
 
@@ -141,6 +142,9 @@ The chart scales and home below zero are compared by the contract test only.
 | What | When | Why it is fine |
 | --- | --- | --- |
 | kWh differ by up to 0.000002 | an interval crosses an hour | rounding once instead of never; far below what is shown |
+| an hour differs by up to 0.0015 kWh, its net by 0.003 | the day chart of an earlier day | day records have whole Wh (section 2), and the page shows 10. All totals are exact, the day's hours of solar and home add up to them, and so do weeks, months and years |
+| a panel's day differs by up to 0.001 kWh | an earlier day | the same. The PVS's own panel counters move in steps of half a Wh |
+| panels differ by up to 0.05 W and 0.00002 kWh | now, today and in a replay | readings have 0.1 W and 0.01 Wh of a panel, and the page shows whole watts |
 | Day chart, hours next to midnight | bad reads or missing values across midnight | Python's day chart sees only 3 readings before and 1 after the day, and then disagrees with its own week chart. The board always agrees with the week chart |
 | a drop stays a reset | the counter comes back after more than 2.5 h | bad reads last minutes. Python looks ahead without limit and takes any jump back for the end of bad reads |
 | a panel's bad reads count as another reset | they come within 2.5 h after its counter really started over, while it is still below a tenth of its old value | one panel, one day, a fraction of a kWh. The board remembers one drop per panel |
@@ -168,8 +172,30 @@ The chart scales and home below zero are compared by the contract test only.
 
 ## 2. On flash
 
-Partition `history`: 616 sectors of 4096 bytes, split by `Layout::for_size` into 4 for the state, 381
-for days and 231 for readings. The split in use is in the state record, so later firmware keeps it.
+Partition `history`: 248 sectors of 4096 bytes, split by `Layout::for_size` into 4 for the state, 116
+for days and 128 for readings. The split in use is in the state record, so later firmware keeps it.
+
+It was 616 sectors before version 0.12.0. The Update button needs a second place for the program, and 4 MB have no more
+room. Two things had to stay:
+
+- **5 years of days** in every house. 116 sectors are the fewest that give 64 panels that.
+- **7 days of readings** in June with 48 panels: home below zero is counted from them after each start, and an update is
+  a start. The readings have all that the days don't need, which also gives the replay more days.
+
+So both kinds of record became smaller, by rounding what is far finer than anything shown:
+
+| | Version 1 | Version 2 | Saves with 48 panels |
+| --- | --- | --- | --- |
+| day: hours and panels | millionths of a kWh | whole Wh, panels with as many bits as the largest needs | a third |
+| reading: panels | mW and millionths of a kWh | 0.1 W and 0.01 Wh | a fifth |
+
+What charts of weeks and more are made of stays exact: a day's totals, and the site's readings. In a day record
+the **running sum** is rounded and not each value, so any run of hours or panels is at most 1 Wh off, however
+long it is. When it is read, the hour with the most energy gets what is missing to the exact total, at most half a Wh.
+
+Two other ways were measured and left out. Panel days as differences from the one before are up to 12 % larger, because
+panels differ more than that saves. Readings in whole W and Wh would save 31 % instead, but then a panel's 1 Wh after a
+gap would be flagged "estimated" in other cases than in the Python app.
 
 Each log is a ring of sectors (`sector_log.hpp`), written front to back:
 
@@ -203,23 +229,28 @@ n    bytes: bit i = panel id i starts with flags                   if bit 4
      each panel by id:
 u8     flags: bit 0 no power, 1 no lifetime, 2 no temperature, 3 no volts, 4 own time
 sv     its own time - the shared one                               if its bit 4
-sv     power
-sv     lifetime kWh, 0.1 degrees C, 0.1 V: each - the one before it in this sector
+sv     power in 0.1 W
+sv     lifetime in 0.01 Wh, 0.1 degrees C, 0.1 V: each - the one before it in this sector
 ```
 
-A **day**. Its first 40 bytes are all that totals and scales need:
+Version 1 had mW and millionths of a kWh in the last two lines.
+
+A **day**. Its first 36 bytes are all that totals and scales need:
 
 ```
 u32  start           u8  hours (23 to 25)     u8  full hours
-u16  flags: 1 solar, 2 home, 4 grid, 8 estimated, 16 hours have flags of their own, 32 panels, 64 best hour
-i40  solar, home, grid                        u8  0
-u32  best hour       u32 highest panel power  u32 best panel     u32 site readings
+u8   flags: 1 solar, 2 home, 4 grid, 8 estimated, 16 hours have flags of their own, 32 panels, 64 best hour
+i40  solar, home, grid
+u32  best hour       u32 highest panel power  u32 best panel     u16 site readings
 u8   flags of all hours, or one byte for each hour (kHour... in records.hpp)
-     each hour: uv solar, uv home, sv grid; grid is left out where it is home - solar
+     each hour in Wh: uv solar, uv home, sv grid; grid is left out where it is home - solar
 u8   n, then n bytes: bit i = panel id i had a reading             if there are panels
 u8   bit 0 n bytes follow for the estimated ones, 1 n bytes for those without a known energy
-sv   each known energy - the one before it
+u8   b, then b bits for each known energy in Wh, low bits first
 ```
+
+Version 1 had 40 bytes at the front: u16 flags, a u8 0 behind grid, u32 site readings. Its hours were in millionths of a
+kWh, and its energies `sv` of the difference from the one before.
 
 The **state**, 3656 bytes, always complete:
 
@@ -235,22 +266,23 @@ u8   1 = a grid counter has been seen         u8  number of panels
 A panel's last reading in the state only matters once it has been silent for a day; for the others the readings have
 newer ones.
 
-| Simulated counters | Readings | 230 sectors hold | Day record | 380 sectors hold |
+| Made-up house, June | Day record | Days kept | Readings kept | Replay goes back |
 | --- | --- | --- | --- | --- |
-| 20 panels, June | 37 KB a day, up to 292 B each | 24.6 days | 240 to 256 B | 15.6 years |
-| 20 panels, December | 29 KB | 32.2 days | 228 to 240 B | 17.7 years |
-| 48 panels, June | 75 KB, up to 628 B | 12.2 days | 332 to 340 B | 12.5 years |
-| 48 panels of 420 W, big home, June | 79 KB | 11.7 days | 356 to 364 B | 11.4 years |
-| 64 serials (48 + 16 replaced, all reporting) | 109 KB, up to 824 B | 8.4 days | 408 to 416 B | 9.4 years |
+| 20 panels of 330 W | 168 B | 7.6 years | 15.5 days | 11 days |
+| 48 panels of 330 W | 216 B | 5.7 years | 7.4 days | 3 days |
+| 48 panels of 420 W, big home | 220 B | 5.7 years | 7.4 days | 3 days |
+| 64 panels of 420 W | 248 B | 5.0 years | 5.4 days | 1 day |
 
-One sector of each ring is always the one being erased or filled, so 230 and 380 count. Sizes include the
-8-byte header. **A day record of 48 panels must stay at or below 408 bytes**: then 10 fit in a sector and
-380 sectors hold 10.4 years. A day with an outage has a byte of flags per hour and a stored grid value for
-some; only if every single day were like that would 48 panels keep 8.3 years.
+`test_sizes()` in `tests/test_history_store.cpp` works these out with the real store, and fails when one gets worse.
+One sector of each ring is always the one being erased or filled, so 115 and 127 count. Sizes include the 8-byte
+header. **A day record must stay at or below 252 bytes**: then 16 fit in a sector and 115 sectors hold 5 years. A day
+with an outage has 24 bytes more, for a byte of flags per hour; if every single day were like that, 48 panels would
+still keep 5 years and 64 panels 4.7. In December, when panels sleep longer, the readings of 20, 48 and 64 panels go
+back about 21, 11 and 8 days.
 
 **Finding a time.** The partition is mapped into memory, so records are read in place. `seek()` looks
-at the headers of one log (under 400) and starts at the right sector. A year or lifetime chart decodes
-only day totals, but checks the crc of every record: 1.3 MB for ten years, 34 ms on the emulated board.
+at the headers of one log (at most 128) and starts at the right sector. A year or lifetime chart decodes
+only day totals, but checks the crc of every record, which are 470 KB at most. 1.3 MB took the emulated board 34 ms.
 
 **Power cuts.** A write that is cut leaves the 256-byte pages before it done; in the page being written any
 of the bits may be missing. An erase that is cut may leave anything. A torn record has a wrong crc: it is
@@ -267,15 +299,30 @@ reading that was being stored.
 **Wrong clock.** `drop_after` first writes a state without panel readings from the future, or a panel would seem
 silent until that day. Then it withdraws records that lie in the future by clearing one byte each, newest first, **day
 records before readings**. The other way round, a cut in between left a day closed for good with only part of its
-readings. The same test covers it: 2,634 runs, none wrong.
+readings. The same test covers it: 2,634 runs, none wrong. It also cuts the move from the larger partition at each of
+its 89 writes and erases, in 5 ways.
 
-**Wear.** A reading sector is erased once per trip around the ring: every 11.7 days, about 310 times
-in 10 years. Flash is rated for 100,000.
+**Wear.** A reading sector is erased once per trip around the ring: with 48 panels every 7.4 days, about 500
+times in 10 years. Flash is rated for 100,000.
 
 **Versions.** Each sector has its format's version. New firmware must read all older ones; a new
 version starts with the next sector. Unknown versions are skipped, never erased early.
 
-**A backup** is `esptool read-flash 0x198000 0x268000 history.bin`; `write-flash 0x198000` puts it back, also on
+**A new version must not rewrite old data while it is on trial** (section 6). The version before it may come back, and
+it only skips what it doesn't know. So a new version may add records in a new format from its first minute: if it
+fails, those few are lost and nothing else. But converting records, moving them, or changing the form of the settings
+or the roof drawing has to wait until it has proved itself.
+
+**From the larger partition** (version 0.11.3 and older, over USB). The days and the state stay where they are. The
+old readings lie behind the end of the partition now, so `HistoryFlash` maps what was the history before, and `open()`
+sees in the state where they were. `SectorLog::take_over` copies the newest 128 sectors to their new place with their
+numbers, and the state with the new split is written last: until then a power cut only means that the copy starts
+again. Nothing else writes to the old place before the first update by button. 48 panels keep their last 6.4 days of
+readings in June, 20 keep 13 and 64 keep 4.4. So with 64 panels, home below zero may miss its count of a week for a
+few days, once. Days would be lost only after more than 3 years, and no board is that old. An older version over USB
+reads the older records, and skips the newer ones.
+
+**A backup** is `esptool read-flash 0x198000 0xF8000 history.bin`; `write-flash 0x198000` puts it back, also on
 another board. Over the network, `/export/hours.csv` and `/export/panel-days.csv` have everything kept for years.
 
 ### On the SD card
@@ -548,8 +595,8 @@ emulator's Ethernet, because Wi-Fi takes about 57 KB more and at least 60 KB sho
 
 **The contract test** makes one history, gives it to the Python app and to `tests/host` (all of solar_core over a
 simulated flash, with the commands that `host.cpp` lists on stdin), asks both for every address at the same moments (every
-period, and the replay of every day), and compares the JSON: same members, same order, same types, kWh within 0.000002,
-everything else equal. Roof drawings must come back as the same text. It clears the Python app's
+period, and the replay of every day), and compares the JSON: same members, same order, same types, kWh and panel watts
+within the rounding that the table in section 1 allows at that place, everything else equal. Roof drawings must come back as the same text. It clears the Python app's
 `api.scales._scale_cache` before each question, because the board works the scales out every time. At the end of each case
 the board restarts and must give every answer again, byte for byte. Where the table in section 1 says that the answers
 differ, it checks for the board's own.

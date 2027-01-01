@@ -19,11 +19,12 @@ void HistoryFlash::open() {
 }
 
 void HistoryFlash::map() {
+    const size_t start_in_page = partition_->address % SPI_FLASH_MMU_PAGE_SIZE;
     const void* mapped = nullptr;
-    const esp_err_t error =
-        esp_partition_mmap(partition_, 0, partition_->size, ESP_PARTITION_MMAP_DATA, &mapped, &mapping_);
+    const esp_err_t error = spi_flash_mmap(partition_->address - start_in_page, start_in_page + kFormerBytes,
+                                           SPI_FLASH_MMAP_DATA, &mapped, &mapping_);
     if (error != ESP_OK) ESP_LOGE(kTag, "cannot map the history partition: %s", esp_err_to_name(error));
-    data_ = static_cast<const uint8_t*>(mapped);
+    data_ = error == ESP_OK ? static_cast<const uint8_t*>(mapped) + start_in_page : nullptr;
 }
 
 bool HistoryFlash::write(size_t offset, const void* bytes, size_t length) {
@@ -36,7 +37,7 @@ bool HistoryFlash::erase_sector(size_t offset) {
 
 bool HistoryFlash::finish(esp_err_t result) {
 #if CONFIG_SM_NETWORK_QEMU
-    esp_partition_munmap(mapping_);
+    spi_flash_munmap(mapping_);
     map();
 #endif
     return result == ESP_OK;

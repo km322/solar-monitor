@@ -1,20 +1,24 @@
 #pragma once
 
 #include <algorithm>
+#include <cstring>
 #include <random>
 #include <vector>
 
-#include "solar/flash.hpp"
+#include "solar/history_store.hpp"
 
 /// Flash in memory that can lose its power in the middle of a write or an erase, as DESIGN.md section 2 says.
 class SimFlash final : public solar::Flash {
    public:
     static constexpr int kDamageKinds = 5;
 
-    explicit SimFlash(size_t sectors) : bytes_(sectors * solar::kSectorBytes, 0xFF) {}
+    explicit SimFlash(size_t sectors) : bytes_(sectors * solar::kSectorBytes, 0xFF), size_(bytes_.size()) {}
 
     const uint8_t* data() const override { return bytes_.data(); }
-    size_t size() const override { return bytes_.size(); }
+    size_t size() const override { return size_; }
+    size_t readable() const override { return bytes_.size(); }
+    /// The partition becomes smaller; what was behind it can still be read.
+    void shrink(size_t sectors) { size_ = sectors * solar::kSectorBytes; }
 
     bool write(size_t offset, const void* bytes, size_t length) override {
         if (!start_operation()) return false;
@@ -73,9 +77,22 @@ class SimFlash final : public solar::Flash {
     }
 
     std::vector<uint8_t> bytes_;
+    size_t size_;
     std::minstd_rand random_;
     int until_cut_ = 0;
     int operations_ = 0;
     int damage_ = 0;
     bool powered_ = true;
 };
+
+/// What boards had before half of the partition became room for a second firmware: a state with its split of the sectors.
+inline SimFlash former_flash(const solar::Layout& layout) {
+    SimFlash flash(layout.bytes() / solar::kSectorBytes);
+    uint8_t state[solar::kStateBytes] = {};
+    const uint16_t split[] = {layout.state, layout.days, layout.readings};
+    std::memcpy(state, split, sizeof split);
+    solar::SectorLog log(flash, solar::LogKind::kState, solar::kStateVersion);
+    log.open(0, layout.state);
+    log.append(0, state, sizeof state);
+    return flash;
+}

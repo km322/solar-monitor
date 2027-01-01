@@ -7,14 +7,20 @@
 
 namespace solar {
 
-/// The payloads' format; DESIGN.md section 2 has every byte.
-inline constexpr uint8_t kFormatVersion = 1;
+/// The payloads' formats; DESIGN.md section 2 has every byte.
+inline constexpr uint8_t kStateVersion = 1;
+inline constexpr uint8_t kDayVersion = 2;
+inline constexpr uint8_t kReadingVersion = 2;
+
+/// What is stored of a panel: 0.1 W and 0.01 Wh, so that most values take two bytes.
+inline constexpr int32_t kPanelPowerStep = 100;
+inline constexpr Micro kPanelEnergyStep = 10;
 
 struct PanelSample {
     uint8_t id = 0;
     uint32_t measured = 0;
-    std::optional<int32_t> power_kw;
-    std::optional<Micro> lifetime_kwh;
+    std::optional<int32_t> power_kw;    ///< whole kPanelPowerStep
+    std::optional<Micro> lifetime_kwh;  ///< whole kPanelEnergyStep
     std::optional<int16_t> temp_c10;
     std::optional<uint16_t> dc_volts10;
 };
@@ -40,8 +46,10 @@ struct SectorValues {
 /// Bytes written, or 0 if there is no room; `previous` moves on only when it isn't 0.
 size_t encode_reading(const ReadingRecord& reading, SectorValues& previous, uint8_t* out, size_t room);
 
-/// Safe on any bytes. Every record of a sector must be decoded in turn; after a failure `previous` is lost.
-bool decode_reading(const uint8_t* payload, size_t size, SectorValues& previous, ReadingRecord& reading);
+/// Reads kReadingVersion and older ones. Safe on any bytes. Every record of a sector must be decoded in turn; after a
+/// failure `previous` is lost.
+bool decode_reading(const uint8_t* payload, size_t size, uint8_t version, SectorValues& previous,
+                    ReadingRecord& reading);
 
 inline constexpr uint8_t kHourSolar = 1;
 inline constexpr uint8_t kHourHome = 2;
@@ -52,7 +60,6 @@ inline constexpr uint8_t kHourFull = 32;        ///< readings cover every second
 
 /// What charts and scales need of a day, at the front of its record.
 struct DayTotals {
-    static constexpr size_t kBytes = 40;
     static constexpr uint8_t kSolar = 1, kHome = 2, kGrid = 4, kEstimated = 8, kMixedHours = 16, kPanels = 32,
                              kTopHour = 64;
 
@@ -87,12 +94,12 @@ struct DayRecord {
     PanelDayRecord panels[kMaxPanels];  ///< by id
 };
 
-/// Bytes written, 0 if there is no room.
+/// Bytes written, 0 if there is no room. The totals stay exact; hours and panels become whole Wh that still add up.
 size_t encode_day(const DayRecord& day, uint8_t* out, size_t room);
-/// Safe on any bytes.
-bool decode_day(const uint8_t* payload, size_t size, DayRecord& day);
-/// Only the first DayTotals::kBytes.
-DayTotals decode_totals(const uint8_t* payload);
+/// Reads kDayVersion and older ones. Safe on any bytes.
+bool decode_day(const uint8_t* payload, size_t size, uint8_t version, DayRecord& day);
+/// Only the front of the record; nothing if it can't be one.
+std::optional<DayTotals> decode_totals(const uint8_t* payload, size_t size, uint8_t version);
 
 inline constexpr int kMaxModels = 8;
 inline constexpr size_t kStateBytes = 6 + 2 + 2 * kHostBytes + kMaxModels * kModelBytes + kMaxPanels * 52;

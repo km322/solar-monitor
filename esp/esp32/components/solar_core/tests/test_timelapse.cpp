@@ -152,8 +152,9 @@ void test_a_reading_that_comes_after_its_day() {
 }
 
 /// The rings go round, also while an answer is written. Days that lack a reading are left out, and all others end
-/// with what the panels made.
+/// with what the panels made, which is in whole Wh once the day is stored.
 void test_days_whose_readings_are_gone() {
+    const std::string kEnergy = R"("energy_kwh": [)";
     SimFlash flash(48);
     HistoryStore store(flash, los_angeles());
     store.open();
@@ -172,12 +173,13 @@ void test_days_whose_readings_are_gone() {
         if (has(answer, kNoFrames)) continue;
         if (!days++) first = std::string(R"("first": ")") + to_iso(date).c_str();
         EXPECT(has(answer, first) && has(answer, R"("prev": null, )") == (days == 1));
-        std::string end = R"("energy_kwh": [)";
+        size_t at = answer.rfind(kEnergy) + kEnergy.size();
         for (int i = 0; i < 6; ++i) {
-            const auto kwh = store.panel_day(store.panel(i).id, midnight).kwh;
-            end += (i ? ", " : "") + json_text([&](Json& json) { json.micro(kwh); });
+            size_t length = 0;
+            const Micro end = micro(std::stod(answer.substr(at), &length));
+            EXPECT(std::abs(end - *store.panel_day(store.panel(i).id, midnight).kwh) <= 1'000);
+            at += length + 2;
         }
-        EXPECT(has(answer, end + "]}], "));
     }
     EXPECT(days >= 2);
 

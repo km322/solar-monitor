@@ -40,6 +40,10 @@ class SectorLog {
     /// for it. `time` is what seek() looks for.
     bool append(uint32_t time, const void* payload, size_t size);
 
+    /// Copies the newest sectors of this log from where it was before, in place of all that is here. Both keep their
+    /// sequence numbers. After a failure or a power cut, do it again.
+    bool take_over(const SectorLog& former);
+
     /// Makes readers skip `first` and every record after it. Newest first, so a cut leaves no hole.
     bool withdraw_from(const Record& first);
 

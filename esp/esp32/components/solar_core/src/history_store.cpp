@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "bytes.hpp"
+#include "solar/number.hpp"
 
 namespace solar {
 namespace {
@@ -14,6 +15,12 @@ constexpr uint8_t kGridSeen = 1;
 void add_to(std::optional<Micro>& sum, Micro energy) { sum = sum.value_or(0) + energy; }
 
 void raise(std::optional<Micro>& peak, Micro energy) { peak = std::max(peak.value_or(energy), energy); }
+
+template <class Number>
+std::optional<Number> in_steps(std::optional<Number> value, Number step) {
+    if (value) *value = static_cast<Number>(divide_rounded(*value, step) * step);
+    return value;
+}
 
 template <size_t N>
 void read_text(ByteReader& in, Text<N>& text) {
@@ -28,43 +35,47 @@ void read_text(ByteReader& in, Text<N>& text) {
 Layout Layout::for_size(size_t flash_bytes) {
     const size_t sectors = flash_bytes / kSectorBytes;
     if (sectors < kMinSectors) return {};
-    const size_t readings = sectors * 3 / 8;
-    return {kStateSectors, static_cast<uint16_t>(sectors - kStateSectors - readings),
-            static_cast<uint16_t>(readings)};
+    const size_t days = sectors * 15 / 32;
+    return {kStateSectors, static_cast<uint16_t>(days), static_cast<uint16_t>(sectors - kStateSectors - days)};
 }
 
 HistoryStore::HistoryStore(Flash& flash, const TimeZone& zone)
     : flash_(flash),
       zone_(zone),
-      state_log_(flash, LogKind::kState, kFormatVersion),
-      day_log_(flash, LogKind::kDays, kFormatVersion),
-      reading_log_(flash, LogKind::kReadings, kFormatVersion),
+      state_log_(flash, LogKind::kState, kStateVersion),
+      day_log_(flash, LogKind::kDays, kDayVersion),
+      reading_log_(flash, LogKind::kReadings, kReadingVersion),
       engine_(zone) {}
 
 void HistoryStore::open() {
     layout_ = Layout::for_size(flash_.size());
     state_log_.open(0, layout_.state);
-    load_state();
+    const Layout stored = load_state();
+    const bool valid = stored.state == layout_.state && stored.days && stored.readings;
+    if (valid && stored.bytes() <= flash_.size()) layout_ = stored;
     day_log_.open(layout_.state, layout_.days);
     reading_log_.open(layout_.state + layout_.days, layout_.readings);
+    const size_t former = (size_t{stored.state} + stored.days) * kSectorBytes;
+    if (valid && former >= flash_.size() && stored.bytes() <= flash_.readable()) take_over(stored);
     replay();
 }
 
-void HistoryStore::load_state() {
+void HistoryStore::take_over(const Layout& former) {
+    SectorLog readings(flash_, LogKind::kReadings, kReadingVersion);
+    readings.open(former.state + former.days, former.readings);
+    if (reading_log_.take_over(readings)) write_state();
+}
+
+Layout HistoryStore::load_state() {
     SectorLog::Record record, newest;
     for (bool found = state_log_.first(record); found; found = state_log_.next(record)) {
-        if (record.version == kFormatVersion && record.size == kStateBytes) newest = record;
+        if (record.version == kStateVersion && record.size == kStateBytes) newest = record;
     }
-    if (!newest.payload) return;
+    if (!newest.payload) return {};
     ByteReader in(newest.payload, newest.size);
     Layout stored;
     for (uint16_t* sectors : {&stored.state, &stored.days, &stored.readings}) {
         *sectors = static_cast<uint16_t>(in.fixed(2));
-    }
-    const size_t used = size_t{stored.state} + stored.days + stored.readings;
-    if (stored.state == layout_.state && stored.days && stored.readings &&
-        used * kSectorBytes <= flash_.size()) {
-        layout_ = stored;
     }
     has_grid_ = in.fixed(1) & kGridSeen;
     panel_count_ = std::min(static_cast<int>(in.fixed(1)), kMaxPanels);
@@ -90,6 +101,7 @@ void HistoryStore::load_state() {
         if (!(known & 8)) last.dc_volts10.reset();
         panel.saved_last = true;
     }
+    return stored;
 }
 
 bool HistoryStore::write_state() {
@@ -180,9 +192,12 @@ void HistoryStore::gather(Time polled, const Readings& readings) {
         const uint8_t model = model_index(panel.model);
         if (model != panels_[id].model) state_changed_ = true;
         panels_[id].model = model;
-        reading_.panels[reading_.panel_count++] = {static_cast<uint8_t>(id), static_cast<uint32_t>(*panel.measured),
-                                                   panel.power_kw,           panel.lifetime_kwh,
-                                                   panel.temp_c10,           panel.dc_volts10};
+        reading_.panels[reading_.panel_count++] = {static_cast<uint8_t>(id),
+                                                   static_cast<uint32_t>(*panel.measured),
+                                                   in_steps(panel.power_kw, kPanelPowerStep),
+                                                   in_steps(panel.lifetime_kwh, kPanelEnergyStep),
+                                                   panel.temp_c10,
+                                                   panel.dc_volts10};
     }
 }
 
@@ -342,11 +357,10 @@ void HistoryStore::each_day(Time from, Visit visit) const {
     SectorLog::Record record;
     const auto start = static_cast<uint32_t>(std::clamp<Time>(from - 2 * kDaySeconds, 0, UINT32_MAX));
     for (bool found = day_log_.seek(start, record); found; found = day_log_.next(record)) {
-        if (record.version != kFormatVersion || record.size < DayTotals::kBytes) continue;
-        const DayView day{decode_totals(record.payload), &record};
-        if (day.totals.start <= newest || day.totals.hours < 23 || day.totals.hours > 25) continue;
-        newest = day.totals.start;
-        if (!visit(day)) return;
+        const std::optional<DayTotals> totals = decode_totals(record.payload, record.size, record.version);
+        if (!totals || totals->start <= newest) continue;
+        newest = totals->start;
+        if (!visit(DayView{*totals, &record})) return;
     }
     for (int index : {1, 0}) {
         if (engine_.open_day(index, day_) && !visit(DayView{day_.totals, nullptr})) return;
@@ -360,8 +374,8 @@ void HistoryStore::each_reading(Time from, Visit visit) const {
     const auto start = static_cast<uint32_t>(std::clamp<Time>(from, 0, UINT32_MAX));
     for (bool found = reading_log_.seek(start, record); found; found = reading_log_.next(record)) {
         if (record.first_in_sector) decoding_ = SectorValues{};
-        if (record.after_damage || record.version != kFormatVersion || record.sequence == lost_sector) continue;
-        if (!decode_reading(record.payload, record.size, decoding_, reading_)) {
+        if (record.after_damage || record.sequence == lost_sector) continue;
+        if (!decode_reading(record.payload, record.size, record.version, decoding_, reading_)) {
             lost_sector = record.sequence;
         } else if (!visit(record)) {
             return;
@@ -370,7 +384,7 @@ void HistoryStore::each_reading(Time from, Visit visit) const {
 }
 
 const DayRecord& HistoryStore::whole_day(const DayView& day) const {
-    if (day.stored) decode_day(day.stored->payload, day.stored->size, day_);
+    if (day.stored) decode_day(day.stored->payload, day.stored->size, day.stored->version, day_);
     return day_;
 }
 

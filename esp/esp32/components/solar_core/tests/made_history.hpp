@@ -24,8 +24,8 @@ inline solar::Micro micro(double value) { return static_cast<solar::Micro>(std::
 /// A house with solar panels: its counters go up from poll to poll.
 class MadeHouse {
    public:
-    explicit MadeHouse(int panels, double daylight_hours = 11)
-        : lifetime_(static_cast<size_t>(panels)), daylight_hours_(daylight_hours) {
+    explicit MadeHouse(int panels, double daylight_hours = 11, double panel_kw = 0.33)
+        : lifetime_(static_cast<size_t>(panels)), daylight_hours_(daylight_hours), panel_kw_(panel_kw) {
         for (int i = 0; i < panels; ++i) lifetime_[static_cast<size_t>(i)] = 5000 + i * 3.7;
     }
 
@@ -40,7 +40,7 @@ class MadeHouse {
         poll.time = time;
         double solar_kw = 0;
         for (size_t i = 0; i < lifetime_.size(); ++i) {
-            const double kw = sun * 0.33 * (1 - 0.01 * static_cast<double>((i * 7 + local.date.day) % 13));
+            const double kw = sun * panel_kw_ * (1 - 0.01 * static_cast<double>((i * 7 + local.date.day) % 13));
             lifetime_[i] += kw * hours;
             solar_kw += kw;
             if (kw < 0.002) continue;
@@ -79,6 +79,7 @@ class MadeHouse {
    private:
     std::vector<double> lifetime_;
     double daylight_hours_;
+    double panel_kw_;
     double solar_ = 23000;
     double home_ = 31000;
 };

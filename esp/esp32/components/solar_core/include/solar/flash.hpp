@@ -13,6 +13,8 @@ class Flash {
    public:
     virtual const uint8_t* data() const = 0;  ///< always shows what was written last
     virtual size_t size() const = 0;
+    /// What data() shows, from its start: size(), or more where the partition was larger before.
+    virtual size_t readable() const = 0;
     virtual bool write(size_t offset, const void* bytes, size_t length) = 0;
     virtual bool erase_sector(size_t offset) = 0;
 

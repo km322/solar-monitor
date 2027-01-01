@@ -6,12 +6,15 @@
 #include "made_history.hpp"
 #include "sim_flash.hpp"
 #include "solar/history_store.hpp"
+#include "solar/timelapse.hpp"
 
 using namespace solar;
 
 namespace {
 
-constexpr size_t kBoardSectors = 616;
+constexpr size_t kBoardSectors = 248;
+/// What the rounding of a stored day may add to or take from an hour's solar or home.
+constexpr Micro kHourError = 1'500;
 constexpr Date kMonday{2026, 11, 9};
 
 std::unique_ptr<HistoryStore> open(SimFlash& flash, const TimeZone& zone = los_angeles()) {
@@ -25,6 +28,10 @@ void add(HistoryStore& store, const std::vector<Poll>& polls) {
 }
 
 Time day_time(int day, int hour = 0) { return minutes_into(add_days(kMonday, day), hour * 60); }
+
+bool near(std::optional<Micro> a, std::optional<Micro> b, Micro most) {
+    return a.has_value() == b.has_value() && std::abs(a.value_or(0) - b.value_or(0)) <= most;
+}
 
 int index_of(const HistoryStore& store, const char* serial) {
     for (int i = 0; i < store.panel_count(); ++i) {
@@ -59,7 +66,7 @@ void expect_same(const HistoryStore& a, const HistoryStore& b) {
 
 void test_layout() {
     const Layout board = Layout::for_size(kBoardSectors * kSectorBytes);
-    EXPECT(board.state == 4 && board.days == 381 && board.readings == 231);
+    EXPECT(board.state == 4 && board.days == 116 && board.readings == 128);
     SimFlash none(0);
     const auto store = open(none);
     EXPECT(store->add(day_time(0), Readings{}) == ReadingStore::Added::kFlashError);
@@ -72,6 +79,26 @@ void test_a_larger_partition() {
     add(*store, MadeHouse(3).polls(day_time(0), day_time(4)));
     std::copy(flash.bytes().begin(), flash.bytes().end(), larger.bytes().begin());
     expect_same(*store, *open(larger));
+}
+
+/// Boards of version 0.11 had 616 sectors. The first start after that moves the newest readings; all days stay.
+void test_a_smaller_partition() {
+    SimFlash flash = former_flash({4, 381, 231});
+    const auto before = open(flash);
+    MadeHouse house(48);
+    for (Poll& poll : house.polls(day_time(0), day_time(16))) {
+        if (poll.time > day_time(9, 1) && poll.time < day_time(9, 2)) poll.readings.live.home_kw = -200'000;
+        EXPECT(before->add(poll.time, poll.readings) == ReadingStore::Added::kStored);
+    }
+    flash.shrink(kBoardSectors);
+    const auto after = open(flash);
+    expect_same(*before, *after);
+    EXPECT(before->home_below_zero(day_time(9))->count == 12 && after->home_below_zero(day_time(9))->count == 12);
+    EXPECT(!before->readings_gone_before() && after->readings_gone_before() < day_time(9));
+    add(*after, house.polls(day_time(16), day_time(18)));
+    const int operations = flash.operations();
+    expect_same(*after, *open(flash));
+    EXPECT(flash.operations() == operations);
 }
 
 void test_empty() {
@@ -117,7 +144,7 @@ void test_answers() {
                !whole.estimated);
         EXPECT(whole.complete == (day == 1 || day == 2));
         const Peaks peaks = store->peaks(day_time(day), day_time(day + 1));
-        EXPECT(peaks.hour == best && peaks.day == std::max(*sum.solar, *sum.home));
+        EXPECT(near(peaks.hour, best, kHourError) && peaks.day == std::max(*sum.solar, *sum.home));
     }
     const Energy all = store->energy(day_time(-400), day_time(400));
     EXPECT(all.solar == *polls.back().readings.live.solar_kwh - *polls[0].readings.live.solar_kwh);
@@ -127,7 +154,8 @@ void test_answers() {
     const uint8_t id = store->panel(panel).id;
     Micro made = 0;
     for (int day = 0; day < 4; ++day) made += *store->panel_day(id, day_time(day)).kwh;
-    EXPECT(made == *polls.back().readings.panels[1].lifetime_kwh - *polls[0].readings.panels[1].lifetime_kwh);
+    EXPECT(near(made, *polls.back().readings.panels[1].lifetime_kwh - *polls[0].readings.panels[1].lifetime_kwh,
+                4 * kHourError));
     EXPECT(!store->panel_day(id, day_time(-1)).reported && !store->panel_day(id, day_time(4)).reported);
     const PanelPeaks peaks = store->panel_peaks(day_time(0));
     EXPECT(peaks.power_kw > 320'000 && peaks.power_kw <= 330'000);
@@ -163,7 +191,9 @@ void test_visit_readings() {
         return found.size() < 50;
     }));
     EXPECT(expected.size() > 80 && found.size() == 50);
-    EXPECT(std::equal(found.begin(), found.end(), expected.begin()));
+    EXPECT(std::equal(found.begin(), found.end(), expected.begin(), [](const auto& a, const auto& b) {
+        return a.first == b.first && std::abs(a.second - b.second) <= kPanelPowerStep / 2;
+    }));
     EXPECT(!store->readings_gone_before());
 }
 
@@ -393,7 +423,8 @@ void test_time_zone_change() {
         for (Time hour = day_time(0); hour < day_time(7); hour += 3600) {
             const Energy a = store->energy(hour, hour + 3600);
             const Energy b = expected->energy(hour, hour + 3600);
-            EXPECT(a.solar == b.solar && a.home == b.home && a.grid == b.grid && a.complete == b.complete);
+            EXPECT(near(a.solar, b.solar, 2 * kHourError) && near(a.home, b.home, 2 * kHourError));
+            EXPECT(near(a.grid, b.grid, 4 * kHourError) && a.complete == b.complete);
         }
         const Date tuesday = add_days(kMonday, 1);
         EXPECT(store->panel_day(store->panel(0).id, other.midnight(tuesday)).kwh ==
@@ -483,29 +514,37 @@ void test_garbage() {
     }
 }
 
-/// The sizes of DESIGN.md section 2 with 48 panels in June.
+/// What the board keeps in June, as DESIGN.md section 2 says: years of days, days of readings, and how many days back a
+/// replay goes at 8 PM.
 void test_sizes() {
-    SimFlash flash(kBoardSectors);
-    const auto store = open(flash);
-    MadeHouse house(48, 14.5);
-    size_t largest = 0;
-    SectorValues previous;
-    for (const Poll& poll : house.polls(day_time(0), day_time(13))) {
-        EXPECT(store->add(poll.time, poll.readings) == ReadingStore::Added::kStored);
+    struct {
+        int panels;
+        double panel_kw;
+        double years, days;
+        int replays;
+    } constexpr kHouses[] = {
+        {20, 0.33, 7, 15, 11}, {48, 0.33, 5, 7, 3}, {48, 0.42, 5, 7, 3}, {64, 0.42, 5, 5, 1}};
+    for (const auto& house : kHouses) {
+        SimFlash flash(kBoardSectors);
+        const auto store = open(flash);
+        add(*store, MadeHouse(house.panels, 14.5, house.panel_kw).polls(day_time(0), day_time(20, 20)));
+        size_t largest = 0;
+        Time after = day_time(0);
+        while (const DayRecord* day = after < day_time(19) ? store->next_day(after) : nullptr) {
+            uint8_t bytes[1024];
+            largest = std::max(largest, encode_day(*day, bytes, sizeof bytes));
+        }
+        const size_t stored = SectorLog::kRecordHeaderBytes + (largest + 3) / 4 * 4;
+        const size_t in_a_sector = (kSectorBytes - SectorLog::kSectorHeaderBytes) / stored;
+        const double years =
+            static_cast<double>((Layout::for_size(flash.size()).days - 1) * in_a_sector) / 365.25;
+        const double days = static_cast<double>(store->newest() - *store->readings_gone_before()) / kDaySeconds;
+        int replays = 0;
+        while (day_time(20 - replays - 1) >= first_whole_day(*store)) ++replays;
+        std::printf("%d panels of %.0f W: day records of %zu bytes, %.1f years; readings of %.1f days, replay %d days back\n",
+                    house.panels, house.panel_kw * 1000, stored, years, days, replays);
+        EXPECT(years >= house.years && days >= house.days && replays >= house.replays);
     }
-    Time after = 0;
-    while (const DayRecord* day = store->next_day(after)) {
-        uint8_t bytes[1024];
-        largest = std::max(largest, encode_day(*day, bytes, sizeof bytes));
-    }
-    SectorLog readings(flash, LogKind::kReadings, kFormatVersion);
-    readings.open(4 + 381, 231);
-    SectorLog::Record record;
-    ReadingRecord reading;
-    EXPECT(readings.first(record) && decode_reading(record.payload, record.size, previous, reading));
-    const double kept = static_cast<double>(store->newest() - reading.polled) / 86400;
-    std::printf("48 panels: day records up to %zu bytes, readings of %.1f days\n", largest + 8, kept);
-    EXPECT(largest + 8 <= 408 && kept > 11);
 }
 
 }
@@ -513,6 +552,7 @@ void test_sizes() {
 int main() {
     test_layout();
     test_a_larger_partition();
+    test_a_smaller_partition();
     test_empty();
     test_answers();
     test_reopening_writes_nothing();

@@ -3,8 +3,8 @@ idf_component_register(
          probe.cpp pvs_link.cpp pvs_task.cpp scanner.cpp sd_card.cpp settings.cpp setup_mode.cpp timer.cpp watch.cpp web.cpp
     INCLUDE_DIRS "."
     REQUIRES solar_core esp_wifi esp_eth esp_netif esp_event nvs_flash esp_partition esp_http_server http_parser
-             mbedtls esp_timer esp_driver_gpio esp_driver_sdmmc esp_driver_sdspi esp_driver_spi espcoredump
-             fatfs lwip mdns)
+             mbedtls spi_flash esp_timer esp_driver_gpio esp_driver_sdmmc esp_driver_sdspi esp_driver_spi
+             espcoredump fatfs lwip mdns)
 
 target_compile_options(${COMPONENT_LIB} PRIVATE -std=gnu++17 -Wall -Wextra)
 string(TIMESTAMP built_at "%s" UTC)
