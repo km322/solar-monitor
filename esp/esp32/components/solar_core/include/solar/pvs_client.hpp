@@ -3,6 +3,7 @@
 #include <optional>
 #include <string_view>
 
+#include "solar/internet.hpp"
 #include "solar/pvs.hpp"
 
 namespace solar {
@@ -24,17 +25,8 @@ class Clock {
     ~Clock() = default;
 };
 
-class BodySink {
-   public:
-    /// Takes the next piece, of any size. False stops the request.
-    virtual bool on_body(std::string_view piece) = 0;
-
-   protected:
-    ~BodySink() = default;
-};
-
 struct Reply {
-    enum class Outcome : uint8_t { kOk, kUnreachable, kTlsFailed, kTooSlow, kBadReply, kStopped };
+    using Outcome = solar::Outcome;
     Outcome outcome = Outcome::kUnreachable;
     int status = 0;
     /// The "session" cookie, or "".

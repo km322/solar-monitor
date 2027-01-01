@@ -516,7 +516,8 @@ Why `sdkconfig.defaults` differs from ESP-IDF's own:
 
 | Setting | Reason |
 | --- | --- |
-| TLS: client only, 16 KB to receive, dynamic buffers | the PVS may send full 16 KB records; the buffer exists only while one is read. No certificate bundle, as the PVS's certificate vouches for nothing |
+| TLS: client only, 16 KB to receive, dynamic buffers | the PVS may send full 16 KB records; the buffer exists only while one is read |
+| the 38 common certificate authorities, and dates checked | for websites (`https::Internet`). The PVS's own certificate vouches for nothing, so that connection does not check it |
 | no IPv6 | the PVS and the search need IPv4 only |
 | 20 sockets, 8 connections waiting | 11 for browsers and 9 others. The queue must not be smaller than the web server's backlog: lwIP resets connections that have no room |
 | 32 TCP connections, short times for closed ones | every answer closes its connection |
