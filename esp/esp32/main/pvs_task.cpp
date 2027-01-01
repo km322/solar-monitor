@@ -22,6 +22,7 @@ constexpr UBaseType_t kPriority = 6;
 solar::PvsWorker* g_worker = nullptr;
 const solar::CheckTools* g_tools = nullptr;
 solar::Updater* g_updater = nullptr;
+solar::PgeSync* g_pge = nullptr;
 TaskHandle_t g_task = nullptr;
 std::atomic<httpd_req_t*> g_request = nullptr;
 solar::Dashboard::Next g_what = solar::Dashboard::Next::kDone;
@@ -58,7 +59,10 @@ void run(void*) {
             answer(request);
             g_request = nullptr;
         }
-        g_updater->run();
+        if (g_updater->is_running()) {
+            if (g_pge) g_pge->cancel();
+            g_updater->run();
+        }
         const uint32_t pause_ms = g_worker->step();
         log_new_poll();
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(pause_ms));
@@ -67,10 +71,11 @@ void run(void*) {
 
 }
 
-void start(solar::PvsWorker& worker, const solar::CheckTools& tools, solar::Updater& updater) {
+void start(solar::PvsWorker& worker, const solar::CheckTools& tools, solar::Updater& updater, solar::PgeSync* pge) {
     g_worker = &worker;
     g_tools = &tools;
     g_updater = &updater;
+    g_pge = pge;
     xTaskCreate(run, "pvs", kStackBytes, nullptr, kPriority, &g_task);
     watch::require("no poll was started", [] { return !g_worker->stuck(g_tools->clock.uptime_ms()); }, 1);
 }

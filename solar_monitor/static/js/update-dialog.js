@@ -9,7 +9,7 @@ import { againButton, closeOnOutsideClick, errorText, loadingView, setDialogStat
 
 const GUIDE_URL = "https://github.com/km322/solar-monitor/blob/main/docs/maintenance.md#update";
 const NOTES_START = "https://github.com/";
-const STEPS = { download: "Download", test: "Test", save: "Save a copy", restart: "Restart" };
+const STEPS = { download: "Download", test: "Test", restart: "Restart" };
 const TARGET_KEY = "updateTarget";
 const POLL_MS = 2000;
 /** A server that stops may leave a request without an answer, so a poll waits only this long for one. */

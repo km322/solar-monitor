@@ -34,6 +34,8 @@ class Slots {
     virtual std::string_view other_version() const = 0;
     /// Whether that one was tried, and did not prove itself.
     virtual bool other_failed() const = 0;
+    /// Whether the version that runs has yet to prove itself.
+    virtual bool on_trial() const = 0;
 
    protected:
     ~Slots() = default;

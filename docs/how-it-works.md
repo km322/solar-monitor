@@ -96,7 +96,7 @@ The version is in `solar_monitor/__init__.py` and `pyproject.toml`; a test keeps
 
 1. Change both, commit and push. Wait until the tests on GitHub have passed, because the next step already offers the version to everyone who presses **Check for updates** on a Mac, Linux or Windows.
 2. Tag the commit with `git tag -a vX.Y.Z -m "vX.Y.Z"`, and push the tag with `git push origin vX.Y.Z`.
-3. GitHub then drafts a release with the ESP32 files that the tests built. Write the notes and publish it. From then on, Docker and the ESP32 boards offer it too. **Immutable releases** must be on in the repository's settings, so that nobody can swap a file later.
+3. GitHub then drafts a release with the ESP32 files that the tests built and their licenses. Write the notes and publish it. From then on, Docker and the ESP32 boards offer it too. **Immutable releases** must be on in the repository's settings, so that nobody can swap a file later.
 
 The button replaces only the code, so the release notes must say what else there is to do:
 

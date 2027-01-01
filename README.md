@@ -120,4 +120,4 @@ The Mac version has been in use the longest; the others are new. If a step doesn
 
 ## License
 
-MIT, see [LICENSE](LICENSE). The test fixtures from pypvs keep [their own MIT notice](solar_monitor/dev/fixtures/README.md). The ESP32's check against PG&E is based on opower, under the [Apache License 2.0](esp/esp32/components/solar_core/LICENSE-opower.txt).
+MIT, see [LICENSE](LICENSE). The test fixtures from pypvs keep [their own MIT notice](solar_monitor/dev/fixtures/README.md). The ESP32's check against PG&E is based on opower, under the [Apache License 2.0](esp/esp32/components/solar_core/LICENSE-opower.txt). The ESP32's firmware files contain ESP-IDF and other libraries, whose licenses are in `solar-monitor-licenses.txt` beside them.

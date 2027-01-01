@@ -177,6 +177,7 @@ class PgeSync:
                     self._take_pending()
                 log.info("PG&E accepted the sign-in code")
                 self._save_login_data(login_data)
+                self._record(needs_code=False, last_error=None)
                 self._pull(client, False, login_data, deadline)
         return self.status()
 

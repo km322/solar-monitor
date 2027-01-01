@@ -346,7 +346,6 @@ class Updater:
                 self.copy.check(version, release)
                 self.step = "test"
                 self._try_out(version, release, folder)
-                self.step = "save"
                 self._copy_database(folder / "saved.db")
                 os.replace(folder / "saved.db", self.data_dir / SAVED_DATABASE)
                 self.copy.keep(version, release)

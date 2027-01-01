@@ -26,6 +26,7 @@ Solar Monitor asks GitHub only when someone presses the button, and installs onl
 | Mac, Linux, Windows | `git pull`, then `python3 -m solar_monitor.service install` |
 | Linux with the [PG&E check](pge-check.md) | `git pull`, then `.venv/bin/python -m solar_monitor.service install` |
 | Docker | `git pull`, then `docker compose up -d --build`. The new image replaces a version from the button, unless that one is newer. |
+| ESP32 board | [Use the USB cable](../esp/esp32/README.md#with-the-usb-cable) |
 
 Some updates need this. The page then says why:
 
@@ -35,6 +36,7 @@ Some updates need this. The page then says why:
 | The code has changes of its own | You made commits. `git pull --no-rebase` merges the new version into them. |
 | It needs other Python packages | Install the ones its release notes name before `service install`. |
 | It needs a new container | The commands for Docker make one. |
+| It needs the USB cable | It divides the board's memory in another way, which the button can't change. Follow the steps for the ESP32 board above. |
 
 **If there is no button,** update by hand once: versions up to 0.9.3 don't have it. If it is still missing, the code was not made with `git clone`, or on Windows the service isn't installed. Then follow your [install guide](../README.md#install-it) again, and bring your `.env` and `data` folder along to a new copy of the code.
 

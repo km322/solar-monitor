@@ -109,6 +109,16 @@ void PgeSync::work(bool after_poll) {
     wish_ = fetch_next ? Wish::kFetch : Wish::kNone;
 }
 
+void PgeSync::cancel() {
+    if (!client_) return;
+    end_sign_in();
+    {
+        const Guard guard(lock_);
+        wish_ = Wish::kNone;
+    }
+    fail(kCodeTimedOut);
+}
+
 bool PgeSync::due() const {
     if (waits_for_ != State::kIdle || paused() || status_.needs_code || !clock_.is_set()) return false;
     const Time now = clock_.now();
@@ -189,6 +199,10 @@ void PgeSync::send_code() {
     if (result == PgeClient::Result::kRejected) return fail(kWrongCode);
     if (result != PgeClient::Result::kOk) return give_up(result);
     store_.save(PgeStore::Part::kLogin, &client_->login_data(), sizeof(PgeLoginData));
+    record([](PgeStatus& status) {
+        status.last_error = {};
+        status.needs_code = false;
+    });
     const Guard guard(lock_);
     waits_for_ = State::kIdle;
 }

@@ -99,7 +99,12 @@ void Updater::write_status(Json& json) const {
         json.key(name);
         text.empty() ? json.null() : json.string(text);
     };
-    const State now = state();
+    State now = state();
+    const bool on_trial = slots_.on_trial();
+    if (on_trial) {
+        now.latest.assign(firmware_.version);
+        now.step = Step::kRestart;
+    }
     Text<160> notes;
     if (!now.latest.empty()) {
         for (const std::string_view part : {firmware_.home, std::string_view("/releases"), kTag, now.latest.view()}) {
@@ -117,7 +122,7 @@ void Updater::write_status(Json& json) const {
     json.key("last");
     const std::string_view other = slots_.other_version();
     const bool failed = slots_.other_failed();
-    if (version_number(other) && (failed || version_number(other) < version_number(firmware_.version))) {
+    if (!on_trial && version_number(other) && (failed || version_number(other) < version_number(firmware_.version))) {
         json.begin_object();
         json.key("from").string(failed ? firmware_.version : other);
         json.key("to").string(failed ? other : firmware_.version);

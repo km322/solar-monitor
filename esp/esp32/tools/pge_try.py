@@ -14,6 +14,7 @@ import json
 import re
 import ssl
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from datetime import datetime
@@ -29,7 +30,7 @@ PROGRAM = CORE / "build/pge_host"
 ZONE = ZoneInfo("America/Los_Angeles")
 DAYS = 45
 SHOWN_HOURS = 72
-STEP_SECONDS = 15
+STEP_SECONDS = 45
 MAX_SHAPE = 1500
 OPEN_KEYS = {"code", "error", "exceptionType", "message", "retMessage", "returnResponse", "state"}
 """Their texts say what went wrong. Of all others, the report tells only the length."""
@@ -164,11 +165,16 @@ def pull(report: Report, login: list[str], ask: Callable[[str], str], now: int =
                     ask(f"Where should PG&E send the code? ({' or '.join(offered)}) ").strip().capitalize()
                 )
             answer = command("choose", choice) if offered else ["ok"]
+            question = "The code from PG&E: "
             while answer[0] == "ok":
-                answer = command("submit", ask("The code from PG&E: ").strip())
+                code = ""
+                while not re.fullmatch("[0-9]{4,10}", code):
+                    code = ask(question).replace(" ", "")
+                answer = command("submit", code)
                 if answer[0] != "rejected":
                     break
                 report.lines.append("PG&E did not accept the code.")
+                question = "That code didn't work. The code from PG&E: "
                 answer = ["ok"]
             return answer
 
@@ -195,7 +201,13 @@ def local(ts: int) -> str:
 
 
 def main() -> None:
-    subprocess.run(["make", "-s", "-j4", "-C", CORE, PROGRAM.relative_to(CORE)], check=True)
+    try:
+        subprocess.run(["make", "-s", "-j4", "-C", CORE, PROGRAM.relative_to(CORE)], check=True)
+    except (OSError, subprocess.CalledProcessError):
+        sys.exit(
+            "The program did not build. It needs make and a C++ compiler: on a Mac run "
+            "xcode-select --install, on Linux sudo apt install build-essential."
+        )
     login = [
         input("pge.com username: ").strip(),
         getpass.getpass("pge.com password: "),
@@ -215,4 +227,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit("\nStopped.")

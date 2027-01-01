@@ -80,6 +80,7 @@ class FakeSlots final : public solar::Slots {
     }
     std::string_view other_version() const override { return other; }
     bool other_failed() const override { return failed; }
+    bool on_trial() const override { return trial; }
 
     bool begins = true;
     std::string used_table = std::string(0xC00, 't');
@@ -87,6 +88,7 @@ class FakeSlots final : public solar::Slots {
     std::string program;
     std::string other;
     bool failed = false;
+    bool trial = false;
     std::function<void()> on_step = [] {};
 
     std::string written;

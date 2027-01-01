@@ -79,7 +79,7 @@ void start_dashboard(const solar::Settings& settings) {
     static FirmwareSlots slots;
     static solar::Updater updater(internet, slots, clock, lock, {web::version(), CONFIG_IDF_TARGET, CONFIG_SM_GITHUB});
     static solar::Dashboard dashboard(history, logger, live, clock, lock, sessions, dashboard_settings, roof, updater);
-    pvs_task::start(worker, check_tools, updater);
+    pvs_task::start(worker, check_tools, updater, pge_sync);
     web::start_dashboard(dashboard, pvs_task::check);
     if (card) card_task::start(*card);
     display::start(solar::chosen_display(settings), {history, logger, clock, zone, lock});

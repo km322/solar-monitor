@@ -142,9 +142,9 @@ test("Update installs the version on screen, and each step is said once", async 
   await answer(STATUS, running("download"));
   assert.equal($("ud-status").children[0], said);
   nextPoll(t);
-  await answer(STATUS, running("save"));
-  assert.equal(heard(), "Updating to 0.11.0: Save a copy");
-  assert.match(shown(), /Download, done.*Test, done.*Save a copy, current.*Restart, waiting/);
+  await answer(STATUS, running("test"));
+  assert.equal(heard(), "Updating to 0.11.0: Test");
+  assert.match(shown(), /Download, done.*Test, current.*Restart, waiting/);
 });
 
 test("a version that is no longer the newest one is not installed, and Try again looks for that one", async () => {

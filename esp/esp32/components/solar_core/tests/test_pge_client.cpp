@@ -179,6 +179,29 @@ void test_choosing_an_account() {
     EXPECT(gas.pull() == Result::kNothingToRead);
 }
 
+void test_an_account_without_a_number() {
+    const auto pull = [](const char* number) {
+        World world;
+        std::string& body = world.body("customers");
+        body = FakePge::customers({{"7777777777", "GAS", "DAY"}, {"1234567890", "ELEC", "HOUR"}});
+        const std::string quoted = '"' + std::string(number) + '"';
+        body.replace(body.find(quoted), quoted.size(), "null");
+        return world.pull();
+    };
+    EXPECT(pull("7777777777") == Result::kOk);
+    EXPECT(pull("1234567890") == Result::kFailed);
+}
+
+/// The token is in a request twice: as a cookie and in the form.
+void test_long_cookies() {
+    World world;
+    world.pge.answers["home"].headers = {
+        {"Set-Cookie", "__Host-ERIC_PROD-1=" + std::string(1000, 'a') + "; path=/; secure"},
+        {"Set-Cookie", "b=" + std::string(1500, 'b')},
+        {"Set-Cookie", "c=" + std::string(1500, 'c')}};
+    EXPECT(world.pull() == Result::kOk);
+}
+
 void test_signed_out_once() {
     World world;
     world.pge.answers["cost"].status = world.pge.answers["usage"].status = 401;
@@ -289,6 +312,8 @@ int main() {
     test_a_code();
     test_what_pge_says_to_a_wrong_password();
     test_choosing_an_account();
+    test_an_account_without_a_number();
+    test_long_cookies();
     test_signed_out_once();
     test_failures();
     test_a_step_has_three_minutes();

@@ -522,12 +522,16 @@ void test_sizes() {
         double panel_kw;
         double years, days;
         int replays;
-    } constexpr kHouses[] = {
-        {20, 0.33, 7, 15, 11}, {48, 0.33, 5, 7, 3}, {48, 0.42, 5, 7, 3}, {64, 0.42, 5, 5, 1}};
+        bool wrong_grid = false;
+    } constexpr kHouses[] = {{20, 0.33, 7, 15, 11},       {48, 0.33, 5, 7, 3},       {48, 0.42, 5, 7, 3},
+                             {64, 0.42, 5, 5, 1},         {20, 0.33, 5, 15, 11, true}, {48, 0.42, 4, 7, 3, true},
+                             {64, 0.42, 4, 5, 1, true}};
     for (const auto& house : kHouses) {
         SimFlash flash(kBoardSectors);
         const auto store = open(flash);
-        add(*store, MadeHouse(house.panels, 14.5, house.panel_kw).polls(day_time(0), day_time(20, 20)));
+        std::vector<Poll> polls = MadeHouse(house.panels, 14.5, house.panel_kw).polls(day_time(0), day_time(20, 20));
+        for (Poll& poll : polls) poll.readings.live.grid_kwh = *poll.readings.live.grid_kwh * (house.wrong_grid ? 2 : 1);
+        add(*store, polls);
         size_t largest = 0;
         Time after = day_time(0);
         while (const DayRecord* day = after < day_time(19) ? store->next_day(after) : nullptr) {
@@ -541,8 +545,8 @@ void test_sizes() {
         const double days = static_cast<double>(store->newest() - *store->readings_gone_before()) / kDaySeconds;
         int replays = 0;
         while (day_time(20 - replays - 1) >= first_whole_day(*store)) ++replays;
-        std::printf("%d panels of %.0f W: day records of %zu bytes, %.1f years; readings of %.1f days, replay %d days back\n",
-                    house.panels, house.panel_kw * 1000, stored, years, days, replays);
+        std::printf("%d panels of %.0f W%s: day records of %zu bytes, %.1f years; readings of %.1f days, replay %d days back\n",
+                    house.panels, house.panel_kw * 1000, house.wrong_grid ? ", wrong grid counter" : "", stored, years, days, replays);
         EXPECT(years >= house.years && days >= house.days && replays >= house.replays);
     }
 }

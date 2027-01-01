@@ -86,6 +86,8 @@ class PgeSync {
     /// For the PVS task, which must not hold the lock: one wish, or the daily pull if the PVS was read just now. Takes
     /// 3 minutes at most.
     void work(bool after_poll);
+    /// For the PVS task too: ends a sign-in that waits, because an update needs its memory.
+    void cancel();
 
    private:
     /// kFetch: the rest of a pull whose code was right.

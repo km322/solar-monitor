@@ -35,7 +35,7 @@ struct WebRequest {
     std::string_view headers;
     /// What a POST sends. Without it, this is a GET.
     std::optional<std::string_view> body;
-    /// For all of it. One network step may take 15 seconds.
+    /// For all of it. One network step may take 45 seconds.
     uint32_t total_ms = 60'000;
 };
 

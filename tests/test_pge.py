@@ -1041,6 +1041,16 @@ class PgeSyncTests(unittest.TestCase):
         status = sync.submit_code("123456")
         self.assertFalse(status["needs_code"])
 
+    def test_a_right_code_is_remembered_before_the_hours_come(self):
+        sync = self.make(auto=True)
+        sync.sync(auto=True)
+        sync.sync()
+        sync.choose("Email")
+        self.script.hours_error = OSError("no answer")
+        status = sync.submit_code("123456")
+        self.assertIsNotNone(status["last_error"])
+        self.assertFalse(status["needs_code"])
+
     def test_the_daily_pull_leaves_a_sign_in_waiting_for_a_code_alone(self):
         sync = self.make(auto=True)
         sync.sync()

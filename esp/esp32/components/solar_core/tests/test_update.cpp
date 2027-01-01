@@ -233,6 +233,15 @@ void test_last_update() {
     }
 }
 
+/// The page goes on saying "Restart" until the new version stays.
+void test_a_version_on_trial() {
+    Board board;
+    board.slots.other = "1.2.2";
+    board.slots.trial = true;
+    board.expect(R"("latest": "1.2.3", "available": false, "step": "restart", "problem": null, "by_hand": false, )"
+                 R"("notes": "https://github.com/someone/solar/releases/tag/v1.2.3", "last": null)");
+}
+
 void test_proof() {
     EXPECT(solar::judge(0, true) == Proof::kWait && solar::judge(119'999, true) == Proof::kWait);
     EXPECT(solar::judge(120'000, true) == Proof::kPassed && solar::judge(500'000, true) == Proof::kPassed);
@@ -251,5 +260,6 @@ int main() {
     test_short_files();
     test_wrong_files();
     test_last_update();
+    test_a_version_on_trial();
     test_proof();
 }

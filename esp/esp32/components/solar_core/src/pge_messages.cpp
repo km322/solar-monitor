@@ -131,8 +131,10 @@ bool CustomersReply::on_value(std::string_view path, const JsonValue& value) {
     if (path == "customers[].uuid") good_ &= is_id(value) && customer_.assign(value.text);
     if (!starts_with(path, kAccount)) return good_;
     const std::string_view name = path.substr(kAccount.size());
-    if (name == "uuid") good_ &= is_id(value) && account_.uuid.assign(value.text);
-    if (name == "preferredUtilityAccountId") good_ &= is_text(value) && account_.number.assign(value.text);
+    if (name == "uuid" && !(is_id(value) && account_.uuid.assign(value.text))) account_.uuid = {};
+    if (name == "preferredUtilityAccountId" && !(is_text(value) && account_.number.assign(value.text))) {
+        account_.number = {};
+    }
     if (name == "meterType") is_electric_ = value.text == "ELEC";
     if (name == "readResolution") {
         account_.readings = value.text == "DAY"       ? PgeAccount::Readings::kDaily
@@ -151,7 +153,7 @@ bool CustomersReply::on_end(std::string_view path) {
 }
 
 void CustomersReply::end_account() {
-    good_ &= !account_.uuid.empty() && !account_.number.empty();
+    good_ &= !is_electric_ || (!account_.uuid.empty() && !account_.number.empty());
     if (good_ && is_electric_ && accounts_.count < PgeAccounts::kMax) {
         account_.billing = billing_;
         accounts_.list[accounts_.count++] = account_;

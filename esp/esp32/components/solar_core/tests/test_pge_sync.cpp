@@ -201,6 +201,34 @@ void test_the_daily_pull_never_asks_for_a_code() {
     EXPECT(world.pge.asked.size() == 2);
 }
 
+void test_a_right_code_is_remembered_before_the_hours_come() {
+    World world;
+    world.want_code();
+    world.sync->work(true);
+    world.pull();
+    world.choose("Email");
+    world.submit("123456");
+    EXPECT(!world.sync->status().needs_code);
+    world.restart();
+    world.answer("login", R"({"retMessage": "https://myaccount.pge.com/frontdoor?sid=1"})");
+    world.clock.pass(PgeSync::kDailyGapSeconds);
+    world.sync->work(true);
+    EXPECT(world.sync->status().last_sync == world.clock.time);
+}
+
+void test_an_update_ends_a_sign_in() {
+    World world;
+    world.sync->cancel();
+    EXPECT(world.error().empty() && world.store.writes == 0);
+    world.want_code();
+    world.pull();
+    EXPECT(world.sync->choose("Email").status == 200);
+    world.sync->cancel();
+    world.sync->work(false);
+    EXPECT(world.sync->state() == State::kIdle && world.error().find("The code request timed out.") == 0);
+    EXPECT(!world.room.client && world.pge.asked.size() == 1);
+}
+
 void test_two_rejections_pause_it() {
     World world;
     world.answer("login", R"({"retMessage": "Hello jo, your password is wrong."})");
@@ -275,6 +303,8 @@ int main() {
     test_a_code();
     test_a_wrong_code_and_one_that_never_comes();
     test_the_daily_pull_never_asks_for_a_code();
+    test_a_right_code_is_remembered_before_the_hours_come();
+    test_an_update_ends_a_sign_in();
     test_two_rejections_pause_it();
     test_failures();
     test_another_pull_while_one_runs();

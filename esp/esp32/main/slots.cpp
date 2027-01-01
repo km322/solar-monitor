@@ -25,6 +25,8 @@ esp_ota_img_states_t state_of(const esp_partition_t* partition) {
     return state;
 }
 
+bool runs_on_trial() { return state_of(esp_ota_get_running_partition()) == ESP_OTA_IMG_PENDING_VERIFY; }
+
 bool new_version_goes_on() {
     static bool proved = false;
     if (proved) return true;
@@ -71,8 +73,10 @@ void FirmwareSlots::restart() {
     esp_restart();
 }
 
+bool FirmwareSlots::on_trial() const { return runs_on_trial(); }
+
 void watch_new_version() {
-    if (state_of(esp_ota_get_running_partition()) != ESP_OTA_IMG_PENDING_VERIFY) return;
+    if (!runs_on_trial()) return;
     ESP_LOGI(kTag, "this version is new and has to prove itself");
     watch::require("the new version does not work", new_version_goes_on, 1);
 }

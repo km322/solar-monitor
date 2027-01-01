@@ -5,7 +5,8 @@ usage() {
     cat <<'END'
 Build the ESP32 firmware, or try it in an emulator, with nothing installed but Docker.
 
-  ./build.sh [build] [chip|all]     make dist/solar-monitor-<chip>.bin, the one file to flash
+  ./build.sh [build] [chip|all]     make dist/solar-monitor-<chip>.bin, the one file to flash,
+                                    and the licenses of what is in it
   ./build.sh qemu [chip] [options]  run the firmware in QEMU against a practice PVS; the dashboard
                                     opens at http://127.0.0.1:18080 (Ctrl+C stops it)
       on its setup page: any Wi-Fi name, serial ZT000000000000T0001, PVS address 10.0.2.2:18443
@@ -26,7 +27,7 @@ END
 }
 fail() { echo "build.sh: $*" >&2; exit 2; }
 
-image="espressif/idf:v6.1.1"
+image="espressif/idf:v6.1.1@sha256:2b4f966c37eaedc19542b0637a5f850b2eff9478d8e858192aa0073d92c2dc91"
 volume="solar-monitor-esp32"
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(dirname "$(dirname "$here")")"

@@ -58,7 +58,7 @@ class PgeDraft;
 /// https://github.com/tronikos/opower, under the Apache License 2.0, which is in LICENSE-opower.txt.
 /// Changed: written in C++ for one electric account and its hours, with limits on everything that PG&E sends.
 ///
-/// It has about 18 KB, so it is there only while there is something to do. Each step takes 3 minutes at most.
+/// It has about 20 KB, so it is there only while there is something to do. Each step takes 3 minutes at most.
 class PgeClient final : private WebSink {
    public:
     enum class Result : uint8_t {
@@ -184,7 +184,7 @@ class PgeClient final : private WebSink {
     bool moved_ = false;
     bool jar_is_full_ = false;
     /// A request's headers and body, then the values of its reply, one after the other.
-    alignas(PgeHours) char work_[5120];
+    alignas(PgeHours) char work_[6656];
     static_assert(sizeof work_ >= sizeof(PgeHours));
 
     std::variant<SigningIn, Reading> phase_;

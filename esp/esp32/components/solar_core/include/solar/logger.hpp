@@ -12,7 +12,8 @@ inline constexpr int kPollOffsetSeconds = 45;
 inline constexpr int kRetrySeconds[] = {60, 120, 300};
 inline constexpr int kSearchAfterSeconds = 3 * 60;
 inline constexpr int kSearchEverySeconds = 3 * 60;
-inline constexpr int kStuckSeconds = 3 * kPollSeconds + 120;
+/// Longer than a pause between polls, a step of PgeSync and a download by Updater together.
+inline constexpr int kStuckSeconds = 5 * kPollSeconds;
 inline constexpr int kClockToleranceSeconds = 30;
 inline constexpr uint64_t kInternetTimeTrustMs = 86'400'000;
 inline constexpr int kFutureSeconds = 10 * 60;

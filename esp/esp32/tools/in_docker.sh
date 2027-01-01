@@ -23,6 +23,15 @@ merge() {
     (cd "$build" && python -m esptool "--chip=$chip" merge-bin "--output=$1" @flash_args)
 }
 
+write_licenses() {
+    cd "$IDF_PATH"
+    tail -n +1 /work/LICENSE "$project/components/solar_core/LICENSE-opower.txt" docs/en/COPYRIGHT.rst LICENSE \
+        components/{esp_libc/COPYING.{picolibc,NEWLIB},freertos/FreeRTOS-Kernel/LICENSE.md,http_parser/LICENSE.txt} \
+        components/{lwip/lwip/COPYING,mbedtls/mbedtls/LICENSE,wpa_supplicant/README} \
+        "$project/managed_components/espressif__mdns/LICENSE"
+    head -n 45 components/{esp_system/ubsan.c,sdmmc/sdmmc_common.c,xtensa/include/xtensa/hal.h}
+}
+
 command="$1"
 chip="$2"
 case "$command" in
@@ -33,6 +42,8 @@ case "$command" in
             chown "$OWNER" "/dist/solar-monitor-$chip.bin"
             exec 9>&-
         done
+        write_licenses >/dist/solar-monitor-licenses.txt
+        chown "$OWNER" /dist/solar-monitor-licenses.txt
         ls -l /dist
         ;;
     size)

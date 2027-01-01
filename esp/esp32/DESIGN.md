@@ -81,7 +81,7 @@ home - solar will cover it.
 **The check against PG&E** needs the grid counter by itself. A backwards sensor makes the PVS's home counter fall, so
 an hour's `grid` lacks the intervals that are not valid, in just the hours the check is for. `HourRecord::metered` is the
 counter's own change over the hour, when its readings have no gap there. The charts don't use it: they show what the
-Python app shows. In a stored day it is in whole Wh, so an hour within 3 Wh of
+Python app shows. In a stored day it is in whole Wh, so an hour within 13 Wh of
 the limit may be flagged on one side only.
 
 **Panels** are counted once, when the reading comes. A drop is taken as a reset, but the day's numbers
@@ -150,7 +150,7 @@ The chart scales and home below zero are compared by the contract test only.
 | --- | --- | --- |
 | kWh differ by up to 0.000002 | an interval crosses an hour | rounding once instead of never; far below what is shown |
 | an hour differs by up to 0.0015 kWh, its net by 0.003 | the day chart of an earlier day | day records have whole Wh (section 2), and the page shows 10. All totals are exact, the day's hours of solar and home add up to them, and so do weeks, months and years |
-| the PVS's side of the check against PG&E differs by up to 0.003 kWh in an hour or a day, and 0.015 in 60 days | days that are stored | the same whole Wh, and only some hours of a day are compared |
+| the PVS's side of the check against PG&E differs by up to 0.013 kWh in an hour, and by up to 0.01 for each compared hour of a day or of 60 days | days that are stored | the same whole Wh, and a grid counter within 0.01 kWh of the hour's grid is left out (section 2); an hour is flagged from 0.5 kWh on |
 | a panel's day differs by up to 0.001 kWh | an earlier day | the same. The PVS's own panel counters move in steps of half a Wh |
 | panels differ by up to 0.05 W and 0.00002 kWh | now, today and in a replay | readings have 0.1 W and 0.01 Wh of a panel, and the page shows whole watts |
 | Day chart, hours next to midnight | bad reads or missing values across midnight | Python's day chart sees only 3 readings before and 1 after the day, and then disagrees with its own week chart. The board always agrees with the week chart |
@@ -186,7 +186,7 @@ for days and 128 for readings. The split in use is in the state record, so later
 It was 616 sectors before version 0.12.0. The Update button needs a second place for the program, and 4 MB have no more
 room. Two things had to stay:
 
-- **5 years of days** in every house. 116 sectors are the fewest that give 64 panels that.
+- **5 years of days** in every house whose grid counter is right. 116 sectors are the fewest that give 64 panels that.
 - **7 days of readings** in June with 48 panels: home below zero is counted from them after each start, and an update is
   a start. The readings have all that the days don't need, which also gives the replay more days.
 
@@ -282,12 +282,13 @@ newer ones.
 | 48 panels of 420 W, big home | 220 B | 5.7 years | 7.4 days | 3 days |
 | 64 panels of 420 W | 248 B | 5.0 years | 5.4 days | 1 day |
 
-`test_sizes()` in `tests/test_history_store.cpp` works these out with the real store, and fails when one gets worse.
-One sector of each ring is always the one being erased or filled, so 115 and 127 count. Sizes include the 8-byte
-header. **A day record must stay at or below 252 bytes**: then 16 fit in a sector and 115 sectors hold 5 years. A day
-with an outage has 24 bytes more, for a byte of flags per hour; if every single day were like that, 48 panels would
-still keep 5 years and 64 panels 4.7. In December, when panels sleep longer, the readings of 20, 48 and 64 panels go
-back about 21, 11 and 8 days.
+`test_sizes()` in `tests/test_history_store.cpp` works these out with the real store, and fails when one gets worse. One
+sector of each ring is always the one being erased or filled, so 115 and 127 count. Sizes include the 8-byte header. **A
+day record must stay at or below 252 bytes**: then 16 fit in a sector and 115 sectors hold 5 years. A day with an outage
+has 24 bytes more, for a byte of flags per hour; if every single day were like that, 48 panels would still keep 5 years
+and 64 panels 4.7. An hour whose grid counter disagrees with home - solar takes 2 or 3 bytes more: if every hour were
+like that, 20 panels would keep 5.7 years, 48 panels 4.4 and 64 panels 4.1. In December, when panels sleep longer, the
+readings of 20, 48 and 64 panels go back about 21, 11 and 8 days.
 
 **Finding a time.** The partition is mapped into memory, so records are read in place. `seek()` looks
 at the headers of one log (at most 128) and starts at the right sector. A year or lifetime chart decodes
@@ -386,31 +387,33 @@ browsers loading at once is more than the board serves well: one of 600 requests
 
 | solar_core, static (sizes from the ESP32's compiler) | Bytes |
 | --- | --- |
-| `HistoryStore`, with 10.1 KB of `EnergyEngine` and 9.8 KB of scratch records | 27,568 |
+| `HistoryStore`, with 10.9 KB of `EnergyEngine` and 10.0 KB of scratch records | 28,584 |
 | `Readings`, what one poll gathers | 7,224 |
-| `Dashboard` with 5.0 KB for a replay, `Sessions`, `RoofFlash`, the buffer for bodies | 15,245 |
+| `Dashboard` with 5.0 KB for a replay, `Sessions`, `RoofFlash`, the buffer for bodies | 15,257 |
 | `Updater`, mostly the address it asks for | 2,116 |
-| `PvsClient`, `Logger`, `LiveFeed`, `PvsWorker`, `VarsParser`, `Settings` and the rest | 1,590 |
-| **All** | **53,743** |
+| `PvsClient`, `Logger`, `LiveFeed`, `PvsWorker`, `Settings` | 1,634 |
+| **All** | **54,815** |
 
 Each browser connection may hold 2,880 bytes that are on their way (`CONFIG_LWIP_TCP_SND_BUF_DEFAULT`), half of
-ESP-IDF's default. The finished firmware has Ethernet in the emulator; with a full history and 4 browsers that loaded
-200 pages in 4 minutes, it had 131,748 bytes free at the lowest in one run and 134,356 in another, and no failed
-allocation.
+ESP-IDF's default.
 
 **An SD card** takes 16 KB more at rest: 5 KB to write replays, 6 KB of stack, and the file system. With it and 4
 browsers the lowest was 99,764 bytes, and 117,068 without it in the same test. Less the 57 KB for Wi-Fi, that is 43 KB:
 under the 60 that should stay free (section 8), so a real board with a card and slow phones is the first thing to watch.
 The card task had 2,600 of its 6,144 bytes left.
 
-**An update** takes about 33 KB more than a poll, because a website may send a file in pieces of 16 KB. The lowest in the
+**An update** takes up to 50 KB more than at rest, because a website may send a file in pieces of 16 KB. The lowest in the
 emulator was 100,620 bytes with one browser and 82,536 with 4 that loaded pages without a pause. Less the 57 KB for
 Wi-Fi, that is 25 KB, and a card takes 17 of them: also something to watch on a real board. No allocation failed. If one
 does, the update stops, nothing has changed, and the button can be pressed again. One browser got its answers within 0.4
 to 0.9 s meanwhile, and 3.8 s at the most. With 4 at once some requests took over 30 s in the emulator.
 Those numbers are with the pretend GitHub of `tools/update_test.py`. The real one and its file server left 120,576 bytes.
 
-**A pull from PG&E** takes 49 KB at its height, when a connection checks the certificates: 19 KB for the client, 4 KB for
+With a display, a card and 57 KB taken away in the place of the Wi-Fi, an update left 24 to 29 KB without a browser. With
+4 that loaded pages it left 3 to 19 KB. At 3 KB the network driver had no room for 37 frames, which were sent again. The
+board went on and the update ended as it should, but it can fail there. So the README says to close the other dashboards.
+
+**A pull from PG&E** takes 51 KB at its height, when a connection checks the certificates: 20 KB for the client, 4 KB for
 a header and the rest for TLS. While PG&E waits for a code it is 22 KB, for 10 minutes at most. With an SD card, 4 browsers
 that loaded the dashboard and 57 KB taken away in the place of the Wi-Fi, the lowest was 34 KB, the largest block 27 KB,
 and no allocation failed. In one of two such runs a pull was refused (section 9). The PVS task had 3,564 bytes of its stack left.
@@ -447,7 +450,7 @@ Nothing grows with the length of the history or a reply, and solar_core allocate
   the chosen numbers from the roof drawing: `RoofReader` writes them into its caller's list instead of keeping its own.
   A replay keeps its 80 bytes for each panel in the `Dashboard`. The card task has no drawing, so it never reads one.
 - No function there keeps a `ReadingRecord` (2.7 KB) or `DayRecord` (1.6 KB) of its own: use the store's.
-- The PVS task had 2,204 of its 10,240 bytes left on the esp32 after connection tests, which take the most; 3,668 after
+- The PVS task had 1,912 of its 10,240 bytes left on the esp32 after connection tests, which take the most; 3,668 after
   updates, and 3,732 with polls only. The esp32s3 and esp32c3 had 2,836 and 2,444 in an older version, when the esp32 had
   2,564.
 
@@ -517,7 +520,8 @@ Members come in Python's order, with `", "` and `": "`.
 - A lost home network never opens the setup network: anyone could cause that.
 - The Wi-Fi names for the setup page are scanned once, before the board's own network starts.
 - The setup password is the same for every board. With WPA3 it still encrypts each phone's traffic, so nobody
-  nearby can read the home's Wi-Fi password while it is typed in.
+  nearby can read the passwords that are typed in. A phone that has only WPA2 can be overheard by anyone in range who
+  knows the setup password.
 - The board runs from a USB charger, so its radio never sleeps: power saving slows the dashboard.
 - Saving makes a new secret for the dashboard's cookies, so it signs everybody out.
 - NVS is erased only when saving settings fails otherwise, never at the start. The roof drawing is put back then.
@@ -578,7 +582,7 @@ numbers. The page makes, reads and draws it; the board checks it, keeps it and t
 | When | For |
 | --- | --- |
 | no address on the home network | 30 minutes |
-| no poll was started (`PvsWorker::stuck`) | 17 minutes |
+| no poll was started (`PvsWorker::stuck`) | 25 minutes |
 | the largest free block of memory is below 20 KB | 5 minutes |
 | the web server's task does nothing at all | 3 minutes |
 | a step of the PVS task hangs (the chip's own watchdog; `Transport` feeds it at each network step) | 1 minute |
@@ -616,7 +620,8 @@ the other one takes the update, so the old version stays whole until the new one
 
 1. **Check**, only when somebody presses the button: GitHub redirects `/releases/latest` to the page of the newest
    release, which ends in its version. Drafts are never found.
-2. **Download**, on the PVS task, so polls wait meanwhile; the dashboard goes on. 10 minutes at most. The file is the
+2. **Download**, on the PVS task, so polls wait meanwhile; the dashboard goes on. 10 minutes at most. A PG&E sign-in that
+   waits for a code ends first, because both together need too much memory. The file is the
    one for the USB cable. Its partition table must be the same as the board's, since an update can't change that one,
    and it must have the version that its address says. What lies behind `0x10000` in it goes to the other place as it
    comes.
@@ -624,7 +629,8 @@ the other one takes the update, so the old version stays whole until the new one
    next start tries the other place. Until here, a fault or a power cut has changed nothing.
 4. **Restart**, 3 s later, so that the page sees how far it got.
 5. **Proof.** The new version stays once it has run for 2 minutes, is on the home network, and its web server's task
-   is alive. After 4 minutes without that it restarts. The page waits 5. Any restart before the proof, also by a crash
+   is alive. After 4 minutes without that it restarts. Until the proof `/api/update`
+   says "restart", so the page doesn't call the update done too early. Any restart before the proof, also by a crash
    or a power cut, makes the bootloader start the old version again. Neither the PVS nor the internet is needed for
    the proof, because their faults are not the new version's.
 
@@ -672,15 +678,16 @@ account has the key too, and a key that only one person holds would leave every 
 
 ## 7. The build
 
-`build.sh` runs ESP-IDF v6.1.1 in Docker. The repository is mounted read-only; a build writes only `dist/`,
-`managed_components/` and its cache volume.
+`build.sh` runs ESP-IDF v6.1.1 in Docker, pinned by its digest. The repository is mounted read-only; a build writes only
+`dist/`, `managed_components/` and its cache volume.
 
 - **One file from address 0** holds the bootloader, the partition table and the app, with the gaps filled. It is for the
   USB cable and for the Update button. The settings (`nvs`), the crash report and the history come after the app, so an
   update over USB leaves them alone. `otadata` lies in a gap, so after the cable the program that was just written runs.
 - **`partitions.csv` must not change**: an update by button can't change it, and the offsets are where the data is. The
   two places for the program, 32 KB of settings, 64 KB for a crash report and 992 KB of history fill the 4 MB.
-- **A release** has the four files that GitHub Actions built for its commit. `release.yml` drafts it when the tag comes.
+- **A release** has the four files that GitHub Actions built for its commit, and the licenses of what is in them, which
+  the build collects from ESP-IDF. `release.yml` drafts it when the tag comes.
 - ESP-IDF applies `sdkconfig.defaults` only to a new `sdkconfig`. The build keeps a checksum of the defaults and starts
   over when they change, or when the project is in another folder.
 - The one managed component (mDNS) has a pinned version, so ESP-IDF's lock file stays in the build folder: there would
@@ -722,8 +729,8 @@ there `HistoryFlash` maps the partition again each time.
 
 GitHub Actions runs the first three and builds the firmware for all four chips. The next two need the emulator
 (`./build.sh qemu`) or a board, and the last one is `./build.sh update-test`. The number to watch in the load test is
-the lowest free heap with 4 browsers: 120 KB on the emulator's Ethernet, because Wi-Fi takes about 57 KB more and at
-least 60 KB should stay free.
+the lowest free heap with 4 browsers: 110 to 127 KB on the emulator's Ethernet, without a display or a card. Wi-Fi takes
+about 57 KB more, and at least 60 KB should stay free.
 
 **The pictures of the display** (`test_screen.cpp`) are checked three ways: every word and number must be there as a
 whole with free space around it; the picture must be the same in strips and as a whole; and checksums say which part of
@@ -791,16 +798,16 @@ connections. So it can't tell whether PG&E treats the board's own TLS differentl
   `pge.opower.com`. Cookies go back only to where they came from (RFC 6265). PG&E's pages may lead to another website, as
   they do in a browser, but that one gets neither. What PG&E says to a wrong password is not shown or logged: it could
   have anything in it.
-- **Limits.** 3 minutes for each step, 60 s for a request, 10 pages that lead to the next, 4 MB for a reply, 4.6 KB of
-  cookies, 16 billing accounts and 8 electric ones. Anything that is longer or has another shape ends the pull with a
-  reason, and the next one starts afresh.
+- **Limits.** 3 minutes for each step, 60 s for a request and 45 s of silence in it, 10 pages that lead to the next, 4
+  MB for a reply, 4.6 KB of cookies, 16 billing accounts and 8 electric ones. Anything that is longer or has another
+  shape ends the pull with a reason, and the next one starts afresh.
 - **On the PVS task**, after a poll, so there is never a second TLS connection, and a pull makes at most one poll late.
   Live readings and the connection test wait meanwhile. The web server only leaves a wish in `PgeSync` and answers
   "running"; the page asks again until the state is another one.
 - **Memory.** The client is on the heap only during a pull, or while PG&E waits for a code. A pull starts only when 48 KB
   would stay free beside it, 28 of them in one block. Otherwise the daily one tries again after the next poll, and the
   button says so. Each request waits up to 30 s for that, because browsers that load the dashboard need memory too, but
-  not for long.
+  not for long. An update ends a sign-in that waits for a code.
 - **The rules** are those of `solar_monitor/pge_sync.py`: once a day from 6 AM, never a code that nobody asked for, and a
   pause after two rejections in a row. Python ends the pause at a restart, because that is when it reads a corrected
   password. Here another login on the setup page does, and a restart does not.
@@ -813,10 +820,10 @@ wants a new code. NVS has 882 entries of 32 bytes, the eighth page being always 
 | --- | --- |
 | roof drawing of 8 KB | 260 |
 | PG&E: hours, login data, status | 185 |
-| settings and secret, each as long as it can be | 39 |
+| settings and secret, each as long as it can be | 45 |
 | what the Wi-Fi driver keeps | 66 |
 | the value that is being replaced stays until the new one is complete: at most the roof | 260 |
-| **All** | **810** |
+| **All** | **816** |
 
 In the emulator, NVS took 110 changes in a random order, with all of this at its largest, without a failure.
 

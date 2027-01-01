@@ -88,6 +88,7 @@ class NoSlots final : public solar::Slots {
     void restart() override {}
     std::string_view other_version() const override { return ""; }
     bool other_failed() const override { return false; }
+    bool on_trial() const override { return false; }
 };
 
 /// Has every file of the dashboard, but answers without their contents.

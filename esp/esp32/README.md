@@ -23,6 +23,8 @@ How far back it goes depends on how many panels you have:
 | 48 | over 5 years | about 7 days | 3 days back |
 | 64 | 5 years | about 5 days | 1 day back |
 
+If the PVS counts the grid wrong, the days go back less far: over 5 years with 20 panels, and over 4 with 48 or 64.
+
 A replay also needs the readings of the 3 days before it, so it goes back less far than they do. In winter, with its short days, both go back a few days more. With an [SD card](#save-everything-on-an-sd-card) the board keeps every reading for good.
 
 ## What to buy
@@ -170,7 +172,7 @@ Good to know:
 
 - The numbers are as new as the last reading, which comes every 5 minutes. When the PVS hasn't answered for 20 minutes, the display says since when instead of showing old numbers.
 - **1 PANEL NEEDS A LOOK** is for panels with no signal or that don't produce. Which one it is, and panels that make less than the others, are only on the dashboard. History isn't on the display either, and touching it does nothing.
-- **Together with an SD card:** an ESP32 has little memory left with both, so the dashboard may fail to load when several people open it. An ESP32-S3 has room for both. An ESP32-C3 or ESP32-C6 can't use both.
+- **Together with an SD card:** an ESP32 has little memory left with both, so the dashboard may fail to load when several people open it, and an update may fail. Then nothing has changed: close the other dashboards and press the button again. An ESP32-S3 has room for both. An ESP32-C3 or ESP32-C6 can't use both.
 
 ## Check against PG&E
 
@@ -178,7 +180,7 @@ This is optional, and only for homes with PG&E. Once a day the board reads the h
 
 **This may not work.** It was only tested with a pretend PG&E. PG&E has no official way in for other programs, so the board signs in as a browser does, and any change to PG&E's pages can stop it. The rest of the dashboard goes on without it.
 
-**Your pge.com password is readable on the board.** It is stored like your Wi-Fi password: anyone who takes the board can read it, and then do everything on pge.com that you can do. As far as we know, PG&E has no login that can only look. If that is not acceptable for you, use the [computer version](../../docs/pge-check.md), which can [protect its passwords](../../docs/passwords.md).
+**Your pge.com password is readable on the board.** It is stored like your Wi-Fi password: anyone who takes the board can read it, and then do everything on pge.com that you can do. If your phone is too old for WPA3, somebody close by could also overhear it while you send the setup page. As far as we know, PG&E has no login that can only look. If that is not acceptable for you, use the [computer version](../../docs/pge-check.md), which can [protect its passwords](../../docs/passwords.md).
 
 1. **Try it on a computer first,** in the `solar-monitor` folder. This runs the board's own code there. It asks for your pge.com login and doesn't save it:
    ```sh
@@ -198,7 +200,7 @@ To turn the check off, delete the pge.com username on the setup page.
 
 Press **Check for updates** at the bottom of the dashboard. If there is a newer version, press **Update**. The board downloads it from this project's releases on GitHub, checks the whole file and restarts with it. That takes a few minutes. The settings, the roof drawing and the history stay.
 
-If the new version doesn't work, the old one comes back by itself. The new one stays once it has run for 2 minutes with your Wi-Fi and the dashboard working. If that takes over 4 minutes, or the board restarts before, the old one runs again. So leave the board plugged in right after an update.
+If the new version doesn't work, the old one comes back by itself. The new one stays once it has run for 2 minutes with your Wi-Fi and the dashboard working, and until then the page shows **Restart**. If that takes over 4 minutes, or the board restarts before, the old one runs again. So leave the board plugged in right after an update.
 
 The board asks GitHub only when somebody presses the button. Without a username and password, anyone on your home network can press it.
 
@@ -265,4 +267,5 @@ esptool erase-flash
 - `python3 esp/esp32/tools/contract_test.py` compares every answer with the computer version's, and `compare_energy.py` the energy of many made-up histories.
 - `python3 esp/esp32/tools/web_test.py <address>` and `load_test.py <address>` test a running board.
 - `practice_pge.py` in the same folder is the pretend PG&E.
+- Each release has the licenses of ESP-IDF and the other libraries in the firmware, as `solar-monitor-licenses.txt`.
 - The code that reads from PG&E follows the Python package [opower](https://github.com/tronikos/opower), under [its license](components/solar_core/LICENSE-opower.txt).

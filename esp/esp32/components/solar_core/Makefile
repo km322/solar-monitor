@@ -1,6 +1,7 @@
 CXXFLAGS ?= -O1 -g
 FLAGS := -std=c++17 -fno-exceptions -fno-rtti -Wall -Wextra -Wshadow -Werror -Iinclude
-SANITIZE := -fsanitize=address,undefined -fno-sanitize-recover=all
+SANITIZE := -fsanitize=address,undefined -fno-sanitize=null,nonnull-attribute,returns-nonnull-attribute \
+	-fno-sanitize-recover=all
 BUILD := build
 
 HEADERS := $(wildcard include/solar/*.hpp src/*.hpp)

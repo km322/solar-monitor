@@ -293,7 +293,8 @@ def main() -> None:
     runs("  the old version is back", version, "90.0.1", False)
 
     install("90.0.2", file)
-    runs("  it works", "90.0.2", "90.0.2", True)
+    report("  it is on trial", True, board.logs("has to prove itself"))
+    report("  the page waits for its proof", "restart", board.answer("/api/update")["step"])
     board.cut_power()
     runs("  no power before its proof: the old version is back", version, "90.0.2", False)
 

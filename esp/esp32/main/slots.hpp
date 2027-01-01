@@ -17,6 +17,7 @@ class FirmwareSlots final : public solar::Slots {
     void restart() override;
     std::string_view other_version() const override { return other_.version; }
     bool other_failed() const override { return other_failed_; }
+    bool on_trial() const override;
 
    private:
     const esp_partition_t* const other_partition_;

@@ -29,7 +29,7 @@ constexpr char kTag[] = "https";
 constexpr std::string_view kScheme = "https://";
 constexpr size_t kMaxBodyBytes = 4 * 1024 * 1024;
 constexpr size_t kPieceBytes = 1024;
-constexpr uint32_t kStepMs = 15'000;
+constexpr uint32_t kStepMs = 45'000;
 
 int64_t now_ms() { return esp_timer_get_time() / 1000; }
 

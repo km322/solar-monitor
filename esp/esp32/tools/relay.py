@@ -36,7 +36,7 @@ Internet = Callable[[Request], Reply]
 def next_line(process: subprocess.Popen, internet: Internet | None) -> str:
     """The next line that the program says, once the requests before it are made."""
     while line := process.stdout.readline():
-        words = line.decode().rstrip("\n").split("\t")
+        words = line.decode(errors="replace").rstrip("\n").split("\t")
         if words[0] != "fetch":
             return "\t".join(words)
         _, milliseconds, url, head_size, body_size = words

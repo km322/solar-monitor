@@ -47,6 +47,15 @@ std::vector<std::string> split(const std::string& line) {
     return words;
 }
 
+/// PG&E's own text, without a tab or a line break.
+std::string one_word(std::string_view text) {
+    std::string word(text);
+    for (char& c : word) {
+        if (static_cast<unsigned char>(c) < ' ') c = ' ';
+    }
+    return word;
+}
+
 }
 
 /// PgeClient for tools/pge_try.py. Its commands come one per line, with a tab between words:
@@ -88,10 +97,10 @@ int main() {
         const auto result = command == "pull"     ? client->pull(clock.now() - std::stoll(words[1]) * solar::kDaySeconds)
                             : command == "choose" ? client->choose(option)
                                                   : client->submit(words[1]);
-        std::cout << to_text(result) << '\t' << client->problem();
+        std::cout << to_text(result) << '\t' << one_word(client->problem());
         if (result != solar::PgeClient::Result::kNeedsCode) continue;
         for (const solar::PgeOption place : {solar::PgeOption::kEmail, solar::PgeOption::kPhone}) {
-            std::cout << '\t' << client->option_label(place);
+            std::cout << '\t' << one_word(client->option_label(place));
         }
     }
 }
