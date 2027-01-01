@@ -1,4 +1,6 @@
 #include "expect.hpp"
+#include "fake_history.hpp"
+#include "fake_pge.hpp"
 #include "fake_pvs.hpp"
 #include "fake_store.hpp"
 #include "made_history.hpp"
@@ -52,7 +54,14 @@ struct World {
     Readings readings;
     Logger logger{client, pvs, pvs, store, clock, readings, lock};
     LiveFeed live{lock};
-    PvsWorker worker{logger, live, client, clock};
+    FakePge pge;
+    PgeLogin login{"jo", "pass", ""};
+    FakePgeStore pge_store;
+    FakePgeRoom room{pge, clock, login};
+    FakeHistory history;
+    PgeSync sync{room, pge_store, history, los_angeles(), clock, lock};
+    PvsWorker worker{logger, live, client, clock, nullptr};
+    PvsWorker worker_with_pge{logger, live, client, clock, &sync};
     std::vector<uint64_t> polls_ms;
 };
 
@@ -308,6 +317,21 @@ void test_live_after_a_failure() {
     EXPECT(!stale.live.read(stale.clock.time, stale.clock.uptime));
 }
 
+/// The daily pull follows a poll, and a wish from the dashboard doesn't wait for one.
+void test_the_check_against_pge() {
+    World world;
+    world.clock.time = minutes_into({2026, 11, 12}, 7 * 60) + 10;
+    world.device().login_works = false;
+    world.worker_with_pge.step();
+    EXPECT(!world.pvs.requests.empty() && world.sync.status().last_sync > 0);
+    const size_t asked = world.pge.asked.size();
+    world.worker_with_pge.step();
+    EXPECT(world.pge.asked.size() == asked);
+    world.sync.pull();
+    world.worker_with_pge.step();
+    EXPECT(world.pge.asked.size() == 2 * asked && world.logger.status().failures == 1);
+}
+
 void test_stuck() {
     World world;
     EXPECT(!world.worker.stuck(world.clock.uptime));
@@ -336,5 +360,6 @@ int main() {
     test_broken_flash();
     test_live_readings();
     test_live_after_a_failure();
+    test_the_check_against_pge();
     test_stuck();
 }

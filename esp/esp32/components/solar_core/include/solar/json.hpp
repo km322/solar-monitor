@@ -41,10 +41,13 @@ class Out {
     char buffer_[kPieceBytes];
 };
 
-/// Writes JSON byte for byte as Python's json.dumps() does, and adds the commas by itself.
+/// Writes JSON byte for byte as Python's json.dumps() does, and adds the commas by itself. kCompact: without the spaces
+/// after commas and colons.
 class Json {
    public:
-    explicit Json(Out& out) : out_(out) {}
+    enum class Style : uint8_t { kSpaced, kCompact };
+
+    explicit Json(Out& out, Style style = Style::kSpaced) : out_(out), style_(style) {}
 
     Json& begin_object() { return open('{'); }
     Json& end_object() { return close('}'); }
@@ -70,6 +73,7 @@ class Json {
     void before_value();
 
     Out& out_;
+    const Style style_;
     bool comma_ = false;
 };
 

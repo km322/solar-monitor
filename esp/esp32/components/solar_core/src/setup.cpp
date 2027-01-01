@@ -102,6 +102,10 @@ bool Settings::complete() const {
     return !wifi_name.empty() && serial.view().size() >= kPasswordLength && TimeZone::find(zone.view());
 }
 
+bool Settings::has_same_pge_login(const Settings& other) const {
+    return pge_username == other.pge_username && pge_password == other.pge_password && pge_account == other.pge_account;
+}
+
 const char* read_setup_form(std::string_view form, Settings& settings) {
     const Settings old = settings;
     const Field wifi_name = read_field(form, "wifi_name", settings.wifi_name);
@@ -114,6 +118,10 @@ const char* read_setup_form(std::string_view form, Settings& settings) {
     const bool username = read_trimmed(form, "username", settings.username);
     const bool password = read_password(form, "password", settings.username, old.username, settings.password);
     const bool card_pins = read_trimmed(form, "card_pins", settings.card_pins);
+    const bool pge_username = read_trimmed(form, "pge_username", settings.pge_username);
+    const bool pge_password =
+        read_password(form, "pge_password", settings.pge_username, old.pge_username, settings.pge_password);
+    const bool pge_account = read_trimmed(form, "pge_account", settings.pge_account);
 
     if (wifi_name != Field::kRead || settings.wifi_name.empty()) return "Type the name of your home's Wi-Fi network.";
     const size_t length = settings.wifi_password.view().size();
@@ -138,6 +146,13 @@ const char* read_setup_form(std::string_view form, Settings& settings) {
     if (!card_pins || !(settings.card_pins.empty() || parse_card_pins(settings.card_pins.view()))) {
         return "For an SD card, type the four different GPIO numbers of CS, SCK, MOSI and MISO, with commas between "
                "them. Leave it empty without a card.";
+    }
+    if (!pge_username || !pge_password || !pge_account) {
+        return "The username and the password of pge.com can have up to 63 characters here, and the account number 23.";
+    }
+    if (settings.pge_username.empty() != settings.pge_password.empty()) {
+        return "For the check against PG&E, type both the username and the password of pge.com. Leave both empty to do "
+               "without.";
     }
     return nullptr;
 }
@@ -220,6 +235,18 @@ void SetupSite::send_page(Response& response, const Settings& typed, const char*
     out.put(R"(. Leave it empty without a card.</small></label><input id="card_pins" name="card_pins" maxlength="23" )"
             R"(autocomplete="off")");
     write_value(out, typed.card_pins.view());
+    out.put(R"(</fieldset><fieldset><legend>Check against PG&amp;E</legend><p>Once a day, the board can sign in to )"
+            R"(pge.com and compare PG&amp;E's meter with the PVS. Leave all of this empty to do without.</p><p>Anyone )"
+            R"(who takes the board can read this password from it, as they can the Wi-Fi password.</p>)"
+            R"(<label for="pge_username">Username for pge.com</label><input id="pge_username" name="pge_username" )"
+            R"(maxlength="63" autocomplete="off" autocapitalize="none" autocorrect="off")");
+    write_value(out, typed.pge_username.view());
+    out.put(R"(<label for="pge_password">Password for pge.com</label>)");
+    write_password(out, "pge_password", settings_.pge_username.view());
+    out.put(R"(<label for="pge_account">Account number<small>Only if your login has more than one electric account. )"
+            R"(The last digits are enough.</small></label><input id="pge_account" name="pge_account" maxlength="23" )"
+            R"(autocomplete="off")");
+    write_value(out, typed.pge_account.view());
     out.put(R"(</fieldset><button type="submit">Save and start</button></form>)");
     out.put(kPageEnd);
     out.finish();

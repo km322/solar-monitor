@@ -64,6 +64,11 @@ void test_what_is_refused() {
     EXPECT(refused(with("username", "family")));
     EXPECT(refused(std::string(kGood) + "secret"));
     EXPECT(!refused(with("username", "family") + "secret"));
+    EXPECT(!refused(std::string(kGood) + "&pge_username=jo&pge_password=+a%26b+&pge_account=123-4"));
+    EXPECT(refused(std::string(kGood) + "&pge_username=jo&pge_password="));
+    EXPECT(refused(std::string(kGood) + "&pge_username=+&pge_password=x"));
+    EXPECT(refused(std::string(kGood) + "&pge_username=jo&pge_password=" + std::string(64, 'x')));
+    EXPECT(refused(std::string(kGood) + "&pge_username=jo&pge_password=x&pge_account=" + std::string(24, '1')));
 }
 
 void test_the_pvs_address_is_on_the_home_network() {
@@ -98,6 +103,20 @@ void test_blank_passwords_stay_with_their_name() {
     settings = saved();
     EXPECT(!read_setup_form(kGood, settings));
     EXPECT(settings.password.empty());
+}
+
+void test_the_pge_login() {
+    Settings settings = saved();
+    EXPECT(settings.has_same_pge_login(Settings()));
+    EXPECT(!read_setup_form(std::string(kGood) + "&pge_username=+jo+&pge_password=+a%26b+&pge_account=12", settings));
+    EXPECT(settings.pge_username.view() == "jo" && settings.pge_password.view() == " a&b ");
+    Settings next = settings;
+    EXPECT(!read_setup_form(with("site_name", "Other") + "&pge_username=jo&pge_password=&pge_account=12", next));
+    EXPECT(next.pge_password == settings.pge_password && next.has_same_pge_login(settings));
+    EXPECT(!read_setup_form(std::string(kGood) + "&pge_username=jo&pge_password=&pge_account=34", next));
+    EXPECT(!next.has_same_pge_login(settings));
+    EXPECT(!read_setup_form(std::string(kGood) + "&pge_username=&pge_password=&pge_account=", next));
+    EXPECT(next.pge_password.empty() && next.has_same_pge_login(Settings()));
 }
 
 Settings g_saved;
@@ -187,6 +206,7 @@ void test_other_mistakes() {
 }
 
 int main() {
+    test_the_pge_login();
     test_a_good_form();
     test_what_is_refused();
     test_the_pvs_address_is_on_the_home_network();

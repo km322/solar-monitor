@@ -63,7 +63,7 @@ same(
       key: "pge-sign-in",
       title: "PG&E didn't accept the sign-in",
       text: "Check PGE_USERNAME and PGE_PASSWORD in .env, then restart the service.",
-      note: "The daily check is paused until a pull from here works or the service is restarted.",
+      note: "The daily check is paused until a pull from here works.",
     },
   ],
   "window: sign-in rejected"

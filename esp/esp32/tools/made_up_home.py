@@ -51,6 +51,8 @@ class Reading:
     solar_kwh: int | None
     home_kwh: int | None
     grid_kwh: int | None
+    bought_kwh: int
+    sold_kwh: int
     panels: dict[str, tuple[int, int | None, int | None]]
     has_live: bool = True
     has_consumption_meter: bool = True
@@ -70,9 +72,9 @@ class Reading:
         return {f"/sys/livedata/{name}": value for name, value in values.items()}
 
     def meters(self) -> list[dict[str, str]]:
-        meters = [("p", self.solar_kw, self.solar_kwh)]
+        meters = [("p", self.solar_kw, self.solar_kwh, self.solar_kwh, 0)]
         if self.has_consumption_meter:
-            meters.append(("c", self.grid_kw, self.grid_kwh))
+            meters.append(("c", self.grid_kw, self.grid_kwh, self.bought_kwh, self.sold_kwh))
         return [
             {
                 "sn": f"PVS6M0001{role}",
@@ -80,8 +82,10 @@ class Reading:
                 "msmtEps": iso(self.ts),
                 "p3phsumKw": text(kw),
                 "netLtea3phsumKwh": text(kwh),
+                "posLtea3phsumKwh": text(positive),
+                "negLtea3phsumKwh": text(negative),
             }
-            for role, kw, kwh in meters
+            for role, kw, kwh, positive, negative in meters
         ]
 
     def inverters(self) -> list[dict[str, str]]:
@@ -128,9 +132,12 @@ class Home:
     solar_kwh: int = 23_000 * UNIT
     home_kwh: int = 41_000 * UNIT
     grid_kwh: int = 18_000 * UNIT
+    bought_kwh: int = 25_000 * UNIT
+    sold_kwh: int = 7_000 * UNIT
     solar_kw: int = 0
     home_kw: int = 0
     source_live: bool = True
+    grid_sensor_is_backwards: bool = False
     panels: dict[str, Panel] = field(default_factory=dict)
     random: Random = field(default_factory=lambda: Random(11))
 
@@ -168,9 +175,12 @@ class Home:
                 if awake and panel.reports:
                     panel.measured = self.now - POLL_OFFSET + 5
             made, used = self.solar_kw * seconds // 3600, self.home_kw * seconds // 3600
+            grid = made - used if self.grid_sensor_is_backwards else used - made
             self.solar_kwh += made
-            self.home_kwh += used
-            self.grid_kwh += used - made
+            self.home_kwh += made + grid
+            self.grid_kwh += grid
+            self.bought_kwh += max(0, grid)
+            self.sold_kwh += max(0, -grid)
 
     def reading(self) -> Reading:
         return Reading(
@@ -182,6 +192,8 @@ class Home:
             solar_kwh=self.solar_kwh,
             home_kwh=self.home_kwh,
             grid_kwh=self.grid_kwh,
+            bought_kwh=self.bought_kwh,
+            sold_kwh=self.sold_kwh,
             panels={s: (p.measured, p.kw, p.kwh) for s, p in self.panels.items() if p.measured},
             has_live=self.source_live,
         )

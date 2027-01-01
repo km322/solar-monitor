@@ -1,10 +1,12 @@
 #pragma once
 
 #include <string_view>
+#include <variant>
 
 #include "solar/api.hpp"
 #include "solar/card_copy.hpp"
 #include "solar/http.hpp"
+#include "solar/pge_sync.hpp"
 #include "solar/roof.hpp"
 #include "solar/sign_in.hpp"
 #include "solar/timelapse.hpp"
@@ -20,6 +22,8 @@ struct DashboardSettings {
     std::string_view home_url;
     /// Null without an SD card reader.
     const CardCopy* card = nullptr;
+    /// Null without a pge.com login.
+    PgeSync* pge = nullptr;
 };
 
 /// Answers every request, on the web server's one task.
@@ -50,6 +54,7 @@ class Dashboard {
     void send_update(Response& response) const;
     void sign_in(const Request& request, Response& response);
     void save_roof(const Request& request, Response& response);
+    void step_pge(const Request& request, std::string_view path, Response& response);
     void send_signin_page(Response& response, int status, std::string_view error, std::string_view username,
                           bool remember) const;
     void send_csv(Response& response, std::string_view name) const;
@@ -69,7 +74,11 @@ class Dashboard {
     RoofStore& roof_;
     Updater& updater_;
     Throttle throttle_;
-    Timelapse::Panel replayed_[kMaxPanels];
+    struct Replay {
+        Timelapse::Panel panels[kMaxPanels];
+    };
+    /// What the answer that is being written needs.
+    std::variant<Replay, PgeHours> scratch_;
 };
 
 }

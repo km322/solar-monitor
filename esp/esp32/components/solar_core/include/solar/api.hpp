@@ -11,6 +11,9 @@
 
 namespace solar {
 
+class PgeHours;
+class PgeSync;
+
 struct ApiContext {
     const HistoryReader& history;
     const TimeZone& zone;
@@ -21,6 +24,10 @@ struct ApiContext {
     const CardStatus* card = nullptr;
     /// The roof drawing, which can have the panels' numbers.
     std::string_view roof = {};
+    /// Null without a pge.com login.
+    const PgeSync* pge = nullptr;
+    /// What PG&E counted, for the answers that need it.
+    const PgeHours* pge_hours = nullptr;
 };
 
 enum class Range : uint8_t { kDay, kWeek, kMonth, kYear, kLifetime };

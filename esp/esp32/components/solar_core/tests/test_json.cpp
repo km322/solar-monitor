@@ -23,6 +23,15 @@ void test_commas_and_nesting() {
     EXPECT(text == R"({"a": 1, "b": [], "c": [true, null, {}, "x"], "d": {"e": false}})");
 }
 
+void test_compact() {
+    TextSink sink;
+    Out out(sink);
+    Json json(out, Json::Style::kCompact);
+    json.begin_object().key("a").begin_array().integer(1).null().end_array().key("b").string("x, y: z").end_object();
+    out.finish();
+    EXPECT(sink.text == R"({"a":[1,null],"b":"x, y: z"})");
+}
+
 void test_numbers() {
     const std::string text = json_text([](Json& json) {
         json.begin_array();
@@ -80,6 +89,7 @@ void test_the_rest_is_skipped_once_the_reader_is_gone() {
 
 int main() {
     test_commas_and_nesting();
+    test_compact();
     test_numbers();
     test_strings_as_python_writes_them();
     test_broken_utf8_is_replaced();

@@ -51,7 +51,7 @@ class Internet {
    public:
     static constexpr size_t kMaxHeaderBytes = 4096;
 
-    /// One request. Does not follow a redirect.
+    /// One request. Does not follow a redirect. Reads nothing of `request` anymore once the reply begins.
     virtual WebReply ask(const WebRequest& request, WebSink& sink) = 0;
 
    protected:

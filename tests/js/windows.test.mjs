@@ -16,7 +16,7 @@ const CHECK = {
 };
 const PGE = {
   status: { state: "idle", options: [], problem: null, last_sync: null, last_attempt: null, last_error: null, needs_code: false, auth_failed: false },
-  has_grid_meter: true, tolerance_kwh: 0.1, tolerance_pct: 10, summary: null, days: [], flagged: [], flagged_total: 0, older_since: null,
+  has_grid_meter: true, tolerance_kwh: 0.1, tolerance_pct: 10, summary: null, days: [], flagged: [], flagged_total: 0, older_since: null, can_pull_all: true,
 };
 const UPDATE = { version: "0.10.0", latest: "0.10.0", available: false, step: null, problem: null, by_hand: false, notes: null, last: null };
 const PANEL = { sn: "A1", number: 1, status: "green", power_w: 200, today_kwh: 1.5 };
@@ -137,6 +137,27 @@ test("Pull all historical data says what History has, and Try again repeats it",
   request("/api/pge").answer(added);
   await settle();
   assert.match($("pg-body").textContent, /PG&E has no hourly data from before/);
+});
+
+test("an ESP32, which answers before the pull is done, is asked again, and offers no historical data", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const board = (fields) => ({ ...pge(fields), can_pull_all: false });
+  pgeDialog.open();
+  request("/api/pge").answer(board({}));
+  await settle();
+  assert.ok(!$("pg-body").textContent.includes("historical"));
+  $("pg-body").find("button", "Pull from PG&E now").click();
+  request("/api/pge/sync").answer(board({ state: "running" }));
+  await settle();
+  assert.ok($("pg-body").textContent.includes("Pulling from PG&E"));
+  t.mock.timers.tick(3000);
+  request("/api/pge").answer(board({ state: "running" }));
+  await settle();
+  assert.ok($("pg-body").textContent.includes("Pulling from PG&E"));
+  t.mock.timers.tick(3000);
+  request("/api/pge").answer(board({ state: "code" }));
+  await settle();
+  assert.ok($("pg-body").find("form"));
 });
 
 test("a pull that runs elsewhere is waited for until the window closes", async (t) => {

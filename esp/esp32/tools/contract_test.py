@@ -6,14 +6,13 @@
 """
 
 import argparse
-import contextlib
 import dataclasses
+import functools
 import http.client
 import json
 import logging
 import random
 import re
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -31,10 +30,13 @@ from zoneinfo import ZoneInfo
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
 
+import pge_try
 from made_up_home import POLL_OFFSET, POLL_SECONDS, UNIT, Home, Reading
+from practice_pge import DAY, HOUR, Meter, PracticePge, practice_accounts
+from relay import Internet, Reply, next_line
 
-from solar_monitor import api, store, update, web
-from solar_monitor.api import scales
+from solar_monitor import api, pge, pge_sync, store, update, web
+from solar_monitor.api import pge_view, scales
 from solar_monitor.live import LiveFeed
 
 HOST_PROGRAM = REPO / "esp/esp32/components/solar_core/build/host"
@@ -53,6 +55,9 @@ TOLERANCE = {
     **dict.fromkeys((".panels.power_w", ".total_power_w", ".scale.power_w_max"), PANEL_WATTS),
     **dict.fromkeys((".today_curve.w", ".peak_w_today", ".frames.power_w"), PANEL_WATTS),
     **dict.fromkeys((".daily.kwh", ".seven_day_average_kwh"), STORED_PANEL_KWH),
+    **dict.fromkeys((".days.pvs_net", ".flagged.pvs_net"), 2 * STORED_HOUR_KWH),
+    **dict.fromkeys((".days.diff", ".flagged.diff"), 2 * STORED_HOUR_KWH),
+    ".summary.pvs_net": 10 * STORED_HOUR_KWH,
 }
 """How far each number may be from the Python app's, by its place. DESIGN.md section 1 says why."""
 STORED_HOURS = {
@@ -80,19 +85,23 @@ class Board:
         self.process = subprocess.Popen(
             [HOST_PROGRAM, str(sectors)], stdin=subprocess.PIPE, stdout=subprocess.PIPE
         )
+        self.internet: Internet | None = None
         self.start(zone, login)
 
     def command(self, *words: object) -> str:
         self.process.stdin.write(to_bytes("\t".join(map(str, words))) + b"\n")
         self.process.stdin.flush()
-        reply = self.process.stdout.readline()
-        if not reply:
-            raise RuntimeError(f"tests/host ended at {words[:2]}")
-        return reply.decode().rstrip("\n")
+        return next_line(self.process, self.internet)
 
-    def start(self, zone: str, login: tuple[str, str] = ("", ""), address: str = "192.168.1.50") -> int:
+    def start(
+        self,
+        zone: str,
+        login: tuple[str, str] = ("", ""),
+        address: str = "192.168.1.50",
+        pge_login: tuple[str, ...] = (),
+    ) -> int:
         """Turn the board on; the flash keeps what it has. Returns the writes and erases so far."""
-        return int(self.command("start", zone, address, *login))
+        return int(self.command("start", zone, address, *login, *pge_login))
 
     def poll(self, reading: Reading) -> bool:
         """False if the power went while the reading was being stored."""
@@ -118,11 +127,11 @@ class Board:
 
 
 class PythonApp:
-    """The Python app's own store and answers, over a database in memory."""
+    """The Python app's own store and answers."""
 
-    def __init__(self, zone: str):
+    def __init__(self, zone: str, database: Path = Path(":memory:")):
         self.zone = ZoneInfo(zone)
-        self.conn = store.connect(Path(":memory:"))
+        self.conn = store.connect(database)
 
     def poll(self, reading: Reading) -> None:
         store.record_poll(self.conn, reading.ts, "192.168.1.50", reading.for_python())
@@ -174,10 +183,17 @@ def differences(
 class Case:
     """One home watched by both the Python app and the board."""
 
-    def __init__(self, start: str, panels: int = 3, zone: str = "America/Los_Angeles", **board: object):
+    def __init__(
+        self,
+        start: str,
+        panels: int = 3,
+        zone: str = "America/Los_Angeles",
+        database: Path = Path(":memory:"),
+        **board: object,
+    ):
         self.zone = ZoneInfo(zone)
         self.board = Board(zone, **board)
-        self.python = PythonApp(zone)
+        self.python = PythonApp(zone, database)
         self.first = self.now = self.at(start)
         self.home = Home(self.now, self.zone, panels)
         self.problems: Problems = []
@@ -987,7 +1003,7 @@ ADDRESSES = (
     *("/static/%5c..%5cweb.py", "/static/%5c%5cexample.com%5cshare%5cx", "/static/app%2Ejs"),
     *("/api/", "/api/nothing", "/api/session", "/api/now", "/api/panels", "/api/panels/", "/api/panels/nope"),
     *("/api/panels/E00000000000001", "/api/panels/E0000000000000%31?x=1", "/api/check", "/api/pge"),
-    *("/api/roof", "/api/update", "/api/update/install"),
+    *("/api/pge/sync", "/api/pge/mfa", "/api/roof", "/api/update", "/api/update/install"),
     *("/api/history", "/api/history?range=week", "/api/history?range=day&date=2999-01-01"),
     *("/api/history?range=decade", "/api/history?range=day&date=not-a-date", "/api/history?date=1999-12-31"),
     *("/api/history?range=month&date=0001-01-15", "/api/history?range=ye%61r&range=day&date="),
@@ -1143,13 +1159,18 @@ class WaitingUpdater(update.Updater):
 class WebPair:
     """The Python app's web server and the board's, with the same history and settings."""
 
-    def __init__(self, login: tuple[str, str] | None = None):
-        self.case = Case("2026-08-01 08:00", 2)
-        self.case.run("2026-08-02 13:00")
+    def __init__(self, login: tuple[str, str] | None = None, pge: PracticePge | None = None):
         self.folder = tempfile.TemporaryDirectory()
         database = Path(self.folder.name) / "solar.db"
-        with contextlib.closing(sqlite3.connect(database)) as copy:
-            self.case.python.conn.backup(copy)
+        self.case = Case("2026-08-01 08:00", 2, database=database)
+        self.case.run("2026-08-02 13:00")
+        self.pge = pge
+        if pge:
+            make_client = functools.partial(PracticeClient, pge)
+            self.sync = pge_sync.PgeSync(database, self.case.zone, make_client, lambda: self.case.now, True)
+            self.case.board.internet = pge.answer
+            self.case.adjust = use_board_words
+        self.login = {"login": login or ("", ""), "pge_login": (*PGE_LOGIN, "") if pge else ()}
         self.server = web.make_server(
             database,
             self.case.zone,
@@ -1159,13 +1180,14 @@ class WebPair:
             clock=lambda: self.case.now,
             login=login,
             check=lambda: {},
+            pge=self.sync if pge else None,
             live=object(),
             home_url="http://solar-monitor.local",
             update=WaitingUpdater(database),
         )
         self.address = f"127.0.0.1:{self.server.server_address[1]}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
-        self.case.restart(login=login or ("", ""))
+        self.case.restart(**self.login)
         self.cookies = ("", "")
 
     def ask(self, method: str, path: str, body: str = "", **headers: str) -> tuple[Answer, Answer]:
@@ -1186,8 +1208,10 @@ class WebPair:
         )
         own = expected[0] in (501, 421) or expected[1]["Cache-Control"] == "no-cache" or path == "/api/check"
         if not own and expected[2].startswith("{"):
-            found = differences(json.loads(expected[2]), json.loads(got[2]))
-            self.case.problems += [f"{what} {line}" for line in found]
+            wanted, answer = json.loads(expected[2]), json.loads(got[2])
+            if self.case.adjust:
+                self.case.adjust(wanted)
+            self.case.problems += [f"{what} {line}" for line in differences(wanted, answer)]
         elif not own:
             self.case.expect(got[2], expected[2], f"{what} body")
         return expected, got
@@ -1201,18 +1225,100 @@ class WebPair:
             self.cookies = cookies
         return answers[0][0]
 
+    def work(self, after_poll: bool = False) -> None:
+        """What the board and the service do by themselves in the meantime."""
+        self.sync.expire()
+        if after_poll and self.sync.due():
+            self.sync.sync(auto=True)
+        self.case.board.command("pge", self.case.now, int(after_poll))
+        self.case.board.command("pge", self.case.now, 0)
+
+    def pge_step(self, path: str, body: str = "") -> dict:
+        """A POST of the PG&E window, and where both stand once it is done."""
+        board = self.case.board
+        reply = request(self.address, "POST", path, body)
+        status, _, text = board.ask(self.case.now, path, "POST", body=body)
+        self.case.expect(status, reply[0], f"{path} {body}")
+        if status == 200:
+            self.case.expect(json.loads(text)["status"]["state"], "running", f"{path} {body}")
+        else:
+            self.case.expect(json.loads(text), json.loads(reply[2]), f"{path} {body}")
+        self.work()
+        return self.pge_status()
+
+    def pge_status(self) -> dict:
+        self.ask("GET", "/api/now")
+        return json.loads(self.ask("GET", "/api/pge")[1][2])["status"]
+
     def finish(self) -> Problems:
+        if self.pge:
+            self.sync.close()
         self.server.shutdown()
         self.server.server_close()
+        problems = self.case.close()
         self.folder.cleanup()
-        return self.case.close()
+        return problems
+
+
+class PracticeClient:
+    """For the Python app, what the package opower would read from the same pretend PG&E."""
+
+    def __init__(self, practice: PracticePge):
+        self.practice = practice
+
+    async def login(self, login_data: dict | None) -> None:
+        if "login" in self.practice.faults:
+            raise pge.PgeUnavailable("myaccount.pge.com answered with error 503")
+        if (self.practice.username, self.practice.password) != PGE_LOGIN:
+            raise pge.LoginRejected("no")
+        if self.practice.wants_code and login_data is None:
+            places = self.practice.places
+            raise pge.NeedsCode(
+                {name.removesuffix("Val"): place.strip() for name, place in places.items() if place}
+            )
+
+    async def choose(self, option_id: str) -> None:
+        pass
+
+    async def submit_code(self, code: str) -> dict:
+        if code != self.practice.code:
+            raise pge.LoginRejected("no")
+        return {"saved": True}
+
+    async def hours(self, start: datetime, end: datetime) -> list[pge.UtilityHour]:
+        (meter,) = next(iter(self.practice.accounts.values()))
+        midnight = int(start.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+        reads = meter.reads(midnight, int(end.timestamp()), meter.measured_until)
+        return [
+            pge.UtilityHour(at, at + HOUR, energy and energy[0] - energy[1])
+            for at, energy in reads
+            if at < meter.measured_until
+        ]
+
+    async def close(self) -> None:
+        pass
+
+
+PGE_LOGIN = ("family", "sun shine 42")
+
+
+def use_board_words(answer: dict) -> None:
+    """The board has a setup page where the computer has .env, and can't pull all historical data."""
+    status = ("status" in answer and answer or answer.get("pge_check") or {}).get("status", {})
+    if status.get("last_error") == pge_sync.AUTH_FAILED:
+        status["last_error"] = (
+            "PG&E did not accept the username or password. To correct them, hold the board's BOOT button for "
+            "5 seconds and use its setup page."
+        )
+    if "can_pull_all" in answer:
+        answer["can_pull_all"] = False
 
 
 @case(18, (None, False), (LOGIN, False), (LOGIN, True))
 def every_method_at_every_address(login: tuple[str, str] | None, signed_in: bool) -> Problems:
     """None of them changes anything on the flash."""
     pair = WebPair(login)
-    writes = pair.case.restart(login=login or ("", ""))
+    writes = pair.case.restart(**pair.login)
     if signed_in:
         pair.sign_in()
     for method in METHODS:
@@ -1312,7 +1418,7 @@ def roof_layouts(login: tuple[str, str] | None) -> Problems:
         pair.ask("GET", "/api/roof")
 
     pair.ask("GET", "/api/roof")
-    writes = case.restart(login=login or ("", ""))
+    writes = case.restart(**pair.login)
     if login:
         post(roof_body(), 401, "signed out")
         pair.sign_in()
@@ -1330,7 +1436,7 @@ def roof_layouts(login: tuple[str, str] | None) -> Problems:
     ):
         post(NO_ROOF, 415, "another content type", **{"Content-Type": kind})
     post(roof_body(), 200, "the same again", **{"Content-Type": "Application/JSON; charset=utf-8"})
-    case.expect(case.restart(login=login or ("", "")), writes + 1, "writes to the flash")
+    case.expect(case.restart(**pair.login), writes + 1, "writes to the flash")
     case.expect(pair.ask("GET", "/api/roof")[1][2], roof_body(), "after a restart")
     for body in VALID_ROOFS:
         post(body, 200, "valid")
@@ -1387,6 +1493,169 @@ def live_readings() -> Problems:
     c.now += 1
     c.expect(c.answer("/api/live"), {"ok": False}, "a reading of 61 seconds ago")
     return c.finish()
+
+
+@case(19)
+def signing_in_to_pge() -> Problems:
+    """Each step of the PG&E window, in an order that fits and in others."""
+    practice = PracticePge({"1111111111": [Meter("2222222222")]})
+    pair = WebPair(pge=practice)
+    case = pair.case
+    practice.accounts["1111111111"][0].measured_until = case.at("2026-08-02 05:00")
+
+    def expect(status: dict, **wanted: object) -> None:
+        case.expect({name: status[name] for name in wanted}, wanted, str(datetime.fromtimestamp(case.now)))
+
+    def send_all_wrong() -> None:
+        for body in (
+            "",
+            "option=Email&code=123456",
+            "code=12",
+            "code=12345678901",
+            "code=12a4",
+            "option=Fax",
+        ):
+            pair.pge_step("/api/pge/mfa", body)
+
+    for headers in ({"Origin": "http://attacker.example"}, {"Sec-Fetch-Site": "cross-site"}):
+        for path in ("/api/pge/sync", "/api/pge/mfa"):
+            pair.ask("POST", path, **headers)
+    pair.ask("GET", "/api/session")
+    pair.ask("POST", "/api/pge")
+    expect(pair.pge_status(), state="idle", last_attempt=None)
+    send_all_wrong()
+    pair.pge_step("/api/pge/mfa", "option=Email")
+    expect(pair.pge_step("/api/pge/sync"), state="choose", last_attempt=case.now, last_sync=None)
+    send_all_wrong()
+    pair.pge_step("/api/pge/mfa", "code=123456")
+    expect(pair.pge_step("/api/pge/mfa", "option=Phone"), state="code", options=[])
+    send_all_wrong()
+    pair.pge_step("/api/pge/mfa", "option=Email")
+    expect(pair.pge_step("/api/pge/mfa", "code=654321"), state="code", last_error=pge_sync.WRONG_CODE)
+    expect(pair.pge_step("/api/pge/sync"), state="choose", last_error=None)
+    case.now += pge_sync.CODE_WAIT_SECONDS
+    pair.work()
+    expect(pair.pge_status(), state="idle", last_error=pge_sync.CODE_TIMED_OUT)
+    pair.pge_step("/api/pge/sync")
+    pair.pge_step("/api/pge/mfa", "option=Email")
+    expect(pair.pge_step("/api/pge/mfa", "code=+123+456"), state="idle", last_sync=case.now, last_error=None)
+    first_sync = case.now
+
+    practice.faults["login"] = lambda _: Reply(503)
+    pair.pge_step("/api/pge/sync")
+    del practice.faults["login"]
+    case.now = first_sync + pge_sync.DAILY_GAP_SECONDS - 1
+    pair.work(after_poll=True)
+    expect(pair.pge_status(), last_attempt=first_sync, last_sync=first_sync)
+    case.now += 1
+    pair.work(after_poll=True)
+    expect(pair.pge_status(), last_attempt=case.now, last_sync=case.now)
+
+    def next_day(hour: str) -> dict:
+        case.now = case.at(f"{case.day(case.now) + timedelta(days=1)} {hour}")
+        pair.work(after_poll=True)
+        return pair.pge_status()
+
+    practice.password = "another one"
+    expect(next_day("06:00"), auth_failed=False, last_attempt=case.now)
+    expect(next_day("05:59"), auth_failed=False, last_attempt=case.now - 86340)
+    expect(next_day("06:00"), auth_failed=True, last_attempt=case.now)
+    paused_at = case.now
+    expect(next_day("12:00"), auth_failed=True, last_attempt=paused_at)
+    case.restart(**pair.login)
+    expect(pair.pge_status(), auth_failed=True, last_attempt=paused_at)
+    expect(pair.pge_step("/api/pge/sync"), auth_failed=True, last_attempt=case.now)
+    practice.password = PGE_LOGIN[1]
+    expect(pair.pge_step("/api/pge/sync"), auth_failed=False, last_sync=case.now)
+
+    pair.sync.login_file.unlink()
+    practice.saved_login = None
+    expect(next_day("08:00"), state="idle", needs_code=True)
+    asked_at = case.now
+    expect(next_day("08:00"), state="idle", needs_code=True, last_attempt=asked_at)
+    return pair.finish()
+
+
+@case(19)
+def hours_of_both_meters() -> Problems:
+    """Two months with outages, a clock change, a backwards sensor for some days and hours that PG&E lacks.
+
+    No hour is so close to the limit for "flagged" that the board's whole Wh could decide it.
+    """
+    pvs: dict[int, dict] = {}
+    backwards = [0, 0]
+
+    def energy(start: int, _: int) -> tuple[float, float] | None:
+        chance = random.Random(start)
+        net = pvs[start]["net"] if start in pvs else chance.uniform(-3, 2)
+        if chance.random() < 0.03:
+            return None
+        if backwards[0] <= start < backwards[1]:
+            net = -net
+        wrong_by = net * chance.uniform(-0.5, 0.5)
+        if abs(abs(wrong_by) - pge_view.TOLERANCE_KWH) < 2 * STORED_HOUR_KWH:
+            wrong_by = 0
+        return max(0.0, round(net + wrong_by, 4)), max(0.0, round(-net, 4))
+
+    meter = Meter("2222222222", energy)
+    practice = PracticePge({"1111111111": [meter]})
+    practice.wants_code = False
+    pair = WebPair(pge=practice)
+    case = pair.case
+
+    def pull() -> None:
+        pvs.update(pge_view.pvs_hours(case.python.conn, case.zone, case.day(case.first), case.day(case.now)))
+        meter.measured_until = case.now // HOUR * HOUR - 30 * HOUR
+        case.expect(pair.pge_step("/api/pge/sync")["last_sync"], case.now, "the pull")
+
+    pull()
+    case.run("2026-09-10 12:20")
+    case.skip("2026-09-10 15:40")
+    case.run("2026-09-12 00:00")
+    pull()
+    case.skip("2026-09-15 08:00")
+    case.run("2026-10-01 12:00")
+    pull()
+    case.home.grid_sensor_is_backwards = True
+    backwards[:] = case.now, case.at("2026-10-04 12:00")
+    case.run(backwards[1])
+    pull()
+    case.home.grid_sensor_is_backwards = False
+    for _ in range(10):
+        case.run(case.now + 86400 * 4)
+        pull()
+    case.skip("2026-11-20 08:00")
+    pull()
+    before = case.answer("/api/pge")
+    kinds = {hour["kind"] for hour in before["flagged"]}
+    case.expect(kinds, {"reversed", "pvs_high", "pvs_low"}, "flagged hours")
+    case.restart(**pair.login)
+    case.expect(case.answer("/api/pge"), before, "after a restart")
+    return pair.finish()
+
+
+@case(19, (None,), ("customers",))
+def trying_it_from_a_computer(fault: str | None) -> Problems:
+    """tools/pge_try.py reads every hour, and its report tells nothing secret or personal."""
+    now = int(datetime(2026, 9, 10, 12, tzinfo=pge_try.ZONE).timestamp())
+    account, meters = next(iter(practice_accounts(now).items()))
+    login = [*PGE_LOGIN, meters[1].number]
+    practice = PracticePge({account: meters})
+    personal = f"{login} f***@example.com https://{practice.customer(account)}.example/{account}?sid=1"
+    practice.faults[fault or ""] = lambda _: Reply(200, json.dumps({"message": personal}).encode())
+    answers = iter(("fax", "email", "999999", practice.code))
+    report = pge_try.Report(practice.answer, login)
+    hours = pge_try.pull(report, login, lambda _: next(answers), now)
+
+    first = int(datetime(2026, 7, 27, tzinfo=pge_try.ZONE).timestamp())
+    reads = meters[1].reads(first, now + DAY, meters[1].measured_until) if fault is None else []
+    wanted = {at: round(kwh[0] - kwh[1], 4) for at, kwh in reads if at < meters[1].measured_until}
+    problems = list(differences(wanted, hours))
+    secrets = [*login, account, practice.code, practice.customer(account), *practice.tokens, *practice.visits]
+    text = "\n".join(report.lines)
+    problems += [f"the report has {secret}" for secret in [*secrets, "***@"] if secret in text]
+    ending = "message: " if fault else "It worked: "
+    return problems if ending in text else [*problems, text]
 
 
 def run_case(index: int) -> tuple[Problems, float]:

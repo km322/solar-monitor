@@ -78,7 +78,7 @@ bool Out::finish() {
 }
 
 void Json::before_value() {
-    if (comma_) out_.put(", ");
+    if (comma_) out_.put(style_ == Style::kSpaced ? ", " : ",");
     comma_ = true;
 }
 
@@ -104,7 +104,7 @@ Json& Json::put(std::string_view value) {
 Json& Json::key(std::string_view name) {
     before_value();
     put_string(out_, name);
-    out_.put(": ");
+    out_.put(style_ == Style::kSpaced ? ": " : ":");
     comma_ = false;
     return *this;
 }

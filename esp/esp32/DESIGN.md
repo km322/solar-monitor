@@ -9,11 +9,11 @@ computer. The headers in `include/solar/` are the contract; this file says why t
 the practice PVS. The Wi-Fi, the setup network with its DNS server, the scan for Wi-Fi names and the BOOT button
 have only been compiled for a chip, because the emulator has none of them.
 
-Left out on the board: money, the PG&E check and its outage fill, battery values.
+Left out on the board: money, filling outages from PG&E's data, battery values.
 
 | Task | Does | Stack | Lock |
 | --- | --- | --- | --- |
-| PVS task (`PvsWorker`) | polls, live readings, search, connection test, updates: one secure connection at a time | 10 KB | only while storing |
+| PVS task (`PvsWorker`) | polls, live readings, search, connection test, PG&E, updates: one secure connection at a time | 10 KB | only while storing |
 | Web server task (`Dashboard`) | every answer, one after the other | 10 KB | for an answer, 20 s at most; for CSV a day at a time, for a replay a frame |
 | Card task (`CardCopy`), only with an SD card | copies what the card lacks, every 10 s | 6 KB | for a reading, or a frame of a replay |
 | Watch (timer) | restarts the board when it can't go on by itself | | none |
@@ -76,6 +76,12 @@ hour. If not, the grid counter's own change over `[t0, t1]` counts when it is be
 already has a home - solar value, and one of these holds: solar or home had no value at `t0` or `t1`, or
 both have a valid interval around `[t0, t1]`. While both are in the same bad run nothing is taken:
 home - solar will cover it.
+
+**The check against PG&E** needs the grid counter by itself. A backwards sensor makes the PVS's home counter fall, so
+an hour's `grid` lacks the intervals that are not valid, in just the hours the check is for. `HourRecord::metered` is the
+counter's own change over the hour, when its readings have no gap there. The charts don't use it: they show what the
+Python app shows. In a stored day it is in whole Wh, so an hour within 3 Wh of
+the limit may be flagged on one side only.
 
 **Panels** are counted once, when the reading comes. A drop is taken as a reset, but the day's numbers
 from before it are kept. If the counter is back at nine tenths while it is still that day, they are put
@@ -143,6 +149,7 @@ The chart scales and home below zero are compared by the contract test only.
 | --- | --- | --- |
 | kWh differ by up to 0.000002 | an interval crosses an hour | rounding once instead of never; far below what is shown |
 | an hour differs by up to 0.0015 kWh, its net by 0.003 | the day chart of an earlier day | day records have whole Wh (section 2), and the page shows 10. All totals are exact, the day's hours of solar and home add up to them, and so do weeks, months and years |
+| the PVS's side of the check against PG&E differs by up to 0.003 kWh in an hour or a day, and 0.015 in 60 days | days that are stored | the same whole Wh, and only some hours of a day are compared |
 | a panel's day differs by up to 0.001 kWh | an earlier day | the same. The PVS's own panel counters move in steps of half a Wh |
 | panels differ by up to 0.05 W and 0.00002 kWh | now, today and in a replay | readings have 0.1 W and 0.01 Wh of a panel, and the page shows whole watts |
 | Day chart, hours next to midnight | bad reads or missing values across midnight | Python's day chart sees only 3 readings before and 1 after the day, and then disagrees with its own week chart. The board always agrees with the week chart |
@@ -244,6 +251,7 @@ i40  solar, home, grid
 u32  best hour       u32 highest panel power  u32 best panel     u16 site readings
 u8   flags of all hours, or one byte for each hour (kHour... in records.hpp)
      each hour in Wh: uv solar, uv home, sv grid; grid is left out where it is home - solar
+                      sv metered, only where it is over 0.01 kWh from grid, or the hour has no whole grid
 u8   n, then n bytes: bit i = panel id i had a reading             if there are panels
 u8   bit 0 n bytes follow for the estimated ones, 1 n bytes for those without a known energy
 u8   b, then b bits for each known energy in Wh, low bits first
@@ -401,6 +409,13 @@ does, the update stops, nothing has changed, and the button can be pressed again
 to 0.9 s meanwhile, and 3.8 s at the most. With 4 at once some requests took over 30 s in the emulator.
 Those numbers are with the pretend GitHub of `tools/update_test.py`. The real one and its file server left 120,576 bytes.
 
+**A pull from PG&E** takes 49 KB at its height, when a connection checks the certificates: 19 KB for the client, 4 KB for
+a header and the rest for TLS. While PG&E waits for a code it is 22 KB, for 10 minutes at most. With an SD card, 4 browsers
+that loaded the dashboard and 57 KB taken away in the place of the Wi-Fi, the lowest was 34 KB, the largest block 27 KB,
+and no allocation failed. In one of two such runs a pull was refused (section 9). The PVS task had 3,564 bytes of its stack left.
+A pull and page loads slow each other down. In the emulator, on a busy computer, 4 browsers took 30 s for a page instead
+of 15, 13 of 660 requests went over 30 s instead of 9, and the pull took 94 to 108 s instead of 46 to 54.
+
 Nothing grows with the length of the history or a reply, and solar_core allocates nothing. **Stack** is what to watch:
 
 - The web task had 3,908 (esp32), 3,692 (esp32s3) and 4,312 (esp32c3) of its 10,240 bytes left after `web_test.py`, with
@@ -418,6 +433,7 @@ count, then the values) where JSON puts a sum before its parts. That is cheaper 
 
 **Flash.** The app is about 1,166 KB (esp32), 1,163 (esp32s3), 1,226 (esp32c3) and 1,313 KB (esp32c6) of 1,472. About
 90 of them are for the SD card. What doesn't fit there cannot be installed by the button.
+FLASHLINE
 
 ## 4. Numbers as Python prints them
 
@@ -582,11 +598,11 @@ account has the key too, and a key that only one person holds would leave every 
 
 ### What can change what
 
-- Anyone on the home network, when sign-in is off: read the dashboard, start a connection test, change the roof drawing,
-  and install the newest release, never another one. Nothing else: the only POST addresses are `/login`, `/logout`,
-  `/api/check`, `/api/roof`, `/api/update/check` and `/api/update/install`, and none of them writes a setting or the
-  history. Somebody who means harm could wear out the 8 sectors of NVS by saving drawings without end; sign-in prevents
-  that.
+- Anyone on the home network, when sign-in is off: read the dashboard, start a connection test or a pull from PG&E, change
+  the roof drawing, and install the newest release, never another one. Nothing else: the only POST addresses are `/login`,
+  `/logout`, `/api/check`, `/api/roof`, `/api/pge/sync`, `/api/pge/mfa`, `/api/update/check` and `/api/update/install`, and
+  none of them writes a setting or the history. Somebody who means harm could wear out the 8 sectors of NVS by saving
+  drawings without end, or have PG&E send codes; sign-in prevents that.
 - Settings: only with the board in hand (BOOT, or USB), and on its own network. Whoever is in range at that
   moment and knows the password from the manual could fill in the form first.
 - A device on the home network that means harm can keep the web server busy with requests that never end, 20 s for each.
@@ -596,8 +612,8 @@ account has the key too, and a key that only one person holds would leave every 
 - Sign-in cookies have an end that is part of their signature. One that ends more than 7 days from now is refused too:
   while the clock is not set the board thinks it is 1970, and cookies that ended long ago would count again. Signing in
   works meanwhile, but only until the clock is set.
-- Whoever holds the board can read the Wi-Fi password, the serial and the dashboard's username and password from its
-  flash. `esptool erase-flash` before giving it away.
+- Whoever holds the board can read the Wi-Fi password, the serial, the dashboard's username and password and the login for
+  pge.com from its flash. `esptool erase-flash` before giving it away.
 
 ## 7. The build
 
@@ -691,3 +707,70 @@ again, byte for byte. Where the table in section 1 says that the answers differ,
     writes to the flash. Roof drawings: the same valid and invalid ones to both, the panel numbers they give, 3,000 more
     changed at random, kept over a restart, and the only thing that is written. The Update button: the same status
     and texts in each of its steps.
+19. **PG&E**: each step of a sign-in with a code, in an order that fits and in others; the daily pull, the pause after two
+    rejections, also over a restart; two months of both meters with outages, a clock change, a sensor that reads backwards
+    and hours that PG&E lacks. Both sides use the same pretend PG&E (`tools/practice_pge.py`). `tools/pge_try.py` reads
+    the same hours, and its report has nothing secret or personal.
+
+## 9. The check against PG&E
+
+**Nobody has run this against the real PG&E yet.** PG&E has no official way in for programs. The Python app uses the
+package opower 0.25.1, which does what a browser does, and `PgeClient` does the same for a PG&E home: the same requests
+in the same order, and the same rules for what comes back. `tools/pge_try.py` runs it on a computer, where Python makes the
+connections. So it can't tell whether PG&E treats the board's own TLS differently.
+
+| | Does |
+| --- | --- |
+| `PgeClient` | one sign-in, and the readings of one electric account |
+| `JsonReader` | takes a reply of any length apart while it arrives: each value, with the path to it |
+| `PgeReads` | adds readings up into clock hours. The last ones without data are not published yet |
+| `PgeHours` | 60 days of hours, 3 bytes each, to 0.1 Wh |
+| `PgeSync` | when to pull, the code, and what the dashboard says about it |
+| `write_pge_report`, `write_pge_check` | `/api/pge`, and what Home warns about |
+
+- **Where secrets go.** The password goes only to one address that is fixed in the code, and Opower's token only to
+  `pge.opower.com`. Cookies go back only to where they came from (RFC 6265). PG&E's pages may lead to another website, as
+  they do in a browser, but that one gets neither. What PG&E says to a wrong password is not shown or logged: it could
+  have anything in it.
+- **Limits.** 3 minutes for each step, 60 s for a request, 10 pages that lead to the next, 4 MB for a reply, 4.6 KB of
+  cookies, 16 billing accounts and 8 electric ones. Anything that is longer or has another shape ends the pull with a
+  reason, and the next one starts afresh.
+- **On the PVS task**, after a poll, so there is never a second TLS connection, and a pull makes at most one poll late.
+  Live readings and the connection test wait meanwhile. The web server only leaves a wish in `PgeSync` and answers
+  "running"; the page asks again until the state is another one.
+- **Memory.** The client is on the heap only during a pull, or while PG&E waits for a code. A pull starts only when 48 KB
+  would stay free beside it, 28 of them in one block. Otherwise the daily one tries again after the next poll, and the
+  button says so. Each request waits up to 30 s for that, because browsers that load the dashboard need memory too, but
+  not for long.
+- **The rules** are those of `solar_monitor/pge_sync.py`: once a day from 6 AM, never a code that nobody asked for, and a
+  pause after two rejections in a row. Python ends the pause at a restart, because that is when it reads a corrected
+  password. Here another login on the setup page does, and a restart does not.
+
+**Stored in NVS**, beside the settings: the hours (4,328 bytes), what skips the code (1,024) and the status (312), each
+only when it changed. Another login erases all three first. If NVS has to be erased as a whole, they are lost and PG&E
+wants a new code. NVS has 882 entries of 32 bytes, the eighth page being always free:
+
+| | Entries |
+| --- | --- |
+| roof drawing of 8 KB | 260 |
+| PG&E: hours, login data, status | 185 |
+| settings and secret, each as long as it can be | 39 |
+| what the Wi-Fi driver keeps | 66 |
+| the value that is being replaced stays until the new one is complete: at most the roof | 260 |
+| **All** | **810** |
+
+In the emulator, NVS took 110 changes in a random order, with all of this at its largest, without a failure.
+
+**What differs from opower**, apart from what other utilities need:
+
+- It reads one electric account. Without an account number on the setup page it takes the first one and looks no further.
+- The separate registers for bought and sold are asked for only where the last hours have no data, because only there can
+  they change an hour: they tell a real zero from a missing one.
+- A reading whose time doesn't say how far it is from UTC is refused. So is a login page that leads outside of pge.com.
+- Opower's "401" starts the pull over once.
+- A reply with unknown kinds of meters is fine as long as it has an electric one. opower fails then.
+
+Both were run against the same pretend PG&E. In 400 random homes every hour was the same. Of 686 good and broken replies,
+651 had the same result. In the other 35 opower asked again after a connection was closed, where the board waits for its
+next pull, or it gave up on a broken reply that the board can do without, or a failed request for the registers left one
+of the two without up to 5 hours, or the test made times that end before they start, which only the board refuses.

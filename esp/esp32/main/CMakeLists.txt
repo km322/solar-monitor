@@ -1,7 +1,7 @@
 idf_component_register(
     SRCS app_main.cpp card_task.cpp clock.cpp history_flash.cpp https.cpp net_common.cpp net_qemu.cpp net_wifi.cpp
-         probe.cpp pvs_link.cpp pvs_task.cpp scanner.cpp sd_card.cpp settings.cpp setup_mode.cpp slots.cpp timer.cpp
-         watch.cpp web.cpp
+         pge.cpp probe.cpp pvs_link.cpp pvs_task.cpp scanner.cpp sd_card.cpp settings.cpp setup_mode.cpp slots.cpp
+         timer.cpp watch.cpp web.cpp
     INCLUDE_DIRS "."
     REQUIRES solar_core esp_wifi esp_eth esp_netif esp_event nvs_flash esp_partition esp_http_server http_parser
              mbedtls app_update esp_app_format bootloader_support spi_flash esp_timer esp_driver_gpio

@@ -14,6 +14,8 @@ constexpr char kTag[] = "settings";
 constexpr char kNamespace[] = "setup";
 constexpr char kSecret[] = "secret";
 constexpr char kRoof[] = "roof";
+/// In the order of PgeStore::Part.
+constexpr const char* kPge[] = {"pge_status", "pge_login", "pge_hours"};
 
 template <typename Settings, typename Visit>
 void for_each_field(Settings& settings, Visit visit) {
@@ -26,6 +28,9 @@ void for_each_field(Settings& settings, Visit visit) {
     visit("username", settings.username);
     visit("password", settings.password);
     visit("card_pins", settings.card_pins);
+    visit("pge_username", settings.pge_username);
+    visit("pge_password", settings.pge_password);
+    visit("pge_account", settings.pge_account);
 }
 
 esp_err_t write(const solar::Settings& settings) {
@@ -50,6 +55,24 @@ bool is_saved(nvs_handle_t handle, const char* key, std::string_view text) {
     if (nvs_get_blob(handle, key, nullptr, &length) != ESP_OK || length != text.size()) return false;
     const std::unique_ptr<char[]> old(new (std::nothrow) char[length]);
     return old && nvs_get_blob(handle, key, old.get(), &length) == ESP_OK && text == std::string_view(old.get(), length);
+}
+
+/// Writes only what is new. An empty `data` erases the old one.
+bool save_blob(const char* key, std::string_view data) {
+    nvs_handle_t handle;
+    esp_err_t error = nvs_open(kNamespace, NVS_READWRITE, &handle);
+    if (error == ESP_OK) {
+        if (data.empty()) {
+            error = nvs_erase_key(handle, key);
+        } else if (!is_saved(handle, key, data)) {
+            error = nvs_set_blob(handle, key, data.data(), data.size());
+        }
+        if (error == ESP_ERR_NVS_NOT_FOUND) error = ESP_OK;
+        if (error == ESP_OK) error = nvs_commit(handle);
+        nvs_close(handle);
+    }
+    if (error != ESP_OK) ESP_LOGE(kTag, "cannot save \"%s\": %s", key, esp_err_to_name(error));
+    return error == ESP_OK;
 }
 
 }
@@ -79,6 +102,9 @@ void load_secret(solar::Digest& secret) {
 }
 
 bool save(const solar::Settings& settings) {
+    if (!load().has_same_pge_login(settings)) {
+        for (const char* key : kPge) save_blob(key, {});
+    }
     esp_err_t error = write(settings);
     if (error != ESP_OK) {
         ESP_LOGW(kTag, "cannot save: %s; erasing the old settings first", esp_err_to_name(error));
@@ -104,21 +130,21 @@ std::string_view RoofFlash::load() {
     return {buffer_, error == ESP_OK ? length : 0};
 }
 
-bool RoofFlash::save(std::string_view text) {
+bool RoofFlash::save(std::string_view text) { return save_blob(kRoof, text); }
+
+bool PgeFlash::load(Part part, void* data, size_t size) {
     nvs_handle_t handle;
-    esp_err_t error = nvs_open(kNamespace, NVS_READWRITE, &handle);
-    if (error == ESP_OK) {
-        if (text.empty()) {
-            error = nvs_erase_key(handle, kRoof);
-        } else if (!is_saved(handle, kRoof, text)) {
-            error = nvs_set_blob(handle, kRoof, text.data(), text.size());
-        }
-        if (error == ESP_ERR_NVS_NOT_FOUND) error = ESP_OK;
-        if (error == ESP_OK) error = nvs_commit(handle);
-        nvs_close(handle);
-    }
-    if (error != ESP_OK) ESP_LOGE(kTag, "cannot save the roof drawing: %s", esp_err_to_name(error));
-    return error == ESP_OK;
+    if (nvs_open(kNamespace, NVS_READONLY, &handle) != ESP_OK) return false;
+    const char* const key = kPge[static_cast<int>(part)];
+    size_t length = 0;
+    const bool loaded = nvs_get_blob(handle, key, nullptr, &length) == ESP_OK && length == size &&
+                        nvs_get_blob(handle, key, data, &length) == ESP_OK;
+    nvs_close(handle);
+    return loaded;
+}
+
+bool PgeFlash::save(Part part, const void* data, size_t size) {
+    return save_blob(kPge[static_cast<int>(part)], {static_cast<const char*>(data), size});
 }
 
 }

@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "solar/csv.hpp"
+#include "solar/pge_view.hpp"
 #include "text.hpp"
 
 namespace solar {
@@ -17,7 +18,11 @@ constexpr std::string_view kRoof = "/api/roof";
 constexpr std::string_view kUpdate = "/api/update";
 constexpr std::string_view kFindUpdate = "/api/update/check";
 constexpr std::string_view kInstallUpdate = "/api/update/install";
-constexpr std::string_view kPostPaths[] = {"/login", "/logout", "/api/check", kRoof, kFindUpdate, kInstallUpdate};
+constexpr std::string_view kPge = "/api/pge";
+constexpr std::string_view kPgeSync = "/api/pge/sync";
+constexpr std::string_view kPgeCode = "/api/pge/mfa";
+constexpr std::string_view kPostPaths[] = {"/login",  "/logout", "/api/check", kRoof,
+                                           kPgeSync, kPgeCode,  kFindUpdate,  kInstallUpdate};
 constexpr std::string_view kNoRoof = R"({"layout": null})";
 constexpr size_t kPathBytes = 128;
 constexpr char kClockNotSet[] = "the clock is not set yet";
@@ -116,6 +121,8 @@ Dashboard::Next Dashboard::answer_post(const Request& request, std::string_view 
         install_update(request, response);
     } else if (path == kRoof) {
         save_roof(request, response);
+    } else if (path == kPgeSync || path == kPgeCode) {
+        step_pge(request, path, response);
     } else {
         sign_in(request, response);
     }
@@ -130,7 +137,7 @@ void Dashboard::answer_api(const Request& request, std::string_view path, Respon
         begin();
         json.begin_object();
         json.key("check").boolean(true);
-        json.key("pge").boolean(false);
+        json.key("pge").boolean(settings_.pge);
         json.key("live").boolean(true);
         json.key("update").boolean(true);
         json.key("settings").boolean(false);
@@ -142,13 +149,20 @@ void Dashboard::answer_api(const Request& request, std::string_view path, Respon
     if (path == kUpdate) return send_update(response);
     const bool is_panel = starts_with(path, kPanel);
     const bool is_history = path == "/api/history";
-    if (!is_panel && !is_history && path != "/api/now" && path != "/api/live" && path != "/api/panels") {
+    const bool is_now = path == "/api/now";
+    const bool is_pge = settings_.pge && path == kPge;
+    if (!is_panel && !is_history && !is_now && !is_pge && path != "/api/live" && path != "/api/panels") {
         return send_json_error(response, 404, "not found");
     }
     if (!clock_.is_set()) return send_json_error(response, 503, kClockNotSet);
 
     const Guard guard(lock_);
-    const ApiContext context = this->context(path == "/api/panels" ? roof_.load() : "");
+    ApiContext context = this->context(path == "/api/panels" ? roof_.load() : "");
+    if (settings_.pge && (is_now || is_pge)) {
+        PgeHours& hours = scratch_.emplace<PgeHours>();
+        settings_.pge->read_hours(hours);
+        context.pge_hours = &hours;
+    }
     if (is_history) {
         HistoryQuery query;
         const char* error = parse_history_query(query_of(request), context.zone.date(context.now), query);
@@ -162,9 +176,12 @@ void Dashboard::answer_api(const Request& request, std::string_view path, Respon
         if (index == history_.panel_count()) return send_json_error(response, 404, "unknown panel");
         begin();
         write_panel(json, context, history_.panel(index));
-    } else if (path == "/api/now") {
+    } else if (is_now) {
         begin();
         write_now(json, context);
+    } else if (is_pge) {
+        begin();
+        write_pge_report(json, context);
     } else if (path == "/api/live") {
         begin();
         write_live(json, live_.read(context.now, clock_.uptime_ms()));
@@ -228,6 +245,28 @@ void Dashboard::save_roof(const Request& request, Response& response) {
     send_roof(response, has_layout ? request.body : kNoRoof);
 }
 
+void Dashboard::step_pge(const Request& request, std::string_view path, Response& response) {
+    if (!settings_.pge) return send_json_error(response, 404, "not found");
+    if (!clock_.is_set()) return send_json_error(response, 503, kClockNotSet);
+    Text<16> option;
+    Text<64> code;
+    const bool has_option = read_field(request.body, "option", option) != Field::kMissing;
+    const bool has_code = read_field(request.body, "code", code) != Field::kMissing;
+    PgeSync::Answer answer;
+    {
+        const Guard guard(lock_);
+        if (path == kPgeSync) {
+            settings_.pge->pull();
+        } else if (has_option == has_code) {
+            answer = {400, "send either option or code"};
+        } else {
+            answer = has_option ? settings_.pge->choose(option.view()) : settings_.pge->submit(code.view());
+        }
+    }
+    if (answer.error) return send_json_error(response, answer.status, answer.error);
+    answer_api(request, kPge, response);
+}
+
 void Dashboard::send_signin_page(Response& response, int status, std::string_view error, std::string_view username,
                                  bool remember) const {
     response.start(status, kHtmlType, kNoStore, "");
@@ -264,7 +303,7 @@ void Dashboard::send_timelapse(const Request& request, Response& response) {
     response.start(200, kJsonType, kNoStore, "");
     Out out(response);
     Json json(out);
-    Timelapse timelapse(context, date, replayed_);
+    Timelapse timelapse(context, date, scratch_.emplace<Replay>().panels);
     bool from_card = settings_.card && settings_.card->has_replay(date);
     json.begin_object();
     {
@@ -313,7 +352,7 @@ void Dashboard::send_misdirected(Response& response, std::string_view path) cons
 
 ApiContext Dashboard::context(std::string_view roof) const {
     return {history_,    *settings_.zone, logger_.status(), settings_.site_name.view(),
-            clock_.now(), settings_.card ? &settings_.card->status() : nullptr, roof};
+            clock_.now(), settings_.card ? &settings_.card->status() : nullptr, roof, settings_.pge};
 }
 
 bool Dashboard::signed_in(const Request& request) const {

@@ -8,6 +8,8 @@ To see it without a PG&E account, [run the demo](../README.md#try-the-demo). Its
 
 ## Turn it on
 
+On an ESP32 board this works in another way, and has less: see [its own guide](../esp/esp32/README.md#check-against-pge).
+
 1. Fill in your pge.com sign-in in `.env`:
    ```sh
    PGE_USERNAME=

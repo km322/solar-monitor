@@ -1524,6 +1524,7 @@ class PgeTests(unittest.TestCase):
                     "flagged",
                     "flagged_total",
                     "older_since",
+                    "can_pull_all",
                 )
             ),
         )

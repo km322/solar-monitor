@@ -198,7 +198,8 @@ def pge_report(
     """Everything the "Check against PG&E" window shows, for the last ``REPORT_DAYS`` days.
 
     ``days`` and ``flagged`` are newest first; ``flagged`` has at most ``MAX_FLAGGED`` hours. ``older_since``
-    is where History's hours from before the first reading start, None without any.
+    is where History's hours from before the first reading start, None without any. ``can_pull_all`` is
+    whether the window offers a full pull, which the ESP32 doesn't have.
     """
     rows = _utility_rows(conn, first_day_checked(conn, tz, now_ts - REPORT_DAYS * 86400), now_ts)
     report = {
@@ -211,6 +212,7 @@ def pge_report(
         "flagged": [],
         "flagged_total": 0,
         "older_since": first_older_hour(conn, tz),
+        "can_pull_all": not status.get("problem"),
     }
     if not rows:
         return report

@@ -7,6 +7,7 @@
 #include "solar/http.hpp"
 #include "solar/number.hpp"
 #include "solar/panels.hpp"
+#include "solar/pge_view.hpp"
 
 namespace solar {
 namespace {
@@ -397,7 +398,9 @@ void write_now(Json& json, const ApiContext& context) {
     if (!latest) {
         json.null();
         write_no_power(json, context.polls.last && !context.polls.ok ? "offline" : "waiting", nullptr);
-        for (const char* name : {"today", "lifetime_production", "home_alert", "pge_check"}) json.key(name).null();
+        for (const char* name : {"today", "lifetime_production", "home_alert"}) json.key(name).null();
+        json.key("pge_check");
+        write_pge_check(json, context);
         write_card(json, context);
         json.end_object();
         return;
@@ -422,7 +425,8 @@ void write_now(Json& json, const ApiContext& context) {
     json.key("lifetime_production").micro(site.solar_kwh);
     json.key("home_alert");
     write_home_alert(json, context, current && reads_below_zero(site.home_kw));
-    json.key("pge_check").null();
+    json.key("pge_check");
+    write_pge_check(json, context);
     write_card(json, context);
     json.end_object();
 }

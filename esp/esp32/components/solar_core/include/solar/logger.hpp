@@ -123,16 +123,20 @@ class LiveFeed {
     uint64_t next_ms_ = 0;
 };
 
+class PgeSync;
+
 /// Everything the board's one PVS task does, one step at a time.
 class PvsWorker {
    public:
     /// The longest sleep between steps, so that a wish for live readings is soon noticed.
     static constexpr uint32_t kIdleMs = 1'000;
 
-    PvsWorker(Logger& logger, LiveFeed& live, PvsClient& client, const Clock& clock)
-        : logger_(logger), live_(live), client_(client), clock_(clock) {}
+    /// `pge` is null without a pge.com login.
+    PvsWorker(Logger& logger, LiveFeed& live, PvsClient& client, const Clock& clock, PgeSync* pge)
+        : logger_(logger), live_(live), client_(client), clock_(clock), pge_(pge) {}
 
-    /// A poll if one is due, else a live reading if one is wanted. Returns the milliseconds to sleep.
+    /// A poll if one is due, else a live reading if one is wanted; then what the check against PG&E has to do. It is
+    /// here so that only one secure connection at a time needs memory. Returns the milliseconds to sleep.
     uint32_t step();
 
     /// No poll has started for kStuckSeconds. For another task, which then restarts the board.
@@ -143,6 +147,7 @@ class PvsWorker {
     LiveFeed& live_;
     PvsClient& client_;
     const Clock& clock_;
+    PgeSync* const pge_;
     uint64_t next_poll_ms_ = 0;
     std::atomic<uint32_t> last_start_s_ = 0;
 };

@@ -7,6 +7,7 @@
 #include "https.hpp"
 #include "net.hpp"
 #include "nvs_flash.h"
+#include "pge.hpp"
 #include "pvs_link.hpp"
 #include "pvs_task.hpp"
 #include "scanner.hpp"
@@ -58,7 +59,8 @@ void start_dashboard(const solar::Settings& settings) {
     static solar::PvsClient client(link, clock);
     static solar::Logger logger(client, link, scanner, history, clock, readings, lock);
     static solar::LiveFeed live(lock);
-    static solar::PvsWorker worker(logger, live, client, clock);
+    solar::PgeSync* const pge_sync = pge::make_sync(settings, history, zone, clock, lock);
+    static solar::PvsWorker worker(logger, live, client, clock, pge_sync);
     solar::CardCopy* const card = make_card_copy(settings, history, logger.status(), clock, zone, lock);
     static const solar::CheckTools check_tools{
         client,   link,     scanner,  clock,    logger, history, lock, zone,
@@ -69,7 +71,8 @@ void start_dashboard(const solar::Settings& settings) {
     settings::load_secret(secret);
     static solar::Sessions sessions;
     sessions.begin(settings.username.view(), settings.password.view(), secret);
-    static const solar::DashboardSettings dashboard_settings{settings.site_name, &zone, web::version(), net::kHomeUrl, card};
+    static const solar::DashboardSettings dashboard_settings{settings.site_name, &zone, web::version(),
+                                                             net::kHomeUrl,      card,  pge_sync};
     static settings::RoofFlash roof(web::body_buffer);
     static https::Internet internet;
     static FirmwareSlots slots;

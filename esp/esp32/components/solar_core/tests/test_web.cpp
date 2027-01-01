@@ -2,6 +2,7 @@
 
 #include "fake_card.hpp"
 #include "fake_history.hpp"
+#include "fake_pge.hpp"
 #include "fake_pvs.hpp"
 #include "fake_release.hpp"
 #include "fake_response.hpp"
@@ -60,11 +61,12 @@ struct Site {
         EXPECT(ask(response, Method::kGet, target) == Dashboard::Next::kDone);
         return response;
     }
-    FakeResponse sign_in(std::string_view form) {
+    FakeResponse post(std::string_view target, std::string_view form) {
         FakeResponse response;
-        EXPECT(ask(response, Method::kPost, "/login", form) == Dashboard::Next::kDone);
+        EXPECT(ask(response, Method::kPost, target, form) == Dashboard::Next::kDone);
         return response;
     }
+    FakeResponse sign_in(std::string_view form) { return post("/login", form); }
 };
 
 /// A browser that leaves before the first piece of an answer. The lock must be free between the parts of a long one.
@@ -239,6 +241,33 @@ void test_timelapse_from_the_card() {
     EXPECT(has(site.get("/api/timelapse?date=2026-11-09").body, R"("panels": [], "frames": [], "scale": )"));
 }
 
+/// tools/contract_test.py goes through all the steps.
+void test_the_check_against_pge() {
+    Site site;
+    EXPECT(site.get("/api/pge").status == 404 && site.post("/api/pge/sync", "").status == 404);
+    EXPECT(has(site.get("/api/now").body, R"("pge_check": null)"));
+
+    FakePge pge;
+    const solar::PgeLogin login{"jo", "pass", ""};
+    FakePgeStore store;
+    FakePgeRoom room(pge, site.clock, login);
+    solar::PgeSync sync(room, store, site.history, *site.settings.zone, site.clock, site.lock);
+    site.settings.pge = &sync;
+    EXPECT(has(site.get("/api/session").body, R"("pge": true)"));
+    EXPECT(has(site.get("/api/now").body, R"("pge_check": {"days": 7)"));
+    EXPECT(has(site.post("/api/pge/sync", "").body, R"({"status": {"state": "running")"));
+    EXPECT(site.post("/api/pge/mfa", "code=123456").status == 409);
+    sync.work(false);
+    EXPECT(has(site.get("/api/pge").body, R"("summary": {"first": )"));
+    EXPECT(site.get("/api/timelapse").status == 200);
+
+    site.clock.set_ = false;
+    EXPECT(site.post("/api/pge/sync", "").status == 503 && sync.state() == solar::PgeSync::State::kIdle);
+    site.clock.set_ = true;
+    site.sessions.begin("family", "sun shine 42", {1});
+    EXPECT(site.post("/api/pge/sync", "").status == 401 && site.get("/api/pge").status == 401);
+}
+
 void test_roof() {
     constexpr char kNothing[] = R"({"layout": null})";
     constexpr char kEmpty[] = R"({"layout": {"sections": []}})";
@@ -278,6 +307,7 @@ void test_roof() {
 }
 
 int main() {
+    test_the_check_against_pge();
     test_unset_clock();
     test_connection_test_is_left_to_the_caller();
     test_update_button();

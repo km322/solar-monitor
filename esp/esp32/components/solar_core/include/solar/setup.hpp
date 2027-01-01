@@ -23,9 +23,15 @@ struct Settings {
     Text<64> password;
     /// For parse_card_pins(); empty: no SD card reader.
     Text<24> card_pins;
+    /// For pge.com; empty: no check against PG&E.
+    Text<64> pge_username;
+    Text<64> pge_password;
+    /// Of an electric account there, or its last digits. Empty: the first one.
+    Text<24> pge_account;
 
     /// Enough to start: a Wi-Fi name, a serial and a known zone.
     bool complete() const;
+    bool has_same_pge_login(const Settings& other) const;
 };
 
 /// Reads the submitted form over `settings`. A blank password stays as it was, unless the name it belongs to changed.

@@ -197,6 +197,7 @@ class ReportTests(DatabaseTestCase):
                 "flagged": [],
                 "flagged_total": 0,
                 "older_since": None,
+                "can_pull_all": True,
             },
         )
 

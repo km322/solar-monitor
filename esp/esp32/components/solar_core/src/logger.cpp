@@ -4,6 +4,8 @@
 #include <cstdlib>
 #include <iterator>
 
+#include "solar/pge_sync.hpp"
+
 namespace solar {
 namespace {
 
@@ -172,13 +174,15 @@ void LiveFeed::refresh(PvsClient& client, const Clock& clock) {
 
 uint32_t PvsWorker::step() {
     const uint64_t now = clock_.uptime_ms();
-    if (now >= next_poll_ms_) {
+    const bool is_poll = now >= next_poll_ms_;
+    if (is_poll) {
         last_start_s_ = static_cast<uint32_t>(now / 1000);
         logger_.poll();
         next_poll_ms_ = clock_.uptime_ms() + seconds_to_next_poll(clock_.now(), logger_.status().failures) * 1000;
     } else if (live_.due(now)) {
         live_.refresh(client_, clock_);
     }
+    if (pge_) pge_->work(is_poll);
     const uint64_t after = clock_.uptime_ms();
     return after >= next_poll_ms_ ? 0 : static_cast<uint32_t>(std::min<uint64_t>(next_poll_ms_ - after, kIdleMs));
 }

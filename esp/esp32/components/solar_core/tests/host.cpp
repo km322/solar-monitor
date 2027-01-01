@@ -4,7 +4,9 @@
 #include <string>
 #include <vector>
 
+#include "fake_pge.hpp"
 #include "fake_roof.hpp"
+#include "relay_internet.hpp"
 #include "sim_flash.hpp"
 #include "solar/check.hpp"
 #include "solar/history_store.hpp"
@@ -119,16 +121,27 @@ class HostResponse final : public solar::Response {
 
 /// All of solar_core between two power cuts.
 struct Board {
-    Board(SimFlash& flash, FakeRoof& roof, Pvs& pvs, HostClock& the_clock, const Words& settings)
+    Board(SimFlash& flash, FakeRoof& roof, FakePgeStore& pge_store, Pvs& pvs, HostClock& the_clock,
+          const Words& settings)
         : zone(*solar::TimeZone::find(settings[1])),
           store(flash, zone),
           client(pvs, the_clock),
           logger(client, pvs, pvs, store, the_clock, readings, lock),
           live(lock),
+          pge_words(settings),
+          room(internet, the_clock, pge_login),
+          pge(room, pge_store, store, zone, the_clock, lock),
           updater(github, slots, the_clock, lock, {kAppVersion, "esp32", "https://github.com/km322/solar-monitor"}),
           dashboard(store, logger, live, the_clock, lock, sessions, dashboard_settings, roof, updater),
           tools{client, pvs, pvs, the_clock, logger, store, lock, zone, readings, solar::Host(settings[2]), serial} {
-        dashboard_settings = {solar::Text<64>("Test Home"), &zone, kAppVersion, "http://solar-monitor.local"};
+        const bool has_pge = settings.size() > 5;
+        if (has_pge) pge_login = {pge_words[5], pge_words[6], pge_words[7]};
+        dashboard_settings = {solar::Text<64>("Test Home"),
+                              &zone,
+                              kAppVersion,
+                              "http://solar-monitor.local",
+                              nullptr,
+                              has_pge ? &pge : nullptr};
         store.open();
         store.set_configured_host(tools.configured);
         logger.begin(tools.configured, serial);
@@ -144,6 +157,11 @@ struct Board {
     solar::PvsClient client;
     solar::Logger logger;
     solar::LiveFeed live;
+    const Words pge_words;
+    solar::PgeLogin pge_login;
+    RelayInternet internet;
+    FakePgeRoom room;
+    solar::PgeSync pge;
     solar::Sessions sessions;
     solar::DashboardSettings dashboard_settings;
     GitHub github;
@@ -207,18 +225,20 @@ Words split(const std::string& line) {
 /// Runs the commands of tools/contract_test.py, one per line with a tab between words, over a flash of the
 /// given number of sectors:
 ///
-///     start <zone> <PVS address> <username> <password>
+///     start <zone> <PVS address> <username> <password> [<pge.com username> <password> <account>]
 ///     poll <time> <live data> <meters> <panels>
 ///     fail <time>
 ///     live <time> <live data>
+///     pge <time> <1 after a poll, else 0>
 ///     ask <time> <method> <target> [<name>=<value>]...
 ///     cut <operation> <damage>
 ///
 /// Each is answered with one line: `start` with the number of writes to the flash so far, `ask` with the sizes of
-/// the header and body that follow it.
+/// the header and body that follow it. Before the line, `pge` can have requests for tools/relay.py.
 int main(int, char** arguments) {
     SimFlash flash(std::strtoul(arguments[1], nullptr, 10));
     FakeRoof roof;
+    FakePgeStore pge_store;
     HostClock clock;
     Pvs pvs;
     std::unique_ptr<Board> board;
@@ -232,11 +252,16 @@ int main(int, char** arguments) {
         }
         if (command == "start") {
             flash.power_on();
-            board = std::make_unique<Board>(flash, roof, pvs, clock, words);
-            std::cout << flash.operations() + roof.writes << '\n';
+            board = std::make_unique<Board>(flash, roof, pge_store, pvs, clock, words);
+            std::cout << flash.operations() + roof.writes + pge_store.writes << '\n';
             continue;
         }
         clock.time = std::stoll(words[1]);
+        if (command == "pge") {
+            board->pge.work(words[2] == "1");
+            std::cout << "ok\n";
+            continue;
+        }
         pvs.online = command != "fail";
         if (command == "ask") {
             ask(*board, words);

@@ -8,7 +8,8 @@ An ESP32 is a tiny computer on a board as big as a matchbox. It costs about $10,
 
 Compared with the version for a Mac, Windows PC, Linux computer or Docker, the board has:
 
-- no money estimates, no check against PG&E and no filling of outages from PG&E's data;
+- no money estimates;
+- a [check against PG&E](#check-against-pge), but no older history and no filling of outages from PG&E's data;
 - no battery values;
 - no Settings screen and no emails;
 - only US, Canadian and Mexican time zones that are whole hours from UTC;
@@ -137,6 +138,28 @@ A day takes about 0.4 MB with 20 panels and 0.8 MB with 48, so 32 GB last for ov
 
 **You can take the card out** to copy its files, best with the board unplugged. The board goes on without it, and later adds what the card missed, as far back as its own memory has [single readings](#what-it-leaves-out). A new, empty card gets those too.
 
+## Check against PG&E
+
+This is optional, and only for homes with PG&E. Once a day the board reads the hourly data of PG&E's own meter and compares it with the PVS. That finds a sensor of the PVS that reads wrong: [what the check shows](../../docs/pge-check.md#what-it-shows).
+
+**This may not work.** It was only tested with a pretend PG&E. PG&E has no official way in for other programs, so the board signs in as a browser does, and any change to PG&E's pages can stop it. The rest of the dashboard goes on without it.
+
+**Your pge.com password is readable on the board.** It is stored like your Wi-Fi password: anyone who takes the board can read it, and then do everything on pge.com that you can do. As far as we know, PG&E has no login that can only look. If that is not acceptable for you, use the [computer version](../../docs/pge-check.md), which can [protect its passwords](../../docs/passwords.md).
+
+1. **Try it on a computer first,** in the `solar-monitor` folder. This runs the board's own code there. It asks for your pge.com login and doesn't save it:
+   ```sh
+   python3 esp/esp32/tools/pge_try.py
+   ```
+   It needs Python 3.11 or newer and a C++ compiler. On a Mac, get Python from [python.org](https://www.python.org/downloads/macos/), open **Install Certificates.command** in its folder in Applications once, and run `xcode-select --install` for the compiler. On Linux, run `sudo apt install build-essential`. If a step fails, it prints a report without your login or your energy use, which you can add to an [issue](https://github.com/km322/solar-monitor/issues).
+2. **Give the board your login:** hold BOOT for 5 seconds, open the setup page as in [step 3](#3-set-it-up-with-your-phone) and fill in **Check against PG&E**. If your login has more than one electric account, also type the account number, or its last digits.
+3. On the dashboard, press **Check against PG&E** at the bottom, then **Pull from PG&E now**. PG&E asks to confirm it's you: choose email or text, and type in the code.
+
+From then on the board pulls the data once a day, after 6 AM, and keeps PG&E's last 60 days. Meanwhile the live numbers can stand still for up to 3 minutes. PG&E asks for a new code about every 6 months. The board never asks for one by itself: the window says when it is time to press the button again.
+
+If PG&E rejects the username or password twice in a row, the daily pull stops, so that your account doesn't get locked. It starts again when you correct them on the setup page, or when a pull from the button works.
+
+To turn the check off, delete the pge.com username on the setup page.
+
 ## Update
 
 Press **Check for updates** at the bottom of the dashboard. If there is a newer version, press **Update**. The board downloads it from this project's releases on GitHub, checks the whole file and restarts with it. That takes a few minutes. The settings, the roof drawing and the history stay.
@@ -186,7 +209,7 @@ The file has your energy history, the panels' serial numbers and the PVS's addre
 
 ## Before you give the board away
 
-The board holds your Wi-Fi password, the dashboard's username and password, the PVS's serial number and your history. Anyone who has the board can read them. An SD card has your readings and the panels' serial numbers, so take it out. This deletes everything on the board, and the program too:
+The board holds your Wi-Fi password, the dashboard's username and password, your pge.com login if you gave it one, the PVS's serial number and your history. Anyone who has the board can read them. An SD card has your readings and the panels' serial numbers, so take it out. This deletes everything on the board, and the program too:
 
 ```sh
 esptool erase-flash
@@ -196,6 +219,7 @@ esptool erase-flash
 
 - The board only reads from the PVS. It can't change anything on it. On the board, the dashboard can change only the drawing of where the panels are on your roof, and install the newest version of this project. The settings take the BOOT button or the USB cable.
 - It checks the serial number each time before it sends the PVS's password.
+- With the check against PG&E it also reads from pge.com. It sends the login only to PG&E's own website, over a connection whose certificate it checks.
 - Keep it on your home network. Don't open it to the internet: the dashboard has no encryption.
 
 ## For developers
@@ -206,3 +230,5 @@ esptool erase-flash
 - `make -C esp/esp32/components/solar_core -j test host headers` runs the tests on your computer and builds what the next two need.
 - `python3 esp/esp32/tools/contract_test.py` compares every answer with the computer version's, and `compare_energy.py` the energy of many made-up histories.
 - `python3 esp/esp32/tools/web_test.py <address>` and `load_test.py <address>` test a running board.
+- `practice_pge.py` in the same folder is the pretend PG&E.
+- The code that reads from PG&E follows the Python package [opower](https://github.com/tronikos/opower), under [its license](components/solar_core/LICENSE-opower.txt).

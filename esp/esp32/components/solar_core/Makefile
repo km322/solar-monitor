@@ -17,7 +17,7 @@ test: $(RUNS)
 $(RUNS): %.run: %
 	$<
 
-host: $(BUILD)/host
+host: $(BUILD)/host $(BUILD)/pge_host
 
 headers: $(HEADER_CHECKS)
 
@@ -37,6 +37,9 @@ $(BUILD)/test_%: tests/test_%.cpp $(SUPPORT) $(BUILD)/libsolar_core.a
 $(BUILD)/dashboard_files.inc: ../../tools/embed_dashboard.py ../../../../solar_monitor/__init__.py ../../../../solar_monitor/web.py \
 		$(shell find ../../../../solar_monitor/static -type f)
 	python3 $< $(BUILD)
+
+$(BUILD)/pge_host: tests/pge_host.cpp $(SUPPORT) $(BUILD)/libsolar_core.a
+	$(CXX) $(FLAGS) $(CXXFLAGS) $(SANITIZE) $< -L$(BUILD) -lsolar_core -o $@
 
 $(BUILD)/host: tests/host.cpp $(SUPPORT) $(BUILD)/dashboard_files.inc $(BUILD)/libsolar_core.a
 	$(CXX) $(FLAGS) $(CXXFLAGS) $(SANITIZE) -I$(BUILD) $< -L$(BUILD) -lsolar_core -o $@

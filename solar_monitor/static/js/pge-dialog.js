@@ -10,7 +10,7 @@ import { getJSON, postJSON, serverNow } from "./state.js";
 import { againButton, closeOnOutsideClick, errorText, loadingView, readings, setDialogStatus, statusBadge, verdictCard } from "./ui.js";
 
 const dialog = $("pge-dialog");
-/** While a pull that was started elsewhere runs, look again this often, for about 4 minutes. */
+/** While a pull runs, look again this often, for about 4 minutes. */
 const POLL_MS = 3000;
 const POLL_LIMIT = 80;
 /** What each request shows while it waits. */
@@ -68,17 +68,17 @@ async function answer(id, kind, request, polls = 0, notice = "") {
     else showError(error, kind);
     return;
   }
-  if (isWanted()) show(report, id, polls, notice);
+  if (isWanted()) show(report, id, kind, polls, notice);
 }
 
 /** The server's own explanation of an error answer, or "". */
 const serverMessage = (error) => error.data?.error ?? "";
 
-/** polls: how often it was asked already whether another pull is done. notice: what went wrong before this answer. */
-function show(report, id, polls, notice = "") {
+/** polls: how often it was asked already whether the pull is done. notice: what went wrong before this answer. */
+function show(report, id, kind, polls, notice) {
   const { status } = report;
   if (status.state === "running" && polls < POLL_LIMIT) {
-    waitForPull(id, polls);
+    waitForPull(id, kind, polls);
     return;
   }
   $("pg-body").removeAttribute("aria-busy");
@@ -88,9 +88,10 @@ function show(report, id, polls, notice = "") {
   else renderReport(report, top);
 }
 
-function waitForPull(id, polls) {
+/** An ESP32 answers a pull or a code at once. What was asked for stays on the screen then. */
+function waitForPull(id, kind, polls) {
   changed = true;
-  if (polls === 0) showLoading("wait");
+  if (kind === "open" && polls === 0) showLoading("wait");
   pollTimer = setTimeout(() => answer(id, "open", getReport, polls + 1), POLL_MS);
 }
 
@@ -289,7 +290,7 @@ function renderReport(report, top) {
     verdictCard(kind, title, text),
     flagged.length ? flaggedSection(report) : null,
     summary ? daysSection(report) : null,
-    status.problem ? null : allDataSection(report),
+    report.can_pull_all ? allDataSection(report) : null,
     foot(status),
   ]);
 }
