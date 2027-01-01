@@ -139,7 +139,7 @@ void Dashboard::answer_api(const Request& request, std::string_view path, Respon
     if (!clock_.is_set()) return send_json_error(response, 503, kClockNotSet);
 
     const Guard guard(lock_);
-    const ApiContext context = this->context();
+    const ApiContext context = this->context(path == "/api/panels" ? roof_.load() : "");
     if (is_history) {
         HistoryQuery query;
         const char* error = parse_history_query(query_of(request), context.zone.date(context.now), query);
@@ -233,7 +233,7 @@ void Dashboard::send_csv(Response& response, std::string_view name) const {
 
 void Dashboard::send_timelapse(const Request& request, Response& response) {
     if (!clock_.is_set()) return send_json_error(response, 503, kClockNotSet);
-    const ApiContext context = this->context();
+    const ApiContext context = this->context(roof_.load());
     Date date;
     const char* error = parse_date(query_of(request), context.zone.date(context.now), date);
     if (error) return send_json_error(response, 400, error);
@@ -287,9 +287,9 @@ void Dashboard::send_misdirected(Response& response, std::string_view path) cons
     out.finish();
 }
 
-ApiContext Dashboard::context() const {
+ApiContext Dashboard::context(std::string_view roof) const {
     return {history_,    *settings_.zone, logger_.status(), settings_.site_name.view(),
-            clock_.now(), settings_.card ? &settings_.card->status() : nullptr};
+            clock_.now(), settings_.card ? &settings_.card->status() : nullptr, roof};
 }
 
 bool Dashboard::signed_in(const Request& request) const {

@@ -16,10 +16,11 @@ inline constexpr Micro kPeerTodayKwh = 200'000;
 inline constexpr Micro kIdleKw = 1'000;
 inline constexpr Micro kNoEnergyKwh = 1'000;
 
-/// Panel numbers from 1, by when each serial was first seen. The number of a replaced panel passes on to the new one.
+/// Panel numbers from 1: first those that the roof drawing gives, then by when each serial was first seen. The number of
+/// a replaced panel passes on to the new one.
 class PanelNumbers {
    public:
-    explicit PanelNumbers(const HistoryReader& history);
+    explicit PanelNumbers(const HistoryReader& history, std::string_view roof = {});
     /// Panels on the roof.
     int count() const { return count_; }
     /// 0: replaced. `index` as in HistoryReader::panel().

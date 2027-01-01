@@ -3,7 +3,7 @@
  * is not possible. A cell without a serial (sn null) is an empty place, which is not saved.
  */
 
-import { boundsOf, gridBox, withCells } from "./roof-geometry.js";
+import { boundsOf, gridBox, readingSigns, withCells } from "./roof-geometry.js";
 
 export const LIMITS = { sections: 12, panels: 64, name: 40, faces: 359, tilt: 60, step: 63, metres: 100 };
 export const USUAL_TILT = 20;
@@ -27,6 +27,19 @@ export const emptyGrid = (rows, cols) => inRows(Array(rows * cols).fill(null), c
 export const newSection = (name, faces, cells) => ({ name, faces, tilt: USUAL_TILT, panels: "portrait", x: 0, y: 0, cells });
 
 export const serialsOf = (sections) => sections.flatMap((section) => section.cells.map((cell) => cell.sn)).filter(Boolean);
+
+/** The serials on the roof in the order to read them on the drawing: section by section, row by row. */
+export const readingOrder = (sections) =>
+  sections.flatMap((section) => {
+    const { row, col } = readingSigns(section);
+    return serialsOf([{ cells: [...section.cells].sort((a, b) => row * (a.row - b.row) || col * (a.col - b.col)) }]);
+  });
+
+/** The serials in the order of their numbers, after this panel swapped with the one that has the number it gets. */
+export function swapNumber(serials, sn, number) {
+  const other = serials[number - 1];
+  return serials.map((each) => (each === sn ? other : each === other ? sn : each));
+}
 
 export const isAt = (cell, { row, col }) => cell.row === row && cell.col === col;
 const overlaps = (cell, { row, col }) => Math.abs(cell.row - row) < 1 && Math.abs(cell.col - col) < 1;
@@ -140,8 +153,11 @@ export function startingRoof(serials) {
   return [newSection(freeName([]), 180, inRows(placed, Math.ceil(placed.length / rows)))];
 }
 
-/** The layout to save: without empty places, and drawn around its own middle. Null when no section is left. */
-export function toLayout(sections) {
+/**
+ * The layout to save: without empty places, and drawn around its own middle. numbers: the serials in the order of their
+ * numbers. Null when no section is left.
+ */
+export function toLayout(sections, numbers) {
   if (!sections.length) return null;
   const kept = sections.map((section) => withCells(section, section.cells.filter((cell) => cell.sn)));
   const box = boundsOf(kept);
@@ -156,6 +172,7 @@ export function toLayout(sections) {
       y: metres(y, (box.south + box.north) / 2),
       cells: cells.map(({ sn, row, col }) => ({ sn, row, col })),
     })),
+    numbers: numbers.slice(0, LIMITS.panels),
   };
 }
 

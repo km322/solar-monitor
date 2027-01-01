@@ -393,8 +393,7 @@ class Check {
         for (int i = 0; i < readings.panel_count; ++i) {
             const PanelReading& panel = readings.panels[i];
             total += panel.power_kw.value_or(0);
-            json.begin_object().key("number").integer(i + 1);
-            json.key("serial").string(or_unknown(panel.serial.view()));
+            json.begin_object().key("serial").string(or_unknown(panel.serial.view()));
             json.key("watts").watts(panel.power_kw);
             json.key("lifetime_kwh").micro(panel.lifetime_kwh);
             json.key("temp_c").number(panel.temp_c10, 1);

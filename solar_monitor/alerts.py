@@ -28,7 +28,7 @@ from itertools import chain
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import store, system
+from . import roof, store, system
 from .api.common import panel_numbers
 from .api.panels_view import IDLE_KW
 
@@ -174,7 +174,7 @@ class Alerts:
                 told = self.told_panels
                 if told is None:
                     told = set(json.loads(store.get_meta(conn, TOLD_PANELS) or "[]"))
-                numbers = panel_numbers(conn)
+                numbers = panel_numbers(conn, roof.numbers(roof.file_for(self.db_path)))
                 hours = store.panel_hours(conn, now - STOPPED_LOOKBACK_SECONDS, IDLE_KW)
                 sun = _last_sun([hours[sn] for sn in numbers])
                 if not sun:

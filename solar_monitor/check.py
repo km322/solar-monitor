@@ -453,7 +453,6 @@ def show_panels(inverters: list[dict[str, str]], live: dict[str, str], report: R
         )
         rows.append(
             {
-                "number": number,
                 "serial": inverter.get("sn", "?"),
                 "watts": watts,
                 "lifetime_kwh": lifetime,

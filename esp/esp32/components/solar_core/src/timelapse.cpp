@@ -80,7 +80,7 @@ void Timelapse::write_dates(Json& json) {
 }
 
 void Timelapse::write_panels(Json& json) {
-    const PanelNumbers numbers(context_.history);
+    const PanelNumbers numbers(context_.history, context_.roof);
     json.key("panels").begin_array();
     while (count_ < numbers.count()) {
         int index = 0;

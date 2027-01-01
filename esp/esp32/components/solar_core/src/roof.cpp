@@ -9,7 +9,6 @@ namespace solar {
 namespace {
 
 constexpr int kMaxSections = 12;
-constexpr int kMaxCells = 64;
 constexpr int kMaxName = 40;
 constexpr int kMaxSerial = 32;
 
@@ -71,12 +70,16 @@ class RoofReader {
         return good && rest_.empty() ? found : Roof::kInvalid;
     }
 
+    const RoofSerials& numbers() const { return numbers_; }
+
    private:
     bool layout() {
         int sections = 0;
-        return object({"sections"}, [&](size_t) {
+        constexpr unsigned kOptional = 1u << 1;
+        return object({"sections", "numbers"}, [&](size_t member) {
+            if (member == 1) return array([this] { return serial(numbers_); });
             return array([&] { return ++sections <= kMaxSections && section(); });
-        });
+        }, kOptional);
     }
 
     bool section() {
@@ -97,21 +100,19 @@ class RoofReader {
 
     bool cell() {
         return object({"sn", "row", "col"},
-                      [this](size_t member) { return member == 0 ? serial() : number(0, 63, true); });
+                      [this](size_t member) { return member == 0 ? serial(placed_) : number(0, 63, true); });
     }
 
-    bool serial() {
+    bool serial(RoofSerials& others) {
         std::string_view text;
-        if (cells_ == kMaxCells || !string(text, kMaxSerial) || !is_serial(text)) return false;
-        for (int i = 0; i < cells_; ++i) {
-            if (same_string(serials_[i], text)) return false;
-        }
-        serials_[cells_++] = text;
+        if (others.count == RoofSerials::kMax || !string(text, kMaxSerial) || !is_serial(text)) return false;
+        if (others.find(text) >= 0) return false;
+        others.texts[others.count++] = text;
         return true;
     }
 
     template <size_t N, typename Read>
-    bool object(const std::string_view (&names)[N], Read read) {
+    bool object(const std::string_view (&names)[N], Read read, unsigned optional = 0) {
         unsigned missing = (1u << N) - 1;
         if (!take('{')) return false;
         do {
@@ -123,7 +124,7 @@ class RoofReader {
             if (member == N || !(missing >> member & 1) || !read(member)) return false;
             missing &= ~(1u << member);
         } while (take(','));
-        return missing == 0 && take('}');
+        return !(missing & ~optional) && take('}');
     }
 
     template <typename Read>
@@ -217,12 +218,23 @@ class RoofReader {
     void skip_space() { rest_.remove_prefix(std::min(rest_.find_first_not_of(" \t\n\r"), rest_.size())); }
 
     std::string_view rest_;
-    std::string_view serials_[kMaxCells];
-    int cells_ = 0;
+    RoofSerials placed_, numbers_;
 };
 
 }
 
+int RoofSerials::find(std::string_view serial) const {
+    for (int i = 0; i < count; ++i) {
+        if (same_string(texts[i], serial)) return i;
+    }
+    return -1;
+}
+
 Roof check_roof(std::string_view text) { return RoofReader(text).read(); }
+
+RoofSerials roof_numbers(std::string_view text) {
+    RoofReader reader(text);
+    return reader.read() == Roof::kLayout ? reader.numbers() : RoofSerials();
+}
 
 }

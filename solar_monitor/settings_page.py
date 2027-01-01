@@ -16,6 +16,7 @@ from pathlib import Path
 
 from .alerts import Alerts
 from .auth import write_private
+from .bill import read_bill
 from .config import (
     BILLING_FIELDS,
     SEED_FIELDS,
@@ -50,6 +51,14 @@ class Refused(ValueError):
     def __init__(self, reason: str, problems: dict[str, str] | None = None):
         super().__init__(reason)
         self.problems = problems or {}
+
+
+def _same(variable: str, current: str, value: str) -> bool:
+    """Whether ``current`` is another spelling of ``value``, a valid one."""
+    try:
+        return EDITABLE[variable](current) == EDITABLE[variable](value)
+    except ValueError:
+        return False
 
 
 class SettingsPage:
@@ -88,10 +97,25 @@ class SettingsPage:
             "secrets": {variable: bool(values.get(variable)) for variable in SECRET},
         }
 
+    def from_bill(self, body: bytes) -> dict[str, str]:
+        """The settings in the PG&E bill ``body``, a PDF, for the page to fill in. Nothing is saved or kept.
+
+        A value that ``.env`` has in another spelling keeps that one, so that it doesn't count as a change.
+        """
+        self._require_editable()
+        try:
+            found = read_bill(body)
+        except ValueError as error:
+            raise Refused(str(error)) from None
+        current = self.read()["values"]
+        return {
+            variable: current[variable] if _same(variable, current[variable], value) else value
+            for variable, value in found.items()
+        }
+
     def save(self, body: bytes) -> None:
         """Change the variables in the JSON object ``body``, all of them or none. ``Refused`` says why not."""
-        if not self.editable:
-            raise Refused("These settings can't be changed here.")
+        self._require_editable()
         if self.busy():
             raise Refused("An update is not quite done. Save again in a few minutes.")
         try:
@@ -106,6 +130,10 @@ class SettingsPage:
         if problems := self._problems(changes):
             raise Refused("Nothing was saved yet. Look at the marked fields.", problems)
         self._write(changes)
+
+    def _require_editable(self) -> None:
+        if not self.editable:
+            raise Refused("These settings can't be changed here.")
 
     def _write(self, changes: dict[str, str]) -> None:
         """Change ``.env``, or leave it as it was if the app could not start with it.

@@ -1,7 +1,8 @@
 """The roof drawing of the Panels screen, which the page can change.
 
 The page sends ``{"layout": <object or null>}``. It is checked here and kept word for word next to the
-database. The ESP32's ``roof.cpp`` has the same rules, and ``contract_test.py`` compares the two.
+database. A layout can also have ``numbers``: the serials in the order of their panels' numbers. The ESP32's
+``roof.cpp`` has the same rules, and ``contract_test.py`` compares the two.
 """
 
 from __future__ import annotations
@@ -44,6 +45,12 @@ def load(path: Path) -> bytes:
         log.warning("ignoring the unusable roof layout %s (%s)", path, exc)
         return NO_LAYOUT
     return body
+
+
+def numbers(path: Path) -> list[str]:
+    """The serials in the order of the panel numbers that somebody chose, none when nobody did."""
+    layout = json.loads(load(path))["layout"] or {}
+    return layout.get("numbers", [])
 
 
 def save(path: Path, body: bytes) -> bytes:
@@ -90,13 +97,23 @@ def _has(value: object, members: set[str]) -> bool:
 
 
 def _is_layout(layout: object) -> bool:
-    if not (_has(layout, {"sections"}) and isinstance(layout["sections"], list)):
+    if not (_has(layout, {"sections"}) or _has(layout, {"sections", "numbers"})):
         return False
     sections = layout["sections"]
-    if len(sections) > MAX_SECTIONS or not all(map(_is_section, sections)):
+    if not (isinstance(sections, list) and len(sections) <= MAX_SECTIONS and all(map(_is_section, sections))):
         return False
-    serials = [cell["sn"] for section in sections for cell in section["cells"]]
-    return len(serials) <= MAX_CELLS and len(set(serials)) == len(serials)
+    placed = [cell["sn"] for section in sections for cell in section["cells"]]
+    return _are_serials(placed) and _are_serials(layout.get("numbers", []))
+
+
+def _are_serials(value: object) -> bool:
+    """Whether ``value`` is a list of serials that are all different, and not too many."""
+    return (
+        isinstance(value, list)
+        and len(value) <= MAX_CELLS
+        and all(isinstance(sn, str) and SERIAL.fullmatch(sn) for sn in value)
+        and len(set(value)) == len(value)
+    )
 
 
 def _is_section(section: object) -> bool:
@@ -115,11 +132,8 @@ def _is_section(section: object) -> bool:
 
 
 def _is_cell(cell: object) -> bool:
-    return (
-        _has(cell, CELL_MEMBERS)
-        and isinstance(cell["sn"], str)
-        and SERIAL.fullmatch(cell["sn"]) is not None
-        and all(_is_number(cell[place], 0, 63) and cell[place] in HALF_STEPS for place in ("row", "col"))
+    return _has(cell, CELL_MEMBERS) and all(
+        _is_number(cell[place], 0, 63) and cell[place] in HALF_STEPS for place in ("row", "col")
     )
 
 

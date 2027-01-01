@@ -9,6 +9,7 @@ import itertools
 import sqlite3
 import statistics
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
@@ -88,9 +89,12 @@ def panel_status(
     return "green"
 
 
-def panels(conn: sqlite3.Connection, tz: ZoneInfo, now_ts: int) -> dict:
-    """The Panels screen: one card for each panel on the roof now, which the page sorts."""
-    numbers = panel_numbers(conn)
+def panels(conn: sqlite3.Connection, tz: ZoneInfo, now_ts: int, order: Iterable[str] = ()) -> dict:
+    """The Panels screen: one card for each panel on the roof now, which the page sorts.
+
+    ``order`` has the serials that somebody numbered, as in ``panel_numbers``.
+    """
+    numbers = panel_numbers(conn, order)
     rows = [row for row in _panel_latest(conn) if row["sn"] in numbers]
     latest_site = conn.execute("SELECT ts, pv_p FROM site ORDER BY ts DESC LIMIT 1").fetchone()
     last_site_update = latest_site["ts"] if latest_site else None

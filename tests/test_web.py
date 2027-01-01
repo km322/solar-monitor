@@ -1339,25 +1339,38 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(self.post(base, "/api/settings"), (400, answer))
         self.page.restart.assert_not_called()
 
+    def test_a_bill_is_read_as_a_pdf_and_never_logged(self):
+        base = start_server(self.db, self.addCleanup, settings=self.page)
+        self.page.from_bill.side_effect = [{"BILLING_PROGRAM": "NEM2"}, ValueError("not a PG&E bill")]
+        pdf = {"Content-Type": "application/pdf"}
+        with self.assertLogs("solar_monitor.web", "INFO") as logs:
+            answer = self.post(base, "/api/settings/bill", b"%PDF-1.7 my address", pdf)
+            self.assertEqual(answer, (200, {"values": {"BILLING_PROGRAM": "NEM2"}}))
+            answer = self.post(base, "/api/settings/bill", b"my address", pdf)
+            self.assertEqual(answer, (400, {"error": "not a PG&E bill"}))
+        self.assertNotIn("my address", "".join(logs.output))
+        self.assertNotIn("NEM2", "".join(logs.output))
+        self.assertEqual(self.post(base, "/api/settings/bill")[0], 415)
+        self.assertEqual(self.page.from_bill.call_count, 2)
+
     def test_another_website_a_form_or_someone_signed_out_changes_nothing(self):
         base = start_server(self.db, self.addCleanup, settings=self.page, login=LOGIN)
         cookie = {"Cookie": sign_in(base)}
         self.assertEqual(get(base, "/api/settings")[0], 401)
-        for path in ("/api/settings", "/api/settings/test-email"):
+        for path in ("/api/settings", "/api/settings/bill", "/api/settings/test-email"):
             self.assertEqual(self.post(base, path)[0], 401)
             website = {**self.JSON, **cookie, "Origin": "http://example.com"}
             self.assertEqual(self.post(base, path, headers=website)[0], 403)
         for kind in ("text/plain", "application/x-www-form-urlencoded", "multipart/form-data"):
-            self.assertEqual(
-                self.post(base, "/api/settings", headers={**cookie, "Content-Type": kind})[0], 415
-            )
+            for path in ("/api/settings", "/api/settings/bill"):
+                self.assertEqual(self.post(base, path, headers={**cookie, "Content-Type": kind})[0], 415)
         self.assertEqual(self.post(base, "/api/settings", b" " * 5000, {**self.JSON, **cookie})[0], 413)
         self.assertEqual(self.page.mock_calls, [])
 
     def test_without_settings_there_is_no_tab_and_no_route(self):
         base = start_server(self.db, self.addCleanup)
         self.assertEqual(get(base, "/api/settings")[0], 404)
-        for path in ("/api/settings", "/api/settings/test-email"):
+        for path in ("/api/settings", "/api/settings/bill", "/api/settings/test-email"):
             self.assertEqual(self.post(base, path)[0], 404)
 
 

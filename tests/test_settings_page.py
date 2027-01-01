@@ -11,7 +11,7 @@ from unittest import mock
 from solar_monitor import config
 from solar_monitor.config import load_settings, parse_env_file
 from solar_monitor.settings_page import EDITABLE, SECRET, Refused, SettingsPage
-from tests.helpers import clean_environment, private_to_this_user
+from tests.helpers import BILL_PAGES, clean_environment, make_pdf, private_to_this_user
 
 ENV = """# The PVS's serial number.
 PVS_SERIAL=ZT01234Z9999
@@ -50,6 +50,26 @@ class SettingsPageTests(unittest.TestCase):
             self.page.save(json.dumps(changes).encode() if body is None else body)
         self.assertEqual(self.path.read_bytes(), before)
         return caught.exception
+
+    def test_a_bill_fills_in_the_page_and_changes_nothing(self):
+        spelled = "BILLING_PROVIDER=bundled\nBILLING_TRUE_UP_MONTH=2027-04\nBILLING_PROGRAM=NEM9\n"
+        self.path.write_text(ENV + spelled, encoding="utf-8")
+        before = self.path.read_bytes()
+        found = self.page.from_bill(make_pdf(*BILL_PAGES))
+        self.assertEqual((found["BILLING_PROVIDER"], found["BILLING_TRUE_UP_MONTH"]), ("bundled", "2027-04"))
+        self.assertEqual((found["BILLING_PROGRAM"], found["BILLING_SCHEDULE"]), ("NEM2", "E-TOU-C"))
+        self.assertNotIn("BILLING_MEDICAL_BASELINE", found)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.save(**found)
+        self.assertEqual(load_settings(self.path.parent / "config.toml").billing["program"], "nem2")
+
+    def test_a_bill_is_refused_if_it_can_not_be_read_or_nothing_can_be_changed(self):
+        for page, body, reason in (
+            (self.page, b"GIF89a", "not a PG&E bill"),
+            (self.make(editable=False), make_pdf(*BILL_PAGES), "can't be changed here"),
+        ):
+            with self.subTest(reason), self.assertRaisesRegex(Refused, reason):
+                page.from_bill(body)
 
     def test_the_page_never_gets_a_secret_only_whether_it_is_set(self):
         answer = self.page.read()

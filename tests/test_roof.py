@@ -25,8 +25,8 @@ def cells(count: int, first: int = 0) -> list[dict]:
     return [{"sn": f"E{first + i:05d}", "row": i // 8, "col": i % 8 + 0.5} for i in range(count)]
 
 
-def body(*sections) -> bytes:
-    return json.dumps({"layout": {"sections": list(sections)}}).encode()
+def body(*sections, **more) -> bytes:
+    return json.dumps({"layout": {"sections": list(sections), **more}}).encode()
 
 
 class CheckTests(unittest.TestCase):
@@ -78,6 +78,12 @@ class CheckTests(unittest.TestCase):
         self.assertInvalid(body(section(cells(65))))
         self.assertInvalid(body(section(cells(33)), section(cells(32, 33))))
         self.assertInvalid(body(section(cells(2)), section(cells(1, 1))))
+
+    def test_the_order_of_the_panel_numbers_is_a_list_of_different_serials(self):
+        for numbers in ([], ["A"], [f"E{i}" for i in range(64)]):
+            self.assertValid(body(section(cells(2)), numbers=numbers))
+        for numbers in (None, {}, "A", [1], [None], [""], ["a b"], ["A", "A"], [f"E{i}" for i in range(65)]):
+            self.assertInvalid(body(numbers=numbers))
 
     def test_missing_unknown_and_repeated_members(self):
         whole = section(cells(1))
@@ -148,6 +154,16 @@ class FileTests(unittest.TestCase):
         self.assertEqual((self.file.read_bytes(), roof.load(self.file)), (text, text))
         self.assertTrue(private_to_this_user(self.file))
         self.assertEqual([path.name for path in self.folder.iterdir()], ["roof.json"])
+
+    def test_the_panel_numbers_that_somebody_chose(self):
+        self.assertEqual(roof.numbers(self.file), [])
+        for layout, numbers in (
+            (body(), []),
+            (body(numbers=["B", "A"]), ["B", "A"]),
+            (b'{"layout": null}', []),
+        ):
+            roof.save(self.file, layout)
+            self.assertEqual(roof.numbers(self.file), numbers)
 
     def test_null_removes_it(self):
         roof.save(self.file, body())

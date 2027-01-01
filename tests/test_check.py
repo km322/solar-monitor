@@ -233,7 +233,7 @@ class DiagnoseTests(unittest.TestCase):
         self.assertEqual(labels[:3], ["Solar", "Home usage", "Grid"])
         self.assertIn("Solar Production", labels)
         (panels,) = self.items(result, "panels")
-        self.assertEqual([row["number"] for row in panels["rows"]], [1, 2])
+        self.assertEqual(len(panels["rows"]), 2)
         self.assertAlmostEqual(panels["total_w"], sum(row["watts"] for row in panels["rows"]))
         self.assertTrue(all(isinstance(row["last_report"], int) for row in panels["rows"]))
         self.assertNotIn(PRACTICE_PASSWORD, json.dumps(result))

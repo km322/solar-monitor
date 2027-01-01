@@ -182,6 +182,12 @@ function render() {
   else if (data) renderNow(data);
 }
 
+/** What shows after the editor or the replay closes: the panels as they were, then as the server has them now. */
+function showAgain() {
+  render();
+  load().catch(reportLoadError);
+}
+
 function renderNow(data) {
   renderHealth($("panels-health"), data, { linkToPanels: false, onOpenPanel: openPanel, nowTs: serverNow() });
   $("panel-controls").hidden = !data.panels.length;
@@ -212,11 +218,8 @@ export function init() {
     render();
   });
   $("roof-edit").addEventListener("click", roofEditor.open);
-  roofEditor.init(render);
-  replay.init(drawPanels, () => {
-    render();
-    load().catch(reportLoadError);
-  });
+  roofEditor.init(showAgain);
+  replay.init(drawPanels, showAgain);
   for (const button of document.querySelectorAll("#metric-buttons button")) {
     button.addEventListener("click", () => {
       state.metric = button.dataset.metric;

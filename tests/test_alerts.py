@@ -10,7 +10,7 @@ from email import message_from_bytes
 from pathlib import Path
 from unittest import mock
 
-from solar_monitor import alerts, store
+from solar_monitor import alerts, roof, store
 from solar_monitor.alerts import CHECK_SECONDS, OUTAGE_SECONDS, Alerts, send_email
 from solar_monitor.api.panels_view import IDLE_KW
 from tests.helpers import LA, Clock, local_ts
@@ -292,6 +292,11 @@ class PanelTests(AlertsTestCase):
         self.assertEqual(subject, "Our Solar: panel 2, panel 4 stopped working")
         self.assertIn("serial number B", text)
         self.assertIn("serial number D", text)
+
+    def test_the_email_has_the_number_that_somebody_chose(self):
+        roof.save(roof.file_for(self.db), b'{"layout": {"sections": [], "numbers": ["C"]}}')
+        self.sun(silent="C")
+        self.assertEqual(self.subjects(), ["Our Solar: panel 1 stopped working"])
 
     def test_a_panel_that_never_made_power_says_so(self):
         with closing(store.connect(self.db)) as conn, conn:

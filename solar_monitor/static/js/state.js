@@ -65,6 +65,9 @@ export const postJSON = (url, fields = null) => requestJSON(url, { method: "POST
 /** Send a value for the server to keep. */
 export const saveJSON = (url, value) => requestJSON(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(value) });
 
+/** Send a file of type PDF for the server to read. */
+export const sendPDF = (url, file) => requestJSON(url, { method: "POST", headers: { "Content-Type": "application/pdf" }, body: file });
+
 /** A view's data and a fresh /api/now, which is null when only that one failed. */
 export async function fetchWithNow(url) {
   const [data, now] = await Promise.all([getJSON(url), getJSON("/api/now").catch(() => null)]);

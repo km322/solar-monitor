@@ -65,6 +65,26 @@ void test_shapes() {
     }
 }
 
+void test_panel_numbers() {
+    const auto numbered = [](const std::string& numbers) {
+        return R"({"layout": {"sections": [)" + section(cells(2)) + R"(], "numbers": )" + numbers + "}}";
+    };
+    for (const int count : {0, 1, 64, 65}) {
+        std::string list;
+        for (int i = 0; i < count; ++i) list += (i ? ", \"E" : "\"E") + std::to_string(i) + "\"";
+        EXPECT(valid(numbered("[" + list + "]")) == (count <= 64));
+    }
+    for (const char* numbers : {"null", "{}", "\"A\"", "[1]", "[\"\"]", "[\"a b\"]", R"(["A", "\u0041"])"}) {
+        EXPECT(!valid(numbered(numbers)));
+    }
+    EXPECT(!valid(R"({"layout": {"numbers": []}})"));
+
+    const std::string roof = numbered(R"(["B", "\u0041"])");
+    const solar::RoofSerials serials = solar::roof_numbers(roof);
+    EXPECT(serials.count == 2 && serials.find("B") == 0 && serials.find("A") == 1 && serials.find("E1000") == -1);
+    EXPECT(solar::roof_numbers(roof.substr(1)).count == 0 && solar::roof_numbers("").count == 0);
+}
+
 void test_members() {
     for (const char* member : {R"("name": "Garage", )", R"("tilt": 20, )", R"("x": 0.0, )", R"("sn": "A1", )"}) {
         EXPECT(!valid(with(member, "")));
@@ -148,6 +168,7 @@ void test_cut_and_changed_text() {
 
 int main() {
     test_shapes();
+    test_panel_numbers();
     test_members();
     test_limits();
     test_text();

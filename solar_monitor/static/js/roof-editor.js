@@ -22,12 +22,14 @@ import {
   newSection,
   nudge,
   putPanel,
+  readingOrder,
   removePlace,
   serialsOf,
   shiftRow,
   shorten,
   snap,
   startingRoof,
+  swapNumber,
   takeOff,
   toLayout,
   toSections,
@@ -51,11 +53,13 @@ const HELP = "Drag a panel to its place, or tap the panel and then the place.";
 
 /** The parts of the editor that are drawn again after every change; null while it is closed. */
 let parts = null;
-/** The sections being edited, and the ones before each change. */
+/** The sections being edited, and the serials in the order of their panels' numbers. */
 let sections = [];
+let numbers = [];
+/** What both were before each change. */
 let history = [];
-/** The sections that the server has, or that the editor opened with. */
-let saved = [];
+/** What both are on the server, or were when the editor opened. */
+let saved = {};
 /** The layout the server has, as far as the editor knows, to notice one that somebody else saved since. */
 let known = null;
 /** What was tapped: a panel as {sn}, or an empty place as {section, row, col}. */
@@ -75,12 +79,13 @@ let onClosed;
 
 export const isOpen = () => parts !== null;
 const isShown = () => isOpen() && !$("view-panels").hidden;
-const isChanged = () => isOpen() && sections !== saved;
+const isChanged = () => isOpen() && (sections !== saved.sections || numbers !== saved.numbers);
 
-const allPanels = () => [...state.panels.panels].sort((a, b) => a.number - b.number);
+/** The panels that report, with the numbers they have here. One that is new since the editor opened has the server's. */
+const allPanels = (order = numbers) => state.panels.panels.map((panel) => ({ ...panel, number: order.indexOf(panel.sn) + 1 || panel.number })).sort((a, b) => a.number - b.number);
 const loosePanels = () => allPanels().filter((panel) => !findPanel(sections, panel.sn));
 /** The panel with this serial; undefined when it no longer reports. */
-const reportingPanel = (sn) => state.panels.panels.find((panel) => panel.sn === sn);
+const reportingPanel = (sn) => allPanels().find((panel) => panel.sn === sn);
 const panelName = (sn) => {
   const panel = reportingPanel(sn);
   return panel ? `Panel ${panel.number}` : `The panel ${sn}, which no longer reports,`;
@@ -95,7 +100,9 @@ function button(label, onclick, { className = "btn btn-quiet", iconName, ...attr
 
 export function open() {
   known = state.roof;
-  sections = saved = known ? toSections(known) : startingRoof(allPanels().map((panel) => panel.sn));
+  numbers = [...state.panels.panels].sort((a, b) => a.number - b.number).map((panel) => panel.sn);
+  sections = known ? toSections(known) : startingRoof(numbers);
+  saved = { sections, numbers };
   history = [];
   chosen = null;
   current = 0;
@@ -133,8 +140,8 @@ function finish() {
 
 /** Save the roof and close the editor, which stays open for what was changed while the server was saving. */
 async function save() {
-  const saving = sections;
-  const layout = toLayout(saving);
+  const saving = { sections, numbers };
+  const layout = toLayout(sections, numbers);
   parts.save.disabled = true;
   try {
     const { layout: newest } = await getJSON("/api/roof");
@@ -142,8 +149,9 @@ async function save() {
     if ([known, layout].every((expected) => JSON.stringify(expected) !== JSON.stringify(newest))) askToReplace(newest);
     else {
       state.roof = known = (await saveJSON("/api/roof", { layout })).layout;
+      state.panels = { ...state.panels, panels: allPanels(saving.numbers) };
       saved = saving;
-      if (isOpen() && sections === saving) close();
+      if (isOpen() && !isChanged()) close();
     }
   } catch (error) {
     console.warn(error);
@@ -161,18 +169,19 @@ function askToReplace(newest) {
   roofDialog.ask("Replace the other roof?", "Somebody else changed the roof meanwhile. Saving yours replaces it.", "Keep editing", "Replace it", replace);
 }
 
-/** Take over changed sections, unless they are the same ones. */
-function change(next, message, focusKey = null) {
-  if (next !== sections) {
-    history.push(sections);
+/** Take over changed sections or numbers, unless they are the same ones. */
+function change(next, message, focusKey = null, nextNumbers = numbers) {
+  if (next !== sections || nextNumbers !== numbers) {
+    history.push({ sections, numbers });
     sections = next;
+    numbers = nextNumbers;
   }
   draw(message, focusKey);
 }
 
 function undo() {
   if (!history.length) return;
-  sections = history.pop();
+  ({ sections, numbers } = history.pop());
   chosen = null;
   draw("The last change is undone.");
 }
@@ -373,6 +382,7 @@ function drawActions() {
     el("span", { text: "Row" }),
     shift("arrowLeft", -0.5),
     shift("arrowRight", 0.5),
+    numbers.includes(chosen.sn) ? el("label", {}, ["Number ", numberSelect(chosen.sn)]) : null,
     chosen.sn
       ? button("Take off", () => remove(chosen.sn))
       : button("Remove this place", () => {
@@ -380,6 +390,17 @@ function drawActions() {
           change(removePlace(sections, spot), "The place is removed.");
         }),
   ]);
+}
+
+/** The number of a panel. Another choice swaps it with the panel that has that one. */
+function numberSelect(sn) {
+  const number = numbers.indexOf(sn) + 1;
+  const node = el("select", { "data-key": "number" }, numbers.map((_, index) => el("option", { value: index + 1, text: index + 1, selected: index + 1 === number })));
+  node.addEventListener("change", () => {
+    const chosenNumber = Number(node.value);
+    change(sections, `Panel ${number} is panel ${chosenNumber} now, and panel ${chosenNumber} is panel ${number}.`, null, swapNumber(numbers, sn, chosenNumber));
+  });
+  return node;
 }
 
 function moveRow(spot, by) {
@@ -396,8 +417,13 @@ function drawTray() {
   const waiting = loosePanels();
   const scrolled = parts.tray.querySelector(".re-chips")?.scrollLeft || 0;
   const chips = el("div", { className: "re-chips" }, waiting.map((panel) => panelButton(panel.sn, ", not placed yet", () => tapPanel(panel.sn))));
+  const inOrder = [...new Set([...readingOrder(sections).filter(reportingPanel), ...numbers])];
+  const numberAll = () => change(sections, "The panels are numbered from the top left of each section.", null, inOrder);
   setChildren(parts.tray, [
-    el("p", { className: "re-tray-title" }, waiting.length ? [el("strong", { text: "Not placed yet: " }), String(waiting.length)] : [icon("check"), "All panels are on the roof."]),
+    el("div", { className: "re-tray-head" }, [
+      el("p", { className: "re-tray-title" }, waiting.length ? [el("strong", { text: "Not placed yet: " }), String(waiting.length)] : [icon("check"), "All panels are on the roof."]),
+      inOrder.some((sn, index) => sn !== numbers[index]) ? button("Number them in order", numberAll, { "data-key": "number-all" }) : null,
+    ]),
     waiting.length ? chips : null,
     parts.actions,
   ]);
@@ -552,7 +578,7 @@ function download(name, text) {
 }
 
 function downloadRoof() {
-  const { sections: saved } = toLayout(sections);
+  const { sections: saved } = toLayout(sections, numbers);
   const filled = saved.filter((section) => section.cells.length);
   download("roof.csv", writeRoof(filled, knownPanels().map((panel) => panel.sn)));
   if (hasHalfRows(filled)) say("A file has no half steps between rows, so panels that sit half a panel lower are in a row of their own.");

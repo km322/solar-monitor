@@ -6,9 +6,13 @@ These are estimates from your own solar meters. PG&E's meter and bill decide wha
 
 ## Turn it on
 
-1. Open `.env` and copy the `BILLING_*` values from your PG&E bill. The line above each one says where it is printed. The dashboard's [Settings screen](settings.md#the-settings-screen) has the same fields. You can write a value as the bill does: `01/2027`, `$1,234.50`, `ETOUC`, `NEM 2.0` or `PG&E`.
-2. For the true-up balance, also copy the `BILLING_SEED_*` values from your latest statement. They cover the months before Solar Monitor started.
-3. [Restart Solar Monitor](settings.md#use-a-changed-setting).
+1. Download the PDF of your latest bill from pge.com, with all its pages.
+2. On the dashboard's [Settings screen](settings.md#the-settings-screen), press **Fill in from a bill (PDF)** and choose the file.
+3. Check the fields, then press **Save and restart**.
+
+Nothing is saved before step 3. The screen says what it filled in and what it didn't find on the bill. Those fields stay as they were: a bill prints a city tax or a medical baseline only if you have one. A scan or a printout can't be read. Solar Monitor doesn't keep the bill.
+
+You can also copy the values yourself, on that screen or in `.env`, as you have to in Docker. In `.env`, the line above each `BILLING_*` value says where the bill prints it. Write a value as the bill does: `01/2027`, `$1,234.50`, `ETOUC`, `NEM 2.0` or `PG&E`. The `BILLING_SEED_*` values are for the true-up balance and cover the months before Solar Monitor started. After a change in `.env`, [restart Solar Monitor](settings.md#use-a-changed-setting).
 
 If a value can't be understood, `logs/solar.log` names it and the app leaves it out. With an unknown rate schedule, program or utility, the estimates stay off.
 

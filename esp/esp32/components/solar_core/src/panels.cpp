@@ -1,8 +1,10 @@
 #include "solar/panels.hpp"
 
+#include "solar/roof.hpp"
+
 namespace solar {
 
-PanelNumbers::PanelNumbers(const HistoryReader& history) {
+PanelNumbers::PanelNumbers(const HistoryReader& history, std::string_view roof) {
     const int known = history.panel_count();
     Time newest = 0;
     uint32_t first[kMaxPanels];
@@ -15,6 +17,7 @@ PanelNumbers::PanelNumbers(const HistoryReader& history) {
     }
     bool seen[kMaxPanels] = {};
     uint8_t holders[kMaxPanels];
+    uint8_t places[kMaxPanels];
     for (int turn = 0; turn < known; ++turn) {
         int next = -1;
         for (int i = 0; i < known; ++i) {
@@ -29,14 +32,25 @@ PanelNumbers::PanelNumbers(const HistoryReader& history) {
                 replaced = i;
             }
         }
-        if (replaced < 0) {
-            replaced = count_++;
-        } else {
-            numbers_[holders[replaced]] = 0;
-        }
+        if (replaced < 0) replaced = count_++;
         holders[replaced] = static_cast<uint8_t>(next);
-        numbers_[next] = static_cast<uint8_t>(replaced + 1);
+        places[next] = static_cast<uint8_t>(replaced);
     }
+
+    const RoofSerials chosen = roof_numbers(roof);
+    int8_t turns[kMaxPanels];
+    for (int i = 0; i < known; ++i) turns[i] = static_cast<int8_t>(chosen.find(history.panel(i).serial));
+    uint8_t given = 0;
+    const auto give_number = [&](int place) {
+        uint8_t& number = numbers_[holders[place]];
+        if (!number) number = ++given;
+    };
+    for (int turn = 0; turn < chosen.count; ++turn) {
+        for (int i = 0; i < known; ++i) {
+            if (turns[i] == turn) give_number(places[i]);
+        }
+    }
+    for (int place = 0; place < count_; ++place) give_number(place);
 }
 
 const char* to_text(PanelStatus status) {

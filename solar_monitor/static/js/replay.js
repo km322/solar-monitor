@@ -52,13 +52,19 @@ export async function load() {
       pause();
       shown = undefined;
     }
-    day = data;
+    day = { ...data, panels: withNewestNumbers(data.panels) };
     wanted = day.date;
     steps = daySteps(day);
     redraw();
   } finally {
     if (request === lastRequest) view.removeAttribute("aria-busy");
   }
+}
+
+/** Somebody can have changed the numbers since an ESP32 put this day on its card. */
+function withNewestNumbers(panels) {
+  const numbers = new Map(state.panels?.panels.map(({ sn, number }) => [sn, number]));
+  return panels.map((panel) => ({ ...panel, number: numbers.get(panel.sn) ?? panel.number }));
 }
 
 async function open() {

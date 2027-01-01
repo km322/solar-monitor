@@ -28,9 +28,13 @@ const click = async (id) => {
   await settled();
 };
 
-/** The power of the panel on each step that was painted. */
+/** The panels that were drawn last, and the power of the first one on each step that was painted. */
+let drawn = [];
 let painted = [];
-replay.init(() => (panels) => painted.push(panels[0].power_w), () => {});
+replay.init((panels) => {
+  drawn = panels;
+  return ([panel]) => painted.push(panel.power_w);
+}, () => {});
 
 beforeEach(() => {
   painted = [];
@@ -44,6 +48,14 @@ test("it opens on today, at the last reading", async () => {
   serve({ [TODAY]: day(TODAY, 5) });
   await click("replay-open");
   assert.deepEqual([$("replay-date").value, slider.value, painted, $("replay-power").textContent], [TODAY, 4, [104], "104 W"]);
+});
+
+test("a day that was kept before the numbers changed has the new ones", async (t) => {
+  t.after(() => (state.panels = null));
+  state.panels = { panels: [{ sn: "A", number: 7 }] };
+  serve({ [TODAY]: { ...day(TODAY, 1), panels: [{ sn: "A", number: 1 }, { sn: "B", number: 2 }] } });
+  await click("replay-open");
+  assert.deepEqual(drawn, [{ sn: "A", number: 7 }, { sn: "B", number: 2 }]);
 });
 
 test("it opens at the strongest moment, or at the end for energy, and plays from the start", async () => {

@@ -10,6 +10,8 @@ It only reads the database. It writes two things itself: the roof drawing (``POS
 * ``/api/roof``: the roof drawing, ``{"layout": <object or null>}``; a ``POST`` of the same JSON replaces it.
 * ``/api/settings``: the settings that the page may show. A ``POST`` of a JSON object with the changed ones
   saves them and restarts the app; ``400`` names the ones that can't be right. ``404`` where there are none.
+* ``POST /api/settings/bill``: the settings in a PG&E bill, sent as a PDF. Nothing is saved, and ``400`` says
+  why the bill can't be used.
 * ``POST /api/settings/test-email``: send a test email now.
 * ``/api/session``: which optional features are on, and the app's version.
 * ``/api/update``, ``POST /api/update/check`` and ``POST /api/update/install``: the update button. The form
@@ -53,7 +55,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 from zoneinfo import ZoneInfo
 
-from . import __version__, api, auth, billing, roof, store, system
+from . import __version__, api, auth, billing, pdf, roof, store, system
 from .energy import local_date
 from .pge_sync import Conflict, PgeSync
 
@@ -88,6 +90,7 @@ POST_PATHS = frozenset(
         "/api/pge/mfa",
         "/api/roof",
         "/api/settings",
+        "/api/settings/bill",
         "/api/settings/test-email",
         "/api/update/check",
         "/api/update/install",
@@ -392,6 +395,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._save_roof()
         elif path == "/api/settings":
             self._save_settings()
+        elif path == "/api/settings/bill":
+            self._read_bill()
         else:
             self._api_post(path)
 
@@ -472,11 +477,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._json(400, {"error": "too many form fields"})
             return None
 
-    def _read_json(self, max_bytes: int) -> bytes | None:
-        """A body of JSON; None after refusing another type, the only ones a form on a website can send."""
+    def _read_typed(self, content_type: str, max_bytes: int) -> bytes | None:
+        """A body of ``content_type``, one that no form on a website can send; None after refusing another."""
         body = self._read_body(max_bytes)
-        if body is not None and self.headers.get_content_type() != "application/json":
-            self._json(415, {"error": "the content type must be application/json"})
+        if body is not None and self.headers.get_content_type() != content_type:
+            self._json(415, {"error": f"the content type must be {content_type}"})
             return None
         return body
 
@@ -568,7 +573,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def _save_roof(self):
         """Keep the roof layout that was sent."""
-        body = self._read_json(roof.MAX_BYTES)
+        body = self._read_typed("application/json", roof.MAX_BYTES)
         if body is None:
             return
         try:
@@ -592,7 +597,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if settings is None:
             self._json(*NOT_FOUND)
             return
-        body = self._read_json(MAX_FORM_BYTES)
+        body = self._read_typed("application/json", MAX_FORM_BYTES)
         if body is None:
             return
         try:
@@ -606,6 +611,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._json(200, {})
         finally:
             settings.restart()
+
+    def _read_bill(self):
+        """What the bill that was sent says. Nothing of it is saved or logged."""
+        if self.server.settings is None:
+            self._json(*NOT_FOUND)
+            return
+        body = self._read_typed("application/pdf", pdf.MAX_BYTES)
+        if body is None:
+            return
+        log.info("bill read for the dashboard by %s", self.client_address[0])
+        try:
+            self._json(200, {"values": self.server.settings.from_bill(body)})
+        except ValueError as error:
+            self._json(400, {"error": str(error)})
 
     def _test_email(self):
         if self.server.settings is None:
@@ -656,7 +675,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     return 400, {"error": str(error)}
                 return 200, api.history(conn, range_kind, anchor, tz, today, server.household)
             if path == "/api/panels":
-                return 200, api.panels(conn, tz, now_ts)
+                return 200, api.panels(conn, tz, now_ts, roof.numbers(server.roof_file))
             if path.startswith("/api/panels/"):
                 detail = api.panel_detail(conn, path.removeprefix("/api/panels/"), tz, now_ts)
                 return (200, detail) if detail else (404, {"error": "unknown panel"})
@@ -665,7 +684,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     day = parse_date(query, today)
                 except ValueError as error:
                     return 400, {"error": str(error)}
-                return 200, api.timelapse(conn, day, tz, now_ts)
+                return 200, api.timelapse(conn, day, tz, now_ts, roof.numbers(server.roof_file))
             if path == "/api/pge":
                 return 200, api.pge_report(conn, tz, now_ts, server.pge.status(), server.household)
             return NOT_FOUND

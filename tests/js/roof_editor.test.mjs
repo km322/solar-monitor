@@ -67,6 +67,31 @@ test("tapping two panels swaps them, and Save sends the roof and closes the edit
   assert.deepEqual(state.roof, onServer);
 });
 
+test("the panels are numbered in the order of their places, and the Panels screen has the numbers after Save", async () => {
+  assert.ok(!byKey("number-all"));
+  tap("panel-A1");
+  tap("panel-C3");
+  tap("number-all");
+  assert.match(message(), /numbered from the top left/);
+  assert.ok(!byKey("number-all"));
+  assert.match(byKey("panel-C3").textContent, /^1/);
+  press("Save");
+  await settled();
+  assert.deepEqual(sent[0].numbers, ["C3", "B2", "A1", "D4"]);
+  assert.deepEqual(state.panels.panels.map(({ sn, number }) => sn + number), ["C31", "B22", "A13", "D44"]);
+});
+
+test("another number for a panel swaps it with the one that has it, and undo takes that back", () => {
+  tap("panel-C3");
+  type("number", "1");
+  assert.equal(message(), "Panel 3 is panel 1 now, and panel 1 is panel 3.");
+  assert.match(byKey("panel-A1").textContent, /^3/);
+  tap("undo");
+  assert.match(byKey("panel-A1").textContent, /^1/);
+  press("Cancel");
+  assert.deepEqual([dialog.open, roofEditor.isOpen()], [false, false]);
+});
+
 test("placing a waiting panel chooses the next one", () => {
   tap("panel-A1");
   press("Take off");

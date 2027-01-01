@@ -19,10 +19,12 @@ let settings;
 const body = () => $("settings-body");
 const note = () => $("settings-note").textContent;
 
-/** The first control with this name. */
-function control(name, node = body()) {
-  return node.getAttribute("name") === name ? node : node.children.map((child) => control(name, child)).find(Boolean);
+/** The first node with this attribute. */
+function withAttribute(name, value, node = body()) {
+  return node.getAttribute(name) === value ? node : node.children.map((child) => withAttribute(name, value, child)).find(Boolean);
 }
+
+const control = (name) => withAttribute("name", name);
 
 async function load(answer = ANSWER) {
   const done = settings.load();
@@ -37,6 +39,16 @@ async function save(answer, options) {
   sent.answer(answer, options);
   await settle();
   return JSON.parse(sent.sent);
+}
+
+/** Choose a file as the bill, and answer the request that sends it. */
+async function chooseBill(answer, options) {
+  const file = Object.assign(withAttribute("type", "file"), { files: [new File(["%PDF-1.7"], "bill.pdf")] });
+  file.dispatchEvent(new Event("change"));
+  const sent = request("/api/settings/bill");
+  assert.equal(sent.sent, file.files[0]);
+  sent.answer(answer, options);
+  await settle();
 }
 
 /** Let the next look at the restarting server start. */
@@ -125,7 +137,7 @@ test("a server that does not come back is reported", async (t) => {
 
 test("where nothing can be changed there is no Save button", async () => {
   await load({ ...ANSWER, editable: false });
-  assert.ok(!body().find("button", "Save"));
+  assert.ok(!body().find("button", "Save") && !body().find("button", "Fill in from a bill"));
   assert.equal(control("PVS_HOST").getAttribute("disabled"), "");
   assert.match(body().textContent, /can't be changed here/);
 });
@@ -144,6 +156,27 @@ test("the test email says how it went", async () => {
     await settle();
     assert.match(body().textContent, words);
   }
+});
+
+test("a bill fills in what it says, and nothing is saved before Save", async () => {
+  await load();
+  control("BILLING_PROVIDER").value = "typed";
+  await chooseBill({ values: { BILLING_SCHEDULE: "E-TOU-C", BILLING_PROVIDER: "", BILLING_HEAT_SOURCE: "b", BILLING_SEED_YTD_NBC: "8.25" } });
+  assert.match(body().textContent, /Filled in: Rate schedule, Electric generation company, Non-bypassable charges\. Check them/);
+  assert.match(body().textContent, /Not found on the bill, so not changed: Net metering program, .*Net kWh\./);
+  assert.equal(control("BILLING_HEAT_SOURCE").value, "B");
+  assert.equal(control("BILLING_MEDICAL_BASELINE").value, "yes");
+  assert.deepEqual(requested(), []);
+  assert.deepEqual(await save({}), { BILLING_SCHEDULE: "E-TOU-C", BILLING_SEED_YTD_NBC: "8.25" });
+});
+
+test("a bill with nothing new says so, and one that can't be used says why", async () => {
+  await load();
+  await chooseBill({ values: { BILLING_HEAT_SOURCE: "b" } });
+  assert.match(body().textContent, /You already have everything that this bill says\./);
+  await chooseBill({ error: "This is not a PG&E bill." }, { status: 400 });
+  assert.match(body().textContent, /This is not a PG&E bill\./);
+  assert.ok(!body().find("button", "Fill in from a bill").disabled);
 });
 
 test("a server without settings shows Home", async () => {

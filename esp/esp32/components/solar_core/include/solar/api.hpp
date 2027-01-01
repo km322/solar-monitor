@@ -19,6 +19,8 @@ struct ApiContext {
     Time now;
     /// Null without an SD card reader.
     const CardStatus* card = nullptr;
+    /// The roof drawing, which can have the panels' numbers.
+    std::string_view roof = {};
 };
 
 enum class Range : uint8_t { kDay, kWeek, kMonth, kYear, kLifetime };

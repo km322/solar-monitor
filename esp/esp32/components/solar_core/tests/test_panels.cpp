@@ -1,5 +1,7 @@
 #include "solar/panels.hpp"
 
+#include <string>
+
 #include "expect.hpp"
 #include "fake_history.hpp"
 
@@ -48,6 +50,25 @@ void test_of_two_silent_panels_the_last_one_heard_was_replaced() {
     add_panel(history, "C", kNow - 4 * kDaySeconds, kNow);
     const PanelNumbers numbers(history);
     EXPECT(numbers.number(0) == 1 && numbers.number(1) == 0 && numbers.number(2) == 2);
+}
+
+void test_numbers_from_the_roof_drawing() {
+    FakeHistory history;
+    add_panel(history, "A", 1, kNow);
+    add_panel(history, "B", 2, kNow - 5 * kDaySeconds);
+    add_panel(history, "C", 3, kNow);
+    add_panel(history, "D", kNow - kDaySeconds, kNow);
+    struct Order {
+        const char* serials;
+        int a, c, d;
+    };
+    for (const Order& order : {Order{"", 1, 3, 2}, Order{R"("C")", 2, 1, 3}, Order{R"("D", "C")", 3, 2, 1},
+                               Order{R"("gone", "\u0042", "D", "C")", 3, 2, 1}}) {
+        const std::string roof = R"({"layout": {"numbers": [)" + std::string(order.serials) + R"(], "sections": []}})";
+        const PanelNumbers numbers(history, roof);
+        EXPECT(numbers.count() == 3 && numbers.number(1) == 0);
+        EXPECT(numbers.number(0) == order.a && numbers.number(2) == order.c && numbers.number(3) == order.d);
+    }
 }
 
 struct Case {
@@ -99,5 +120,6 @@ int main() {
     test_numbers_by_first_seen();
     test_a_replacement_takes_the_number_after_a_day();
     test_of_two_silent_panels_the_last_one_heard_was_replaced();
+    test_numbers_from_the_roof_drawing();
     test_status();
 }

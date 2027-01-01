@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterable
 from datetime import date
 from zoneinfo import ZoneInfo
 
@@ -23,14 +24,17 @@ from .scales import panel_scale
 FRAME_SECONDS = 300
 
 
-def timelapse(conn: sqlite3.Connection, day: date, tz: ZoneInfo, now_ts: int) -> dict:
+def timelapse(
+    conn: sqlite3.Connection, day: date, tz: ZoneInfo, now_ts: int, order: Iterable[str] = ()
+) -> dict:
     """One frame for each ``FRAME_SECONDS`` of ``day`` in which any panel has a reading.
 
     The lists of every frame follow the order of ``panels``. A panel without a reading in a frame has no
-    power there and keeps the energy it had. ``prev`` and ``next`` skip days without readings.
+    power there and keeps the energy it had. ``prev`` and ``next`` skip days without readings. ``order`` has
+    the serials that somebody numbered, as in ``panel_numbers``.
     """
     start, end = midnight(day, tz), min(end_of_day(day, tz), now_ts)
-    numbers = panel_numbers(conn)
+    numbers = panel_numbers(conn, order)
     samples = panel_samples(conn, start, end)
     columns = [_panel_frames(samples.get(sn, []), start, end) for sn in numbers]
     frames = []

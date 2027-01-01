@@ -28,7 +28,7 @@ A weak panel stands out. Tap one to see its last 7 days.
   <img src="docs/images/roof.webp" alt="The Panels screen: the roof from above, each panel colored by the power it makes right now. One is not producing and one has no signal">
 </picture>
 
-Drag the panels into place yourself, or [start with a spreadsheet file](docs/roof.md).
+Drag the panels into place yourself, or [start with a spreadsheet file](docs/roof.md). One button numbers them in the order they are on your roof.
 
 ![The roof editor: panels are dragged to their places on the roof](docs/images/roof-editor.webp)
 

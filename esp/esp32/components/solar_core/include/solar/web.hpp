@@ -52,7 +52,7 @@ class Dashboard {
     void send_misdirected(Response& response, std::string_view path) const;
     bool signed_in(const Request& request) const;
     /// Needs the lock while it is used.
-    ApiContext context() const;
+    ApiContext context(std::string_view roof) const;
 
     const HistoryReader& history_;
     const Logger& logger_;

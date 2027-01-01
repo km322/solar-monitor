@@ -9,6 +9,8 @@ Two files in the project folder hold the settings:
 
 Press the gear at the top right of the dashboard to change what is no secret: the PVS's address, the dashboard's name, the Gmail address for alerts and your bill details. **Save and restart** checks the values, changes only those lines in `.env` and restarts Solar Monitor. That takes a few seconds, or up to a minute on Windows.
 
+**Fill in from a bill (PDF)** reads your [bill details](money.md#turn-it-on) from a PG&E bill.
+
 - **Secrets stay in the file.** Passwords, usernames, the PG&E account number and the PVS's serial number, which ends with the PVS's password, can't be seen or changed on the screen. It only says whether each one is set. After you change one in `.env`, press **Save and restart**.
 - **Anyone on your home network can use it,** and see your Gmail address and bill details there. To prevent that, turn on the [sign-in](#sign-in).
 - **In Docker,** and on Windows without the installed service, the screen only shows the settings.

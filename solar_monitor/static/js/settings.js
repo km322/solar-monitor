@@ -4,7 +4,7 @@
  */
 
 import { $, el, setChildren } from "./dom.js";
-import { fetchWithNow, getJSON, isLeaving, loadLatest, postJSON, saveJSON, state } from "./state.js";
+import { fetchWithNow, getJSON, isLeaving, loadLatest, postJSON, saveJSON, sendPDF, state } from "./state.js";
 import { errorText, field, loadingView, readings, setBanner, setSiteName, verdictCard } from "./ui.js";
 
 const GUIDE = "https://github.com/km322/solar-monitor/blob/main/docs/";
@@ -41,11 +41,12 @@ const CARDS = [
   },
   {
     title: "Your PG&E bill",
-    text: "For the money estimates. Copy these from your bill. All empty: no estimates.",
+    text: "For the money estimates. Fill in this card and the next one from the PDF of your latest bill, or copy them yourself. All empty: no estimates.",
     guide: "money.md",
+    hasBill: true,
     fields: [
       ["BILLING_SCHEDULE", "Rate schedule", "Only E-TOU-C has rates so far."],
-      ["BILLING_PROGRAM", "Net metering program", "NEM2 or NEM2S. The bill only says NEM, so check the date of your Permission to Operate."],
+      ["BILLING_PROGRAM", "Net metering program", "NEM2, under Enrolled Programs. If it only says NEM, check the date of your Permission to Operate."],
       ["BILLING_PROVIDER", "Electric generation company", "The one under Electric Generation Charges, or PG&E."],
       ["BILLING_UTILITY", "Utility", "Only PG&E has rates so far."],
       ["BILLING_TRUE_UP_MONTH", "True-up month", "As MM/YYYY. See the note on your annual True-Up statement on page 1."],
@@ -63,9 +64,9 @@ const CARDS = [
     fields: [
       ["BILLING_SEED_PERIOD_END", "Last day of the statement period", "As MM/DD/YYYY."],
       ["BILLING_SEED_YTD_NEM_BEFORE_TAXES", "YTD NEM Charges Before Taxes"],
-      ["BILLING_SEED_YTD_NBC", "Non-bypassable charges", "All State Mandated Non-Bypassable Charge lines since the last true-up."],
+      ["BILLING_SEED_YTD_NBC", "Non-bypassable charges", "YTD State Mandated Non-Bypassable Charges."],
       ["BILLING_SEED_YTD_MDC", "Minimum delivery charges", "Total Electric Minimum Delivery Charges."],
-      ["BILLING_SEED_YTD_NET_KWH", "Net kWh", "The sum of the monthly table. Negative: you sent out more than you used."],
+      ["BILLING_SEED_YTD_NET_KWH", "Net kWh", "The total of the Net Usage column. Negative: you sent out more than you used."],
     ],
   },
   {
@@ -82,7 +83,7 @@ const CARDS = [
 
 /** The server's answer, or null before the first one. */
 let settings = null;
-/** By variable: its control, the value that had at first, and the line that says what is wrong with it. */
+/** By variable: its label, its control, the value that had at first, and the line that says what is wrong with it. */
 const controls = new Map();
 
 const changes = () => Object.fromEntries([...controls].filter(([, { control, initial }]) => control.value !== initial).map(([variable, { control }]) => [variable, control.value]));
@@ -121,11 +122,12 @@ function introCard() {
   return el("section", { className: "card set-card" }, [el("h2", { text: "Settings" }), el("p", { text: how }), guideLink("settings.md", "Guide")]);
 }
 
-function card({ title, text, guide, fields = [], secrets = [], hasTest = false }) {
+function card({ title, text, guide, fields = [], secrets = [], hasTest = false, hasBill = false }) {
   const isSet = ([variable, label]) => [label, settings.secrets[variable] ? "Set in .env" : "Not set"];
   return el("section", { className: "card set-card" }, [
     el("h2", { text: title }),
     text ? el("p", { text }) : null,
+    hasBill && settings.editable ? billRow() : null,
     fields.length ? el("div", { className: "re-fields" }, fields.map(settingField)) : null,
     secrets.length ? readings(secrets.map(isSet)) : null,
     hasTest && settings.alerts ? testRow() : null,
@@ -139,7 +141,7 @@ function settingField([variable, label, help, choices]) {
   const control = choices ? menu(choices, value, attrs) : el("input", { type: "text", spellcheck: "false", autocapitalize: "off", ...attrs });
   if (!choices) control.value = value;
   const problem = el("span", { className: "set-problem" });
-  controls.set(variable, { control, initial: control.value, problem });
+  controls.set(variable, { label, control, initial: control.value, problem });
   const node = field(label, control, help);
   node.append(problem);
   return node;
@@ -155,21 +157,56 @@ function menu(choices, value, attrs) {
   return node;
 }
 
-function testRow() {
+/** A button with the result of its work beside it. run does the work, which returns the words for the result. */
+function actionRow(text, onclick) {
   const result = el("span", { role: "status" });
-  const button = el("button", { type: "button", className: "btn btn-quiet", text: "Send a test email" });
-  button.addEventListener("click", async () => {
+  const button = el("button", { type: "button", className: "btn btn-quiet", text, onclick });
+  const run = async (waiting, work) => {
     button.disabled = true;
-    result.textContent = "Sending...";
+    result.textContent = waiting;
     try {
-      const { problem } = await postJSON("/api/settings/test-email");
-      result.textContent = problem ?? "Sent. Look in your inbox.";
+      result.textContent = await work();
     } catch (error) {
-      result.textContent = errorText(error);
+      result.textContent = error.data?.error ?? errorText(error);
     }
     button.disabled = false;
+  };
+  return { row: el("div", { className: "set-actions" }, [button, result]), run };
+}
+
+function testRow() {
+  const sendTest = async () => (await postJSON("/api/settings/test-email")).problem ?? "Sent. Look in your inbox.";
+  const { row, run } = actionRow("Send a test email", () => run("Sending...", sendTest));
+  return row;
+}
+
+function billRow() {
+  const file = el("input", { type: "file", accept: ".pdf,application/pdf", className: "sr-only", tabindex: "-1", "aria-hidden": "true" });
+  const { row, run } = actionRow("Fill in from a bill (PDF)", () => file.click());
+  file.addEventListener("change", () => {
+    const [bill] = file.files;
+    if (bill) run("Reading the bill...", async () => fillIn((await sendPDF("/api/settings/bill", bill)).values));
+    file.value = "";
   });
-  return el("div", { className: "set-actions" }, [button, result]);
+  row.append(file);
+  return row;
+}
+
+/** Put what a bill says in the fields, and tell what that changed and what the bill doesn't say. Nothing is saved yet. */
+function fillIn(values) {
+  const changed = [];
+  const missing = [];
+  for (const [variable, { label, control, initial }] of controls) {
+    if (!variable.startsWith("BILLING_")) continue;
+    const before = control.value;
+    if (!(variable in values)) missing.push(label);
+    else control.value = values[variable] === settings.values[variable] ? initial : values[variable];
+    if (control.value !== before) changed.push(label);
+  }
+  return [
+    changed.length ? `Filled in: ${changed.join(", ")}. Check them, then press Save and restart.` : "You already have everything that this bill says.",
+    missing.length ? `Not found on the bill, so not changed: ${missing.join(", ")}.` : "",
+  ].join("\n");
 }
 
 async function onsubmit(event) {

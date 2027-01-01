@@ -1,11 +1,13 @@
 """What several test modules share."""
 
+import base64
 import os
 import socket
 import stat
 import subprocess
 import tempfile
 import unittest
+import zlib
 from contextlib import contextmanager
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -34,6 +36,61 @@ ENVIRONMENT_SETTINGS = (
     "GMAIL_ADDRESS",
     *SIGN_INS,
 )
+
+NEM_HEADER = """www.pge.com/MyEnergy Account No: 0000000000-0 Statement Date: 06/15/2026
+Rate Schedule: Time-of-Use (Peak Pricing 4 - 9 p.m. Every Day)
+"""
+BILL_PAGES = [
+    """www.pge.com/MyEnergy Important Messages Ask us about Medical Baseline, CARE and FERA.
+Your NEM balance will be reconciled on your annual True-Up statement (04/2027) and other charges may apply.
+YTD State Mandated Non-Bypassable Charges $8.25
+Total Electric Minimum Delivery Charges -3.75
+Your Enrolled Programs . Net Energy Metering (NEM2)""",
+    NEM_HEADER
+    + """Net Usage (kWh) Estimated NEM Charges Before Taxes Estimated Total NEM Charges
+05/13/2026 100 -900 -800 -$700.25 -$700.50
+06/12/2026 200 -900 -700 -534.25 -534.40
+TOTAL 300 -1,800 -1,500 -$1,234.50 -$1,234.90
+YTD NEM Charges Before Taxes -$1,234.50
+YTD State Mandated Non-Bypassable Charges 8.25
+Total Electric Minimum Delivery Charges -3.75
+Bill Period End Date 05/13/2026 $3.75 $4.00 TOTAL $3.75 $4.00""",
+    NEM_HEADER
+    + """Enrolled Programs: Net Energy Metering (NEM2) 05/14/2026 to 06/12/2026
+Base Services Charge 30 days @ $0.79343 $23.80
+Baseline Territory T Heat Source H - Electric Serial H
+As a customer who receives electricity directly from PG&E, a portion of your electric charges is a fee.""",
+    """www.pge.com/MyEnergy Details of Gas Charges Rate Schedule: G1 T Residential Service
+Baseline Territory P Heat Source B - Gas""",
+    "",
+]
+"""A made-up PG&E bill, with the labels of a real one."""
+
+
+def make_pdf(*pages: str) -> bytes:
+    """A PDF made like PG&E's bills: each character is drawn alone, with a code that its font explains."""
+    shift = 22
+    characters = sorted(set("".join(pages)) - {"\n"})
+    font_map = "\n".join(f"<{ord(each) - shift:04X}> <{ord(each):04X}>" for each in characters)
+    escapes = {"\n": r"\n", "\r": r"\r", "\f": r"\f", "(": r"\(", ")": r"\)", "\\": r"\\"}
+
+    def stream(text: str) -> str:
+        packed = base64.a85encode(zlib.compress(text.encode("latin-1")), adobe=True).decode()
+        return f"<</Filter[/ASCII85Decode /FlateDecode]>>stream\n{packed.removeprefix('<~')}\nendstream"
+
+    def line(text: str) -> str:
+        codes = (chr(ord(each) - shift) for each in text)
+        return " 5 0 Td ".join(rf"(\000{escapes.get(code, code)}) Tj" for code in codes)
+
+    def drawing(page: str) -> str:
+        return f"BT /F1 9 Tf 0 700 Td {' 0 -12 Td '.join(map(line, page.splitlines()))} ET"
+
+    objects = ["<</BaseFont/Arial/ToUnicode 2 0 R/Type/Font>>", stream(font_map), "<</Font<</F1 1 0 R>>>>"]
+    for page in pages:
+        contents = f"/Contents {len(objects) + 2} 0 R" if page else ""
+        objects += [f"<<{contents}/Resources 3 0 R/Type/Page>>", stream(drawing(page))]
+    body = "\n".join(f"{number} 0 obj\n{each}\nendobj" for number, each in enumerate(objects, 1))
+    return f"%PDF-1.7\n{body}\n%%EOF\n".encode("latin-1")
 
 
 def iso(ts: int) -> str:

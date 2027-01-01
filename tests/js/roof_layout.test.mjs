@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { boundsOf, collide, fontRoom, gridStep, panelSize, roofSize, settle, settleAll, spotOffset, toDrawing, toGrid, topRightCorner, turnOf, withCells } from "../../solar_monitor/static/js/roof-geometry.js";
-import { directionName, emptyGrid, extend, findPanel, freeName, nudge, putPanel, removePlace, serialsOf, shiftRow, snap, startingRoof, takeOff, toLayout, toSections } from "../../solar_monitor/static/js/roof-layout.js";
+import { directionName, emptyGrid, extend, findPanel, freeName, nudge, putPanel, readingOrder, removePlace, serialsOf, shiftRow, snap, startingRoof, swapNumber, takeOff, toLayout, toSections } from "../../solar_monitor/static/js/roof-layout.js";
 
 const section = (changes = {}) => ({ name: "Roof", faces: 180, tilt: 0, panels: "portrait", x: 0, y: 0, cells: emptyGrid(2, 3), ...changes });
 const cell = (sn, row, col) => ({ sn, row, col });
@@ -29,6 +29,18 @@ test("the grid is turned so that it goes down towards where the section faces", 
 test("the first panel is at the top left of a south roof, bottom right of a north one, and so on", () => {
   const firstPanel = (faces) => place(section({ faces }), { row: 0, col: 0 }).map(Math.sign);
   assert.deepEqual([180, 0, 90, 270].map(firstPanel), [[-1, 1], [1, -1], [-1, -1], [1, 1]]);
+});
+
+test("panels are read from the top left of the drawing, wherever their section faces", () => {
+  const grid = section({ cells: [cell("D", 1, 1), cell(null, 0, 2), cell("A", 0, 0), cell("B", 0, 1), cell("C", 1, 0)] });
+  const orders = { 180: "ABCD", 225: "ABCD", 270: "CDAB", 315: "CDAB", 0: "DCBA", 45: "BADC", 90: "BADC", 135: "ABCD" };
+  for (const [faces, order] of Object.entries(orders)) assert.equal(readingOrder([{ ...grid, faces: Number(faces) }]).join(""), order, `facing ${faces}`);
+  assert.deepEqual(readingOrder([row, { ...grid, faces: 0 }]), ["A", "B", "D", "C", "B", "A"]);
+});
+
+test("two panels swap their numbers", () => {
+  assert.deepEqual(swapNumber(["A", "B", "C"], "C", 1), ["C", "B", "A"]);
+  assert.deepEqual(swapNumber(["A", "B"], "A", 1), ["A", "B"]);
 });
 
 test("a point on the drawing leads back to its row and column", () => {
@@ -158,11 +170,12 @@ test("a panel put back on its own place changes nothing", () => {
 });
 
 test("the layout to save has no empty places and is drawn around its middle", () => {
-  const { sections } = toLayout([{ ...row, x: 50, y: 20 }]);
+  const { sections, numbers } = toLayout([{ ...row, x: 50, y: 20 }], ["B", "A"]);
   assert.deepEqual(sections, [{ name: "Roof", faces: 180, tilt: 0, panels: "portrait", x: 0, y: 0, cells: [cell("A", 0, 0), cell("B", 0, 1)] }]);
-  const farApart = toLayout([{ ...row, x: -150 }, { ...row, x: 150 }]);
+  assert.deepEqual(numbers, ["B", "A"]);
+  const farApart = toLayout([{ ...row, x: -150 }, { ...row, x: 150 }], []);
   assert.deepEqual(farApart.sections.map(({ x }) => x), [-100, 100]);
-  assert.equal(toLayout([]), null);
+  assert.equal(toLayout([], ["A"]), null);
   assert.equal(toSections({ sections: [section({ cells: [] })] })[0].cells.length, 1);
 });
 
@@ -180,5 +193,5 @@ test("the roof starts with every panel in order, in balanced rows, up to the mos
   assert.deepEqual([1, 2, 4, 10, 17].map(rowSizes), [[1], [2], [2, 2], [5, 5], [6, 6, 5]]);
   assert.deepEqual(serialsOf(start(17)), Array.from({ length: 17 }, (_, i) => `P${i + 1}`));
   assert.equal(serialsOf(start(70)).length, 64);
-  assert.equal(toLayout(start(17)).sections[0].cells.length, 17);
+  assert.equal(toLayout(start(70), Array(70).fill("P1")).numbers.length, 64);
 });

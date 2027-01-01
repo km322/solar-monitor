@@ -501,7 +501,7 @@ void write_panels(Json& json, const ApiContext& context) {
         write_panels_end(json, context, std::nullopt, site_updated);
         return;
     }
-    const PanelNumbers numbers(history);
+    const PanelNumbers numbers(history, context.roof);
     const Time today = context.zone.day_start(context.now);
     const Fleet fleet = read_fleet(context, numbers, site, today);
     json.string(!fleet.site_fresh ? "offline" : fleet.producing ? "producing" : "resting");

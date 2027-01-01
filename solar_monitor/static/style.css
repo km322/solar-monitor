@@ -733,7 +733,9 @@ tbody th { font-weight: 500; }
 .re-actions, .re-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
 .re-actions { padding-top: 8px; color: var(--ink-2); }
 .re-actions .icon-btn { width: 44px; height: 44px; }
-.re-actions .btn { min-height: 44px; }
+.re-actions .btn, .re-tray-head .btn { min-height: 44px; }
+.re-actions label { display: inline-flex; align-items: center; gap: 8px; }
+.re-actions select { min-height: 44px; padding: 0 8px; border: 1px solid var(--muted); border-radius: 12px; background: var(--card); color: var(--ink); font: inherit; }
 .re-empty { padding: 32px 20px 56px; text-align: center; color: var(--ink-2); }
 .roof-editor .rm-section { cursor: grab; }
 .roof-editor .rm-section.is-current { outline: 3px solid var(--focus); outline-offset: 5px; }
@@ -751,6 +753,7 @@ tbody th { font-weight: 500; }
 .re-drop { z-index: 4; border-radius: 4px; box-shadow: 0 0 0 3px var(--warning); background: rgba(250, 178, 25, 0.35); pointer-events: none; }
 .re-ghost { position: fixed; z-index: 40; width: var(--w); height: var(--h); transform: translate(-50%, -50%); pointer-events: none; opacity: 0.9; filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.5)); }
 .re-tray { position: sticky; bottom: 0; z-index: 5; margin: 12px 0; padding: 10px 14px calc(12px + env(safe-area-inset-bottom)); border: 1px solid var(--hair); border-radius: var(--radius); background: var(--card); box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.12); }
+.re-tray-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
 .re-tray-title { display: flex; align-items: center; gap: 8px; color: var(--ink-2); }
 .re-tray-title .icon { color: var(--good-text); }
 .re-chips { display: flex; gap: 10px; margin: 0 -14px; padding: 8px 14px 6px; overflow-x: auto; }
@@ -869,7 +872,6 @@ dialog::backdrop { background: rgba(10, 10, 10, 0.5); }
 .cd-panels { margin: 10px 0 0 -42px; }
 .cd-panels th, .cd-panels td { padding: 8px; }
 .cd-panels tbody th { line-height: 1.25; }
-.cd-panel-name { display: block; }
 .cd-serial { display: block; color: var(--ink-2); font-size: 0.8rem; font-weight: 400; }
 .cd-older { color: var(--warning-edge); }
 .cd-stopped { padding: 10px 0 2px; color: var(--ink-2); border-top: 1px solid var(--hair); }
@@ -936,6 +938,7 @@ dialog::backdrop { background: rgba(10, 10, 10, 0.5); }
 .set-card :is(.re-fields, .cd-readings) { margin: 14px 0 0; }
 .set-problem { color: var(--critical); font-weight: 600; font-size: 0.95rem; }
 .set-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-top: 16px; }
+.set-actions [role="status"] { white-space: pre-line; }
 .set-form :disabled { opacity: 0.65; cursor: default; }
 #settings-note { margin-top: 16px; }
 

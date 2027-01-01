@@ -5,6 +5,7 @@ from __future__ import annotations
 import bisect
 import logging
 import sqlite3
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from zoneinfo import ZoneInfo
 
@@ -257,8 +258,8 @@ def producing_since(conn: sqlite3.Connection, now_ts: int, tz: ZoneInfo) -> int 
     return since
 
 
-def panel_numbers(conn: sqlite3.Connection) -> dict[str, int]:
-    """A stable number from 1 for each serial on the roof now, in the order they were first seen.
+def panel_numbers(conn: sqlite3.Connection, order: Iterable[str] = ()) -> dict[str, int]:
+    """A stable number from 1 for each serial on the roof now: first those in ``order``, then by first seen.
 
     A replaced microinverter reports under a new serial. A serial first seen after another's last report,
     once that one has been silent for ``PANEL_REPLACED_SILENT_SECONDS``, takes over its number, and the old
@@ -268,16 +269,19 @@ def panel_numbers(conn: sqlite3.Connection) -> dict[str, int]:
     rows = conn.execute("SELECT sn, first_seen, last_seen FROM panels ORDER BY first_seen, sn").fetchall()
     newest = max((row["last_seen"] for row in rows), default=0)
     holders: dict[int, sqlite3.Row] = {}
+    places: dict[str, int] = {}
     for row in rows:
         replaced = [
-            number
-            for number, held in holders.items()
+            place
+            for place, held in holders.items()
             if held["last_seen"] < row["first_seen"]
             and newest - held["last_seen"] > PANEL_REPLACED_SILENT_SECONDS
         ]
-        number = max(replaced, key=lambda n: holders[n]["last_seen"]) if replaced else len(holders) + 1
-        holders[number] = row
-    return {row["sn"]: number for number, row in holders.items()}
+        place = max(replaced, key=lambda p: holders[p]["last_seen"]) if replaced else len(holders)
+        holders[place] = row
+        places[row["sn"]] = place
+    ordered = dict.fromkeys([*(places[sn] for sn in order if sn in places), *holders])
+    return {holders[place]["sn"]: number for number, place in enumerate(ordered, 1)}
 
 
 def safe_money(compute):

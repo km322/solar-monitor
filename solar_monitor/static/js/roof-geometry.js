@@ -87,6 +87,13 @@ export function gridStep(section, { right, down }) {
   return Math.abs(col) >= Math.abs(row) ? { row: 0, col: Math.sign(col) } : { row: Math.sign(row), col: 0 };
 }
 
+/** The signs to sort rows and columns by, for panels in the order one reads them on the drawing: from the top left. */
+export function readingSigns(section) {
+  const turn = radians(turnOf(section));
+  const sign = (value) => (value > -EPSILON ? 1 : -1);
+  return { row: sign(Math.cos(turn) - Math.sin(turn)), col: sign(Math.cos(turn) + Math.sin(turn)) };
+}
+
 /** The section with other cells, counted from row and column 0, while everything stays where it is on the roof. */
 export function withCells(section, cells) {
   if (!cells.length) return { ...section, cells };

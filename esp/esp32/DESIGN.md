@@ -431,8 +431,8 @@ Members come in Python's order, with `", "` and `": "`.
 **The SD card** is on only when its pins are in the settings. Pins that the flash or the BOOT button uses are refused on
 the setup page and ignored at the start: driving those would keep the board from starting.
 
-**The roof drawing** (`roof.hpp`, `RoofFlash`) says where each panel is on the roof. The page makes, reads and draws it;
-the board only checks it and keeps it.
+**The roof drawing** (`roof.hpp`, `RoofFlash`) says where each panel is on the roof, and can have the order of their
+numbers. The page makes, reads and draws it; the board checks it, keeps it and takes only the numbers from it.
 
 - `check_roof()` accepts exactly what `solar_monitor/roof.py` does, and the text is stored as it came, so both servers
   send back the same bytes. It goes through the text once, without copying: names and serials are compared where they
@@ -578,5 +578,5 @@ differ, it checks for the board's own.
 16. **Full rings**: 13 years of days; the first day moves on, answers stay right; how far back days can be replayed.
 17. **Settings**: another time zone (no hour counted twice), another PVS address, sign-in on.
 18. **Web**: every status code and header of `tests/test_web.py` and `test_auth.py` that applies; no method at any address
-    writes to the flash. Roof drawings: the same valid and invalid ones to both, 3,000 more changed at random, kept
-    over a restart, and the only thing that is written.
+    writes to the flash. Roof drawings: the same valid and invalid ones to both, the panel numbers they give, 3,000 more
+    changed at random, kept over a restart, and the only thing that is written.

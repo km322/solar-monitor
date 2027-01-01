@@ -120,7 +120,7 @@ function panelTable(item, nowTs) {
   const cell = (text, className = "") => el("td", { className, text });
   const rows = item.rows.map((row) =>
     el("tr", {}, [
-      el("th", { scope: "row" }, [el("span", { className: "cd-panel-name", text: `Panel ${row.number}` }), el("span", { className: "cd-serial", text: row.serial })]),
+      el("th", { scope: "row" }, row.serial),
       cell(wattsText(row.watts)),
       cell(isNum(row.last_report) ? `${fmtSince(row.last_report, nowTs)}${row.older ? " (older)" : ""}` : "--", row.older ? "cd-older" : ""),
       cell(isNum(row.temp_c) ? `${Math.round(row.temp_c)} °C` : "--"),

@@ -82,9 +82,9 @@ void test_everything_works() {
                        R"~({"kind": "ok", "text": "Numbers add up (solar + grid = home usage)"}])~");
     expect_has(answer, "Consumption meter PVS6M00000001c (home usage and grid can be shown)");
     expect_has(answer, R"~([{"kind": "ok", "text": "2 panels reporting (latest reading 2026-11-12 02:45)"}, {"kind": )~"
-                       R"~("panels", "rows": [{"number": 1, "serial": "E00000000000001", "watts": 381.52, )~"
+                       R"~("panels", "rows": [{"serial": "E00000000000001", "watts": 381.52, )~"
                        R"~("lifetime_kwh": 5279.367676, "temp_c": 56.0, "last_report": 1794476700, "older": false}, )~"
-                       R"~({"number": 2, )~");
+                       R"~({"serial": "E00000000000002", )~");
     expect_has(answer, R"~("older": false}], "total_w": 764.66}]}], "ran_at": 1794476746, )~"
                        R"~("practice": false, "failures": 0, "warnings": 0, "finished": true, "tips": [], "logger": )~"
                        R"~({"running": true, "address": "192.168.1.50", "failures_in_a_row": 0, "polls": )~"

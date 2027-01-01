@@ -18,9 +18,10 @@ The app never changes anything on the solar equipment. The code enforces this, a
 - It reads the database over a read-only connection. The optional PG&E check also signs in to pge.com and saves PG&E's hourly data.
 - It can change three things: the drawing of your roof, in a file of its own; the settings in `.env` that are no secrets; and which version of Solar Monitor runs.
 - The **Settings** screen has a fixed list of variables that it may show and change, in `settings_page.py`. Passwords, sign-ins and the PVS's serial number are not on it: a request can neither read nor change them.
+- A [bill](money.md#turn-it-on) is read on this computer, in memory. The app keeps and logs nothing of it, and only its plan details and year-to-date numbers go back to the page.
 - **Check for updates** looks up this project's newest release on GitHub, and **Update** installs it. Nothing else contacts GitHub. A request can only say yes to the release that was found; nothing in it can choose what is installed.
 - [Email alerts](settings.md#email-alerts) are off until you set them up. They go only to Gmail's server, over an encrypted connection.
-- It accepts `POST` only for signing in and out, the connection test, the PG&E pull and its code, the roof drawing, the settings and a test email, and finding and installing an update, and never from another website. Other writes get `501 Not Implemented`.
+- It accepts `POST` only for signing in and out, the connection test, the PG&E pull and its code, the roof drawing, the settings, a bill and a test email, and finding and installing an update, and never from another website. Other writes get `501 Not Implemented`.
 - It answers only to an IP address, `localhost` or a `.local` name. Other names get `421 Misdirected Request` and a page with the right address, so a web page elsewhere can't read the dashboard through a look-alike domain.
 - It uses plain HTTP. Keep it on your home network, and don't open it to the internet.
 
@@ -34,7 +35,7 @@ Everything stays on your computer. Git ignores all of these:
 | `data/solar.db` | The history. The PVS's raw answers are kept for 30 days, so that readings can be worked out again if a firmware update changes their meaning. |
 | `data/solar.before-update.db` | A copy of the history from just before the last update |
 | `data/update.json` | Which update ran last, and how it ended |
-| `data/roof.json` | The roof drawing |
+| `data/roof.json` | The roof drawing and the panels' numbers |
 | `data/solar.pge-login.json` | PG&E's sign-in token |
 | `data/dashboard.key` | The key that signs the dashboard's sign-in cookies |
 | `logs/` | The log, in files of up to 5 MB, with 3 old ones kept |
@@ -71,6 +72,7 @@ The last command needs Node.js 22 or newer. The Python tests that run the page's
 | `live.py` | The live numbers on Home |
 | `alerts.py`, `settings_page.py` | The emails about outages and stopped panels; the Settings screen's side of `.env` |
 | `energy.py`, `billing.py`, `tariffs/pge/` | Energy from the counters; money estimates; PG&E's rates |
+| `bill.py`, `pdf.py` | The plan details on a PG&E bill; the text of its PDF |
 | `pge.py`, `pge_sync.py`, `outage_fill.py` | The PG&E sign-in and download; the pulls; sharing an outage over its hours |
 | `api/` | The dashboard's answers, one module per screen; `past.py` keeps what the older readings add up to, so that no answer adds them up again |
 | `web.py`, `auth.py`, `roof.py` | The web server; the sign-in; the roof drawing |
@@ -111,4 +113,3 @@ The button replaces only the code, so the release notes must say what else there
 - Easy setup for any PVS owner, and a safe way to open the dashboard away from home
 - SMS notifications
 - An MCP server, so that AI agents can answer questions about the solar data
-- Reading the plan details from an uploaded PG&E bill

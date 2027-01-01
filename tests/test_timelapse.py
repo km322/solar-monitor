@@ -59,8 +59,8 @@ class FrameTests(DatabaseTestCase):
         """Store one reading of each panel: ``A=(kW, lifetime kWh)``."""
         self.poll(ts, pv_kw=1, load_kw=1, pv_en=100, load_en=50, net_en=0, panels=panels)
 
-    def timelapse(self, day=DAY, now_ts=NOON):
-        return api.timelapse(self.conn, day, LA, now_ts)
+    def timelapse(self, day=DAY, now_ts=NOON, order=()):
+        return api.timelapse(self.conn, day, LA, now_ts, order)
 
     def today_kwh(self, now_ts=NOON):
         return {panel["sn"]: panel["today_kwh"] for panel in api.panels(self.conn, LA, now_ts)["panels"]}
@@ -217,6 +217,9 @@ class FrameTests(DatabaseTestCase):
         self.read(NOON, B=(0.3, 202.02), Z=(0.2, 1.01))
         data = self.timelapse()
         self.assertEqual(data["panels"], [{"sn": "Z", "number": 1}, {"sn": "B", "number": 2}])
+        numbered = self.timelapse(order=["B"])
+        self.assertEqual(numbered["panels"], [{"sn": "B", "number": 1}, {"sn": "Z", "number": 2}])
+        self.assertEqual(column(numbered, "Z", "energy_kwh"), column(data, "Z", "energy_kwh"))
         self.assertEqual(column(data, "Z", "energy_kwh"), [None, 0.01])
         before = self.timelapse(DAY - timedelta(days=3))
         self.assertEqual(

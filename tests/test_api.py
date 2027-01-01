@@ -777,6 +777,11 @@ class PanelStatusTests(DatabaseTestCase):
         self.assertEqual({p["sn"]: p["number"] for p in result["panels"]}, {"A": 1, "B": 2, "D": 3})
         self.assertEqual({p["status"] for p in result["panels"]}, {"green"})
         self.assertEqual(scales.system_floor_kwh(self.conn, "day"), 3 * scales.PANEL_RATED_KW)
+        for order in (["C", "A"], ["D", "A"], ["gone", "C", "D", "A"]):
+            result = api.panels(self.conn, LA, later, order)
+            self.assertEqual(
+                {p["sn"]: p["number"] for p in result["panels"]}, {"D": 1, "A": 2, "B": 3}, order
+            )
 
     def test_a_replacement_takes_the_number_of_the_panel_it_replaced_not_a_long_dead_one(self):
         dead_from = NOON - 3 * 86400

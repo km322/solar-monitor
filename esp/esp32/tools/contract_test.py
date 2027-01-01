@@ -1019,6 +1019,11 @@ def roof_body(*sections: dict, **changes: object) -> str:
     return json.dumps({"layout": layout}, ensure_ascii=False)
 
 
+def numbered_roof(numbers: object) -> str:
+    """A POST /api/roof with the order of the panels' numbers."""
+    return json.dumps({"layout": {"sections": [roof_section()], "numbers": numbers}})
+
+
 VALID_ROOFS = (
     NO_ROOF,
     ' {"layout"\r: { "sections" : [ ] } } ',
@@ -1033,6 +1038,9 @@ VALID_ROOFS = (
     ),
     *(roof_body(panel={"sn": "a-Z0" * 8, "row": row, "col": 63}) for row in (0, 0.5, 62.5)),
     roof_body().replace('"sn"', r'"\u0073n"'),
+    *(numbered_roof(numbers) for numbers in ([], ["E00000000000002"], ["gone", "E00000000000002", "x"])),
+    numbered_roof([f"E{number}" for number in range(64)]),
+    numbered_roof(["X", "E00000000000001"]).replace("X", r"\u004500000000000002"),
 )
 INVALID_ROOFS = (
     *("", "null", "[]", "{}", "layout=1", NO_ROOF + "}", NO_ROOF[:-1], "\ufeff" + NO_ROOF, "[" * 8192),
@@ -1067,6 +1075,8 @@ INVALID_ROOFS = (
         for place in ("row", "col")
         for value in (-0.5, 0.25, 63.5, 64, "1", None)
     ),
+    *(numbered_roof(numbers) for numbers in (None, {}, "A", [1], [None], [""], ["a b"], ["A", "A"])),
+    numbered_roof([f"E{number}" for number in range(65)]),
     *(roof_body(color="red"), roof_body(panel={"z": 1}), roof_body(cells=None), roof_body(cells=[[]])),
     roof_body().replace('"tilt": 20, ', ""),
     roof_body().replace('"tilt": 20', '"tilt": 20, "tilt": 20'),
@@ -1267,6 +1277,10 @@ def roof_layouts(login: tuple[str, str] | None) -> Problems:
     case.expect(pair.ask("GET", "/api/roof")[1][2], roof_body(), "after a restart")
     for body in VALID_ROOFS:
         post(body, 200, "valid")
+        for path in ("/api/panels", "/api/timelapse"):
+            (_, _, answer), _ = pair.ask("GET", path)
+            numbers = {panel["sn"]: panel["number"] for panel in json.loads(answer)["panels"]}
+    case.expect(numbers, {"E00000000000002": 1, "E00000000000001": 2}, "the numbers of the last roof")
     for body in INVALID_ROOFS:
         post(body, 400, "invalid")
     return pair.finish()
