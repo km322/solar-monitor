@@ -454,7 +454,9 @@ Nothing grows with the length of the history or a reply, and solar_core allocate
 `/api/panels/<sn>` and the seven-day average need two passes over the same records (first the peak or the
 count, then the values) where JSON puts a sum before its parts. That is cheaper than a buffer.
 
-FLASHLINE
+**Flash.** The app is about 1,229 KB (esp32), 1,224 (esp32s3), 1,292 (esp32c3) and 1,382 KB (esp32c6) of 1,472. About
+90 of them are for the SD card, 40 for the check against PG&E and 25 for the display. What doesn't fit there cannot be
+installed by the button.
 
 ## 4. Numbers as Python prints them
 
