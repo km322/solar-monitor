@@ -18,7 +18,7 @@ Memory memory();
 void start();
 
 /// Restarts the board once `healthy` has answered false for `seconds` in a row. It is asked every
-/// 30 seconds on the timer task, so it must return at once. At most 4 of these.
+/// 30 seconds on the timer task, so it must return at once. At most 5 of these.
 void require(const char* what, bool (*healthy)(), uint32_t seconds);
 
 }

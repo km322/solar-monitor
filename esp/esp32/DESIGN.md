@@ -9,11 +9,11 @@ computer. The headers in `include/solar/` are the contract; this file says why t
 the practice PVS. The Wi-Fi, the setup network with its DNS server, the scan for Wi-Fi names and the BOOT button
 have only been compiled for a chip, because the emulator has none of them.
 
-Left out on the board: money, the PG&E check and its outage fill, battery values, updates over the air.
+Left out on the board: money, the PG&E check and its outage fill, battery values.
 
 | Task | Does | Stack | Lock |
 | --- | --- | --- | --- |
-| PVS task (`PvsWorker`) | polls, live readings, search, connection test: one PVS connection at a time | 10 KB | only while storing |
+| PVS task (`PvsWorker`) | polls, live readings, search, connection test, updates: one secure connection at a time | 10 KB | only while storing |
 | Web server task (`Dashboard`) | every answer, one after the other | 10 KB | for an answer, 20 s at most; for CSV a day at a time, for a replay a frame |
 | Card task (`CardCopy`), only with an SD card | copies what the card lacks, every 10 s | 6 KB | for a reading, or a frame of a replay |
 | Watch (timer) | restarts the board when it can't go on by itself | | none |
@@ -379,9 +379,10 @@ browsers loading at once is more than the board serves well: one of 600 requests
 | --- | --- |
 | `HistoryStore`, with 10.1 KB of `EnergyEngine` and 9.8 KB of scratch records | 27,568 |
 | `Readings`, what one poll gathers | 7,224 |
-| `Dashboard` with 5.0 KB for a replay, `Sessions`, `RoofFlash`, the buffer for bodies | 15,241 |
+| `Dashboard` with 5.0 KB for a replay, `Sessions`, `RoofFlash`, the buffer for bodies | 15,245 |
+| `Updater`, mostly the address it asks for | 2,116 |
 | `PvsClient`, `Logger`, `LiveFeed`, `PvsWorker`, `VarsParser`, `Settings` and the rest | 1,590 |
-| **All** | **51,623** |
+| **All** | **53,743** |
 
 Each browser connection may hold 2,880 bytes that are on their way (`CONFIG_LWIP_TCP_SND_BUF_DEFAULT`), half of
 ESP-IDF's default. The finished firmware has Ethernet in the emulator; with a full history and 4 browsers that loaded
@@ -393,6 +394,13 @@ browsers the lowest was 99,764 bytes, and 117,068 without it in the same test. L
 under the 60 that should stay free (section 8), so a real board with a card and slow phones is the first thing to watch.
 The card task had 2,600 of its 6,144 bytes left.
 
+**An update** takes about 33 KB more than a poll, because a website may send a file in pieces of 16 KB. The lowest in the
+emulator was 100,620 bytes with one browser and 82,536 with 4 that loaded pages without a pause. Less the 57 KB for
+Wi-Fi, that is 25 KB, and a card takes 17 of them: also something to watch on a real board. No allocation failed. If one
+does, the update stops, nothing has changed, and the button can be pressed again. One browser got its answers within 0.4
+to 0.9 s meanwhile, and 3.8 s at the most. With 4 at once some requests took over 30 s in the emulator.
+Those numbers are with the pretend GitHub of `tools/update_test.py`. The real one and its file server left 120,576 bytes.
+
 Nothing grows with the length of the history or a reply, and solar_core allocates nothing. **Stack** is what to watch:
 
 - The web task had 3,908 (esp32), 3,692 (esp32s3) and 4,312 (esp32c3) of its 10,240 bytes left after `web_test.py`, with
@@ -401,14 +409,15 @@ Nothing grows with the length of the history or a reply, and solar_core allocate
   the chosen numbers from the roof drawing: `RoofReader` writes them into its caller's list instead of keeping its own.
   A replay keeps its 80 bytes for each panel in the `Dashboard`. The card task has no drawing, so it never reads one.
 - No function there keeps a `ReadingRecord` (2.7 KB) or `DayRecord` (1.6 KB) of its own: use the store's.
-- The PVS task had 2,564 (esp32), 2,836 (esp32s3) and 2,444 (esp32c3) of its 10,240 bytes left after connection
-  tests, which take the most; with polls only, 4,180 (esp32).
+- The PVS task had 2,204 of its 10,240 bytes left on the esp32 after connection tests, which take the most; 3,668 after
+  updates, and 3,732 with polls only. The esp32s3 and esp32c3 had 2,836 and 2,444 in an older version, when the esp32 had
+  2,564.
 
 `/api/panels/<sn>` and the seven-day average need two passes over the same records (first the peak or the
 count, then the values) where JSON puts a sum before its parts. That is cheaper than a buffer.
 
-**Flash.** The app is about 1,173 KB (esp32), 1,170 (esp32s3), 1,238 (esp32c3) and 1,326 KB (esp32c6) of 1,472. About 90 of
-them are for the SD card.
+**Flash.** The app is about 1,166 KB (esp32), 1,163 (esp32s3), 1,226 (esp32c3) and 1,313 KB (esp32c6) of 1,472. About
+90 of them are for the SD card. What doesn't fit there cannot be installed by the button.
 
 ## 4. Numbers as Python prints them
 
@@ -502,6 +511,7 @@ numbers. The page makes, reads and draws it; the board checks it, keeps it and t
 | the largest free block of memory is below 20 KB | 5 minutes |
 | the web server's task does nothing at all | 3 minutes |
 | a step of the PVS task hangs (the chip's own watchdog; `Transport` feeds it at each network step) | 1 minute |
+| a new version has not proved itself | 4 minutes after its start |
 
 **Web server.** 11 browser connections and 9 other sockets, of which the search for the PVS uses up to 4 at a time.
 Every answer closes its connection, and one that was never used is closed after 10 s: browsers open some in advance,
@@ -527,12 +537,56 @@ internet time, 4 for the PVS.
 
 **Logs** never show a password or a whole serial number (`masked_serial`).
 
+### Updates
+
+The button works as in the Python app, with the same page, the same `/api/update` and the same words. `Updater`
+decides, `FirmwareSlots` is ESP-IDF's side of it. There are two places for the program, `app0` and `app1`. One runs,
+the other one takes the update, so the old version stays whole until the new one has proved itself.
+
+1. **Check**, only when somebody presses the button: GitHub redirects `/releases/latest` to the page of the newest
+   release, which ends in its version. Drafts are never found.
+2. **Download**, on the PVS task, so polls wait meanwhile; the dashboard goes on. 10 minutes at most. The file is the
+   one for the USB cable. Its partition table must be the same as the board's, since an update can't change that one,
+   and it must have the version that its address says. What lies behind `0x10000` in it goes to the other place as it
+   comes.
+3. **Test.** ESP-IDF checks the program's form, checksum, hash and chip. Only then does it note in `otadata` that the
+   next start tries the other place. Until here, a fault or a power cut has changed nothing.
+4. **Restart**, 3 s later, so that the page sees how far it got.
+5. **Proof.** The new version stays once it has run for 2 minutes, is on the home network, and its web server's task
+   is alive. After 4 minutes without that it restarts. The page waits 5. Any restart before the proof, also by a crash
+   or a power cut, makes the bootloader start the old version again. Neither the PVS nor the internet is needed for
+   the proof, because their faults are not the new version's.
+
+GitHub answers with redirects to another server. The updater follows up to 5, to `https://` only, and `Internet`
+checks the certificate of each. "last" in `/api/update` comes from the other place: an older version there means that
+the update worked, and one that the bootloader gave up means that it did not.
+
+| What goes wrong | Then |
+| --- | --- |
+| no internet, GitHub does not answer, a certificate that is wrong or out of date | nothing has changed, and the page says so |
+| a short file, a wrong bit, another chip or version | the same |
+| another partition table | the same, and the page asks for the USB cable |
+| power cut during the download | the old version runs; press the button again |
+| the new version crashes, or finds no network, within its first minutes | the old version is back |
+| it breaks only later | the USB cable. The history stays |
+
+**What the proof does not see:** a web server that answers every page with an error, and a crash that comes only after
+the proof, such as at the first change of day. And if the power goes in the one millisecond in which the bootloader
+notes that a version is on trial, and that version is also one that crashes, then there is no way back but the USB
+cable.
+
+**Trust.** An update is as safe as the Python app's: HTTPS with a checked certificate, and this project's GitHub
+account. There is no signature. A key that GitHub's own computers use to sign would add nothing, as whoever has the
+account has the key too, and a key that only one person holds would leave every board without updates if it got lost.
+**Immutable releases** must be on in the repository's settings, or a file could be swapped later without a trace.
+
 ### What can change what
 
-- Anyone on the home network, when sign-in is off: read the dashboard, start a connection test, and change the roof
-  drawing. Nothing else: the only POST addresses are `/login`, `/logout`, `/api/check` and `/api/roof`, and none of them
-  writes a setting or the history. Somebody who means harm could wear out the 8 sectors of NVS by saving drawings
-  without end; sign-in prevents that.
+- Anyone on the home network, when sign-in is off: read the dashboard, start a connection test, change the roof drawing,
+  and install the newest release, never another one. Nothing else: the only POST addresses are `/login`, `/logout`,
+  `/api/check`, `/api/roof`, `/api/update/check` and `/api/update/install`, and none of them writes a setting or the
+  history. Somebody who means harm could wear out the 8 sectors of NVS by saving drawings without end; sign-in prevents
+  that.
 - Settings: only with the board in hand (BOOT, or USB), and on its own network. Whoever is in range at that
   moment and knows the password from the manual could fill in the form first.
 - A device on the home network that means harm can keep the web server busy with requests that never end, 20 s for each.
@@ -550,9 +604,12 @@ internet time, 4 for the PVS.
 `build.sh` runs ESP-IDF v6.1.1 in Docker. The repository is mounted read-only; a build writes only `dist/`,
 `managed_components/` and its cache volume.
 
-- **One file from address 0** holds the bootloader, the partition table and the app, with the gaps filled. The settings
-  (`nvs`), the crash report and the history come after the app, so an update leaves them alone. That is why the
-  **offsets in `partitions.csv` must never change**.
+- **One file from address 0** holds the bootloader, the partition table and the app, with the gaps filled. It is for the
+  USB cable and for the Update button. The settings (`nvs`), the crash report and the history come after the app, so an
+  update over USB leaves them alone. `otadata` lies in a gap, so after the cable the program that was just written runs.
+- **`partitions.csv` must not change**: an update by button can't change it, and the offsets are where the data is. The
+  two places for the program, 32 KB of settings, 64 KB for a crash report and 992 KB of history fill the 4 MB.
+- **A release** has the four files that GitHub Actions built for its commit. `release.yml` drafts it when the tag comes.
 - ESP-IDF applies `sdkconfig.defaults` only to a new `sdkconfig`. The build keeps a checksum of the defaults and starts
   over when they change, or when the project is in another folder.
 - The one managed component (mDNS) has a pinned version, so ESP-IDF's lock file stays in the build folder: there would
@@ -572,6 +629,8 @@ Why `sdkconfig.defaults` differs from ESP-IDF's own:
 | 2 KB of request headers | phones send the cookies of other pages at the same address |
 | mDNS: one service, no console | only the name is announced |
 | restart after a crash or hang, report in flash | nobody is there to do it |
+| rollback in the bootloader | a new version that doesn't work goes back (section 6) |
+| assertions without their text | 60 KB less on the esp32c6. They still stop the board, and the crash report says where |
 
 The emulator's settings (`sdkconfig.qemu*`) use Ethernet instead of Wi-Fi and add `/probe`, which reports memory. It gets
 16 Ethernet buffers, as it drops frames under load with 4. mDNS must not name the Wi-Fi interfaces: that alone links the
@@ -588,18 +647,20 @@ there `HistoryFlash` maps the partition again each time.
 | `tools/contract_test.py` | every answer against the Python app's (below) |
 | `tools/web_test.py` | a running board against the Python app's web server: every method at every address, headers, host names, files, roof drawings; a request that never ends, connections without a request |
 | `tools/load_test.py` | a running board with several browsers at once |
+| `tools/update_test.py` | the Update button in the emulator, with a pretend GitHub: bad files, a wrong certificate, a version that crashes, one that never proves itself, a power cut before the proof, and one that works |
 
-GitHub Actions runs the first three and builds the firmware for all four chips. The other two need the emulator
-(`./build.sh qemu`) or a board. The number to watch there is the lowest free heap with 4 browsers: 120 KB on the
-emulator's Ethernet, because Wi-Fi takes about 57 KB more and at least 60 KB should stay free.
+GitHub Actions runs the first three and builds the firmware for all four chips. The next two need the emulator
+(`./build.sh qemu`) or a board, and the last one is `./build.sh update-test`. The number to watch in the load test is
+the lowest free heap with 4 browsers: 120 KB on the emulator's Ethernet, because Wi-Fi takes about 57 KB more and at
+least 60 KB should stay free.
 
 **The contract test** makes one history, gives it to the Python app and to `tests/host` (all of solar_core over a
-simulated flash, with the commands that `host.cpp` lists on stdin), asks both for every address at the same moments (every
-period, and the replay of every day), and compares the JSON: same members, same order, same types, kWh and panel watts
-within the rounding that the table in section 1 allows at that place, everything else equal. Roof drawings must come back as the same text. It clears the Python app's
-`api.scales._scale_cache` before each question, because the board works the scales out every time. At the end of each case
-the board restarts and must give every answer again, byte for byte. Where the table in section 1 says that the answers
-differ, it checks for the board's own.
+simulated flash, with the commands that `host.cpp` lists on stdin), asks both for every address at the same moments
+(every period, and the replay of every day), and compares the JSON: same members, same order, same types, kWh and
+panel watts within the rounding that the table in section 1 allows at that place, everything else equal. Roof drawings
+must come back as the same text. It clears the Python app's `api.scales._scale_cache` before each question, because
+the board works the scales out every time. At the end of each case the board restarts and must give every answer
+again, byte for byte. Where the table in section 1 says that the answers differ, it checks for the board's own.
 
 1. **Normal days**: June and December, 20 and 48 panels; every range, previous and next; each hour of one day.
 2. **Night**: resting, no new panel readings, panel values from the evening; sunrise with panels waking one by one.
@@ -628,4 +689,5 @@ differ, it checks for the board's own.
 17. **Settings**: another time zone (no hour counted twice), another PVS address, sign-in on.
 18. **Web**: every status code and header of `tests/test_web.py` and `test_auth.py` that applies; no method at any address
     writes to the flash. Roof drawings: the same valid and invalid ones to both, the panel numbers they give, 3,000 more
-    changed at random, kept over a restart, and the only thing that is written.
+    changed at random, kept over a restart, and the only thing that is written. The Update button: the same status
+    and texts in each of its steps.

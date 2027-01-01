@@ -12,6 +12,10 @@ menu "Solar Monitor"
             select ETH_USE_OPENETH
     endchoice
 
+    config SM_GITHUB
+        string "Where the Update button looks for releases"
+        default "https://github.com/km322/solar-monitor"
+
     config SM_PROBE
         bool "Report memory at /probe (testing only)"
         default n

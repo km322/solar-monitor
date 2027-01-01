@@ -29,7 +29,7 @@ class WebSink : public BodySink {
 };
 
 struct WebRequest {
-    /// "https://host/path?query"
+    /// "https://host/path?query". The sink may change the text that this points to.
     std::string_view url;
     /// Whole lines, each ending in "\r\n", or "".
     std::string_view headers;

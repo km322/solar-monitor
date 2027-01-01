@@ -26,6 +26,7 @@ from contract_test import (
     METHODS,
     ORIGINS,
     VALID_ROOFS,
+    WaitingUpdater,
     request,
     store,
     web,
@@ -170,6 +171,7 @@ def main() -> None:
             login=args.login,
             check=lambda: {},
             live=type("NoLive", (), {"read": lambda _: {"ok": False}})(),
+            update=WaitingUpdater(database),
         )
         threading.Thread(target=python.serve_forever, daemon=True).start()
         servers = Servers(args.board, f"127.0.0.1:{python.server_address[1]}", args.login)

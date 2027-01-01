@@ -1,6 +1,6 @@
 # Solar Monitor on an ESP32
 
-An ESP32 is a tiny computer on a board as big as a matchbox. It costs about $10, runs on a phone charger and uses less than a watt. With this firmware it does the whole job alone: it reads the SunPower PVS every 5 minutes, keeps the history for over ten years and shows the same dashboard at `http://solar-monitor.local`. No other computer has to stay on.
+An ESP32 is a tiny computer on a board as big as a matchbox. It costs about $10, runs on a phone charger and uses less than a watt. With this firmware it does the whole job alone: it reads the SunPower PVS every 5 minutes, keeps the history for years and shows the same dashboard at `http://solar-monitor.local`. No other computer has to stay on.
 
 **This is new.** It was tested with a simulated board and a practice PVS, not yet on a real board at a real house. If you need your numbers for something important, run the [computer version](../../README.md) too.
 
@@ -10,11 +10,19 @@ Compared with the version for a Mac, Windows PC, Linux computer or Docker, the b
 
 - no money estimates, no check against PG&E and no filling of outages from PG&E's data;
 - no battery values;
-- no button for updates, no Settings screen and no emails: you update it over USB;
+- no Settings screen and no emails;
 - only US, Canadian and Mexican time zones that are whole hours from UTC;
 - a history of its own. It starts empty, and one made by the computer version can't be copied to it.
 
-It keeps the energy of every hour, and of every panel on every day, for over ten years (at least eight in the worst case), and single 5-minute readings for one to four weeks. **Replay a day** needs those readings: it goes back about three weeks with 20 panels and 8 days with 48. With an [SD card](#save-everything-on-an-sd-card) the board keeps every reading for good.
+How far back it goes depends on how many panels you have:
+
+| Panels | The energy of every hour, and of every panel on every day | Single 5-minute readings | **Replay a day**, in June |
+| --- | --- | --- | --- |
+| 20 | over 7 years | about 15 days | 11 days back |
+| 48 | over 5 years | about 7 days | 3 days back |
+| 64 | 5 years | about 5 days | 1 day back |
+
+A replay also needs the readings of the 3 days before it, so it goes back less far than they do. In winter, with its short days, both go back a few days more. With an [SD card](#save-everything-on-an-sd-card) the board keeps every reading for good.
 
 ## What to buy
 
@@ -28,17 +36,18 @@ You also need:
 - **A SunPower PVS6** on firmware build 61840 or newer, and its serial number (on its label, or in the SunPower app). It must be on your home's main Wi-Fi, not a guest network. To change that, stand near it and open **Profile > Wi-Fi Settings** in the SunStrong Connect app.
 - **Wi-Fi with 2.4 GHz** where the board will be. Nearly every router has it. The board can't use 5 GHz.
 
-## 1. Make the firmware file
+## 1. Download the firmware file
 
-You do this once for each version. It needs [Docker](https://docs.docker.com/get-docker/) on any Mac or Linux computer; on Windows use the Ubuntu terminal of [WSL](https://learn.microsoft.com/windows/wsl/install) with Docker Desktop. Nothing else gets installed, and the first time takes several minutes.
+Open the [newest release](https://github.com/km322/solar-monitor/releases/latest), and under **Assets** click the file for your board's chip:
 
-```sh
-git clone https://github.com/km322/solar-monitor.git
-cd solar-monitor
-./esp/esp32/build.sh esp32
-```
+| Chip | File |
+| --- | --- |
+| ESP32 | `solar-monitor-esp32.bin` |
+| ESP32-S3 | `solar-monitor-esp32s3.bin` |
+| ESP32-C3 | `solar-monitor-esp32c3.bin` |
+| ESP32-C6 | `solar-monitor-esp32c6.bin` |
 
-For another chip write `esp32s3`, `esp32c3` or `esp32c6` instead of `esp32`. The file is then in `esp/esp32/dist`, for example `solar-monitor-esp32.bin`. You can copy it to another computer for the next step.
+The chip's name is usually printed on the silver box on the board. If not, the next step tells you which one it is.
 
 ## 2. Put it on the board
 
@@ -69,7 +78,7 @@ Then, on every system:
    ```sh
    esptool flash-id
    ```
-3. Go to the folder with the firmware file and write it to the board. The `0` is where it starts:
+3. Go to the folder with the firmware file, such as `cd Downloads`, and write it to the board. The `0` is where it starts:
    ```sh
    esptool write-flash 0 solar-monitor-esp32.bin
    ```
@@ -78,7 +87,7 @@ If that doesn't work:
 
 - **No board is found:** try another USB cable first. On Windows, look in Device Manager: a device with a warning sign needs the driver of its USB chip, usually [CP210x](https://www.silabs.com/developer-tools/usb-to-uart-bridge-vcp-drivers) or [CH340](https://www.wch-ic.com/downloads/CH341SER_EXE.html).
 - **It says "Connecting..." and gives up:** hold the BOOT button, start the command again, and let go when it prints the chip.
-- **It says that this is another chip:** make the file for the chip that `esptool flash-id` printed.
+- **It says that this is another chip:** download the file for the chip that `esptool flash-id` printed.
 
 ## 3. Set it up with your phone
 
@@ -126,32 +135,47 @@ In the folder `solar` on the card are:
 
 A day takes about 0.4 MB with 20 panels and 0.8 MB with 48, so 32 GB last for over a hundred years.
 
-**You can take the card out** to copy its files, best with the board unplugged. The board goes on without it, and later adds what the card missed, as far back as its own memory has single readings (one to four weeks). A new, empty card gets those too.
+**You can take the card out** to copy its files, best with the board unplugged. The board goes on without it, and later adds what the card missed, as far back as its own memory has [single readings](#what-it-leaves-out). A new, empty card gets those too.
 
-## Update without losing history
+## Update
 
-1. [Make the new file](#1-make-the-firmware-file): run `git pull` in the `solar-monitor` folder, then `./esp/esp32/build.sh` as before.
-2. [Make a backup](#back-up-the-history).
-3. Write the new file with the same command as the first time:
+Press **Check for updates** at the bottom of the dashboard. If there is a newer version, press **Update**. The board downloads it from this project's releases on GitHub, checks the whole file and restarts with it. That takes a few minutes. The settings, the roof drawing and the history stay.
+
+If the new version doesn't work, the old one comes back by itself. The new one stays once it has run for 2 minutes with your Wi-Fi and the dashboard working. If that takes over 4 minutes, or the board restarts before, the old one runs again. So leave the board plugged in right after an update.
+
+The board asks GitHub only when somebody presses the button. Without a username and password, anyone on your home network can press it.
+
+### With the USB cable
+
+A board with version 0.11.3 or older has no button yet, so it needs the cable one more time. Later you need it only if the page says so.
+
+1. [Make a backup](#back-up-the-history). For version 0.11.3 or older, write `0x268000` instead of `0xF8000` there.
+2. [Download the new file](#1-download-the-firmware-file).
+3. Write it with the same command as the first time:
    ```sh
    esptool write-flash 0 solar-monitor-esp32.bin
    ```
 
-The settings, the roof drawing and the history are behind the program and stay as they are. **Never use `erase-flash` or the `--erase-all` option for an update:** they delete everything.
+The settings, the roof drawing and the history stay too. **Never use `erase-flash` or the `--erase-all` option for an update:** they delete everything.
+
+Up to version 0.11.3 there was more room for the history. On a board from that time the energy of every hour and day stays, but the oldest single readings go, so **Replay a day** goes back less far than before.
 
 ## Back up the history
 
 **A complete copy** needs the USB cable. Copy the numbers exactly:
 
 ```sh
-esptool read-flash 0x198000 0x268000 history.bin
+esptool read-flash 0x198000 0xF8000 history.bin
 ```
 
-To put it back, on this or on a new board that has the firmware:
+To put it back, on this or on a new board, write [the firmware](#1-download-the-firmware-file) first and then the backup:
 
 ```sh
+esptool write-flash 0 solar-monitor-esp32.bin
 esptool write-flash 0x198000 history.bin
 ```
+
+Don't leave out the first line: a backup from version 0.11.3 or older could overwrite the program that is running.
 
 The file has your energy history, the panels' serial numbers and the PVS's address, but no passwords. It fits every board, whatever its chip. The drawing of your roof is not in it: in its editor, press **Use a file**, then **Download the roof** for a file of that. It leaves out the panels' numbers and where the sections are on the drawing.
 
@@ -170,13 +194,14 @@ esptool erase-flash
 
 ## Safety
 
-- The board only reads from the PVS. It can't change anything on it. On the board, the dashboard can change only the drawing of where the panels are on your roof. The settings take the BOOT button or the USB cable.
+- The board only reads from the PVS. It can't change anything on it. On the board, the dashboard can change only the drawing of where the panels are on your roof, and install the newest version of this project. The settings take the BOOT button or the USB cable.
 - It checks the serial number each time before it sends the PVS's password.
 - Keep it on your home network. Don't open it to the internet: the dashboard has no encryption.
 
 ## For developers
 
-- `./esp/esp32/build.sh qemu` runs the firmware in an emulator with a practice PVS. `./esp/esp32/build.sh --help` lists the rest.
+- `./esp/esp32/build.sh esp32` makes the firmware file yourself, in `esp/esp32/dist`. It needs only [Docker](https://docs.docker.com/get-docker/), and on Windows the Ubuntu terminal of [WSL](https://learn.microsoft.com/windows/wsl/install). The first time takes several minutes.
+- `./esp/esp32/build.sh qemu` runs the firmware in an emulator with a practice PVS, and `./esp/esp32/build.sh update-test` tries the Update button there. `./esp/esp32/build.sh --help` lists the rest.
 - [DESIGN.md](DESIGN.md) says how it works and why.
 - `make -C esp/esp32/components/solar_core -j test host headers` runs the tests on your computer and builds what the next two need.
 - `python3 esp/esp32/tools/contract_test.py` compares every answer with the computer version's, and `compare_energy.py` the energy of many made-up histories.

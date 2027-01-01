@@ -25,7 +25,7 @@ struct Rule {
     uint32_t checks;
     uint32_t failed;
 };
-Rule g_rules[4];
+Rule g_rules[5];
 std::atomic<size_t> g_rule_count = 0;
 std::atomic<uint32_t> g_failed_allocations = 0;
 

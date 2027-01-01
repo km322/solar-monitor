@@ -8,6 +8,7 @@
 #include "solar/roof.hpp"
 #include "solar/sign_in.hpp"
 #include "solar/timelapse.hpp"
+#include "solar/update.hpp"
 
 namespace solar {
 
@@ -25,7 +26,7 @@ struct DashboardSettings {
 class Dashboard {
    public:
     Dashboard(const HistoryReader& history, const Logger& logger, LiveFeed& live, const Clock& clock, Lock& lock,
-              const Sessions& sessions, const DashboardSettings& settings, RoofStore& roof)
+              const Sessions& sessions, const DashboardSettings& settings, RoofStore& roof, Updater& updater)
         : history_(history),
           logger_(logger),
           live_(live),
@@ -33,16 +34,20 @@ class Dashboard {
           lock_(lock),
           sessions_(sessions),
           settings_(settings),
-          roof_(roof) {}
+          roof_(roof),
+          updater_(updater) {}
 
-    /// kRunCheck: nothing has been sent yet, and the caller must have run_check() answer.
-    enum class Next : uint8_t { kDone, kRunCheck };
+    /// Except with kDone, nothing has been sent yet, and the PVS task must answer: with run_check(), or with the updater's
+    /// status after its check().
+    enum class Next : uint8_t { kDone, kRunCheck, kFindUpdate };
     Next answer(const Request& request, Response& response);
 
    private:
     void answer_get(const Request& request, std::string_view path, Response& response);
     Next answer_post(const Request& request, std::string_view path, Response& response);
     void answer_api(const Request& request, std::string_view path, Response& response);
+    void install_update(const Request& request, Response& response);
+    void send_update(Response& response) const;
     void sign_in(const Request& request, Response& response);
     void save_roof(const Request& request, Response& response);
     void send_signin_page(Response& response, int status, std::string_view error, std::string_view username,
@@ -62,6 +67,7 @@ class Dashboard {
     const Sessions& sessions_;
     const DashboardSettings& settings_;
     RoofStore& roof_;
+    Updater& updater_;
     Throttle throttle_;
     Timelapse::Panel replayed_[kMaxPanels];
 };

@@ -17,6 +17,7 @@ Build the ESP32 firmware, or try it in an emulator, with nothing installed but D
                     are when a board is updated over USB
       --detach      run in the background: "docker logs -f solar-monitor-qemu-<port>" shows the
                     board's log, "docker stop solar-monitor-qemu-<port>" stops it
+  ./build.sh update-test            try the Update button in QEMU with a pretend GitHub (esp32 only)
   ./build.sh size [chip]            what takes up flash and RAM
   ./build.sh clean                  throw away the build cache
 
@@ -32,7 +33,7 @@ repo="$(dirname "$(dirname "$here")")"
 
 command="build"
 case "${1:-}" in
-    build|qemu|size|clean) command="$1"; shift ;;
+    build|qemu|update-test|size|clean) command="$1"; shift ;;
     -h|--help|help) usage; exit 0 ;;
 esac
 chips=(esp32)
@@ -44,6 +45,7 @@ case "${1:-}" in
 esac
 [ "$command" = build ] || [ "${#chips[@]}" = 1 ] || fail "'$command' takes one chip"
 [ "$command ${chips[0]}" != "qemu esp32c6" ] || fail "QEMU has no esp32c6; try esp32, esp32s3 or esp32c3"
+[ "$command" != update-test ] || [ "${chips[0]}" = esp32 ] || fail "'update-test' is only for the esp32"
 
 port=18080
 panels=48
@@ -75,7 +77,7 @@ in_docker() {
 }
 
 case "$command" in
-    build|size)
+    build|size|update-test)
         in_docker "$image" /work/esp/esp32/tools/in_docker.sh "$command" "${chips[@]}"
         ;;
     qemu)

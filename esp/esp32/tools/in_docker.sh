@@ -56,4 +56,8 @@ case "$command" in
         exec idf.py -C "$project" -B "$build" "-DSDKCONFIG=$build/sdkconfig" qemu --flash-file "$flash" \
             --qemu-extra-args "-nic user,model=open_eth,hostfwd=tcp::8080-:80$card"
         ;;
+    update-test)
+        python3 "$project/tools/update_test.py" "/cache/build/$chip-update-test"
+        chown -R "$OWNER" "$project/managed_components"
+        ;;
 esac

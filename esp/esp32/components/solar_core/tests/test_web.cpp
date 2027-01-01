@@ -3,6 +3,7 @@
 #include "fake_card.hpp"
 #include "fake_history.hpp"
 #include "fake_pvs.hpp"
+#include "fake_release.hpp"
 #include "fake_response.hpp"
 #include "fake_roof.hpp"
 #include "fake_store.hpp"
@@ -33,7 +34,10 @@ struct Site {
                                       solar::TimeZone::find("America/Los_Angeles"), "1.2.3",
                                       "http://solar-monitor.local"};
     FakeRoof roof;
-    Dashboard dashboard{history, logger, live, clock, lock, sessions, settings, roof};
+    FakeInternet internet{clock, lock};
+    FakeSlots slots;
+    solar::Updater updater{internet, slots, clock, lock, kFirmware};
+    Dashboard dashboard{history, logger, live, clock, lock, sessions, settings, roof, updater};
     std::string cookies;
 
     /// The browser sends it back from now on.
@@ -88,7 +92,7 @@ void test_unset_clock() {
     EXPECT(site.get("/api/nothing").status == 404);
     EXPECT(site.get("/").status == 200);
     EXPECT(site.get("/api/session").body ==
-           R"({"check": true, "pge": false, "live": true, "update": false, "settings": false, "version": "1.2.3"})");
+           R"({"check": true, "pge": false, "live": true, "update": true, "settings": false, "version": "1.2.3"})");
     FakeResponse response;
     EXPECT(site.ask(response, Method::kPost, "/api/check") == Dashboard::Next::kRunCheck);
 }
@@ -102,6 +106,29 @@ void test_connection_test_is_left_to_the_caller() {
     site.sessions.begin("family", "sun shine 42", {1});
     EXPECT(site.ask(response, Method::kPost, "/api/check") == Dashboard::Next::kDone);
     EXPECT(response.status == 401);
+}
+
+void test_update_button() {
+    Site site;
+    site.internet.release("");
+    const auto press = [&site](const char* path, const char* form = "") {
+        FakeResponse response;
+        return std::pair(site.ask(response, Method::kPost, path, form), response);
+    };
+    auto [next, response] = press("/api/update/check");
+    EXPECT(next == Dashboard::Next::kFindUpdate && response.status == 0);
+    site.updater.check();
+    EXPECT(has(site.get("/api/update").body, R"("latest": "1.3.0", "available": true, "step": null)"));
+    EXPECT(press("/api/update/install").second.status == 409);
+    EXPECT(press("/api/update/install", "version=1.2.9").second.status == 409);
+    EXPECT(press("/api/update/install", "version=1.3.0").second.body == site.get("/api/update").body);
+    EXPECT(has(site.get("/api/update").body, R"("step": "download")"));
+    std::tie(next, response) = press("/api/update/check");
+    EXPECT(next == Dashboard::Next::kDone && response.body == site.get("/api/update").body);
+
+    site.sessions.begin("family", "sun shine 42", {1});
+    EXPECT(site.get("/api/update").status == 401);
+    for (const char* path : {"/api/update/check", "/api/update/install"}) EXPECT(press(path).second.status == 401);
 }
 
 void test_signed_in_page() {
@@ -253,6 +280,7 @@ void test_roof() {
 int main() {
     test_unset_clock();
     test_connection_test_is_left_to_the_caller();
+    test_update_button();
     test_signed_in_page();
     test_wrong_passwords_lock_the_browser_out();
     test_old_cookies_while_the_clock_is_not_set();

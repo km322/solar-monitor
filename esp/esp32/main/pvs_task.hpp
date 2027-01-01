@@ -2,14 +2,15 @@
 
 #include "esp_http_server.h"
 #include "solar/check.hpp"
+#include "solar/web.hpp"
 
-/// The one task that talks to the PVS.
+/// The one task that talks to the PVS and to the internet, so there is never more than one secure connection.
 namespace pvs_task {
 
-/// `worker` and `tools` must outlive the task.
-void start(solar::PvsWorker& worker, const solar::CheckTools& tools);
+/// What it gets must outlive the task.
+void start(solar::PvsWorker& worker, const solar::CheckTools& tools, solar::Updater& updater);
 
-/// Has the connection test answer this request between two polls; false if one is waiting or running already.
-bool check(httpd_req_t* request);
+/// Answers this request between two polls, as `what` says; false if another one is waiting or running already.
+bool check(httpd_req_t* request, solar::Dashboard::Next what);
 
 }

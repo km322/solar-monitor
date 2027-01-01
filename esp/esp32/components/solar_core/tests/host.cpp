@@ -64,6 +64,30 @@ class Pvs final : public solar::Transport, public solar::Scanner {
     const std::string session = R"({"session": "s1"})";
 };
 
+/// GitHub, whose newest release is always newer.
+class GitHub final : public solar::Internet {
+   public:
+    solar::WebReply ask(const solar::WebRequest& request, solar::WebSink& sink) override {
+        const std::string url(request.url);
+        const size_t latest = url.find("latest");
+        if (latest == std::string::npos) return {solar::Outcome::kOk, 200};
+        sink.on_header("Location", url.substr(0, latest) + "tag/v99.0.0");
+        return {solar::Outcome::kOk, 302};
+    }
+};
+
+class NoSlots final : public solar::Slots {
+   public:
+    bool begin() override { return false; }
+    std::string_view table() const override { return ""; }
+    bool write(std::string_view) override { return false; }
+    bool finish() override { return false; }
+    void abort() override {}
+    void restart() override {}
+    std::string_view other_version() const override { return ""; }
+    bool other_failed() const override { return false; }
+};
+
 /// Has every file of the dashboard, but answers without their contents.
 class HostResponse final : public solar::Response {
    public:
@@ -101,7 +125,8 @@ struct Board {
           client(pvs, the_clock),
           logger(client, pvs, pvs, store, the_clock, readings, lock),
           live(lock),
-          dashboard(store, logger, live, the_clock, lock, sessions, dashboard_settings, roof),
+          updater(github, slots, the_clock, lock, {kAppVersion, "esp32", "https://github.com/km322/solar-monitor"}),
+          dashboard(store, logger, live, the_clock, lock, sessions, dashboard_settings, roof, updater),
           tools{client, pvs, pvs, the_clock, logger, store, lock, zone, readings, solar::Host(settings[2]), serial} {
         dashboard_settings = {solar::Text<64>("Test Home"), &zone, kAppVersion, "http://solar-monitor.local"};
         store.open();
@@ -121,6 +146,9 @@ struct Board {
     solar::LiveFeed live;
     solar::Sessions sessions;
     solar::DashboardSettings dashboard_settings;
+    GitHub github;
+    NoSlots slots;
+    solar::Updater updater;
     solar::Dashboard dashboard;
     solar::CheckTools tools;
 };
@@ -148,11 +176,17 @@ void ask(Board& board, const Words& words) {
         if (name == "body" && !request.body_too_large) request.body = value;
     }
     HostResponse response(request.method == solar::Method::kHead);
-    if (board.dashboard.answer(request, response) == solar::Dashboard::Next::kRunCheck) {
+    const solar::Dashboard::Next next = board.dashboard.answer(request, response);
+    if (next != solar::Dashboard::Next::kDone) {
         response.start(200, "application/json", "no-store", "");
         solar::Out out(response);
         solar::Json json(out);
-        solar::run_check(board.tools, json);
+        if (next == solar::Dashboard::Next::kFindUpdate) {
+            board.updater.check();
+            board.updater.write_status(json);
+        } else {
+            solar::run_check(board.tools, json);
+        }
         out.finish();
     }
     std::cout << response.head.size() << ' ' << response.body.size() << '\n' << response.head << response.body;

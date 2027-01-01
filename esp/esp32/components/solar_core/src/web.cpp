@@ -14,7 +14,10 @@ constexpr std::string_view kPanel = "/api/panels/";
 constexpr std::string_view kExport = "/export/";
 constexpr std::string_view kPublicFiles[] = {"/static/style.css", "/static/icon.svg", "/static/apple-touch-icon.png"};
 constexpr std::string_view kRoof = "/api/roof";
-constexpr std::string_view kPostPaths[] = {"/login", "/logout", "/api/check", kRoof};
+constexpr std::string_view kUpdate = "/api/update";
+constexpr std::string_view kFindUpdate = "/api/update/check";
+constexpr std::string_view kInstallUpdate = "/api/update/install";
+constexpr std::string_view kPostPaths[] = {"/login", "/logout", "/api/check", kRoof, kFindUpdate, kInstallUpdate};
 constexpr std::string_view kNoRoof = R"({"layout": null})";
 constexpr size_t kPathBytes = 128;
 constexpr char kClockNotSet[] = "the clock is not set yet";
@@ -106,6 +109,11 @@ Dashboard::Next Dashboard::answer_post(const Request& request, std::string_view 
         send_json_error(response, 413, "that file is too large");
     } else if (path == "/api/check") {
         return Next::kRunCheck;
+    } else if (path == kFindUpdate) {
+        if (!updater_.is_running()) return Next::kFindUpdate;
+        send_update(response);
+    } else if (path == kInstallUpdate) {
+        install_update(request, response);
     } else if (path == kRoof) {
         save_roof(request, response);
     } else {
@@ -124,13 +132,14 @@ void Dashboard::answer_api(const Request& request, std::string_view path, Respon
         json.key("check").boolean(true);
         json.key("pge").boolean(false);
         json.key("live").boolean(true);
-        json.key("update").boolean(false);
+        json.key("update").boolean(true);
         json.key("settings").boolean(false);
         json.key("version").string(settings_.version);
         json.end_object();
         out.finish();
         return;
     }
+    if (path == kUpdate) return send_update(response);
     const bool is_panel = starts_with(path, kPanel);
     const bool is_history = path == "/api/history";
     if (!is_panel && !is_history && path != "/api/now" && path != "/api/live" && path != "/api/panels") {
@@ -163,6 +172,21 @@ void Dashboard::answer_api(const Request& request, std::string_view path, Respon
         begin();
         write_panels(json, context);
     }
+    out.finish();
+}
+
+void Dashboard::install_update(const Request& request, Response& response) {
+    Text<16> version;
+    read_field(request.body, "version", version);
+    if (updater_.accept(version.view())) return send_update(response);
+    send_json_error(response, 409, "That is no longer the newest version. Check again.");
+}
+
+void Dashboard::send_update(Response& response) const {
+    response.start(200, kJsonType, kNoStore, "");
+    Out out(response);
+    Json json(out);
+    updater_.write_status(json);
     out.finish();
 }
 

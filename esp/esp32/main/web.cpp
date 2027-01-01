@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "esp_app_desc.h"
 #include "esp_log.h"
 #include "esp_task_wdt.h"
 #include "lwip/sockets.h"
@@ -52,7 +53,7 @@ struct Connection {
 char g_cookies[CONFIG_HTTPD_MAX_REQ_HDR_LEN];
 
 solar::Dashboard* g_dashboard = nullptr;
-bool (*g_check)(httpd_req_t* request) = nullptr;
+bool (*g_check)(httpd_req_t* request, solar::Dashboard::Next what) = nullptr;
 solar::SetupSite* g_setup = nullptr;
 void (*g_setup_done)() = nullptr;
 
@@ -193,15 +194,15 @@ const char* browser_address(int socket, char (&text)[INET_ADDRSTRLEN]) {
     return inet_ntoa_r(address.sin_addr, text, sizeof text);
 }
 
-esp_err_t hand_over(httpd_req_t* request) {
+esp_err_t hand_over(httpd_req_t* request, solar::Dashboard::Next what) {
     httpd_req_t* copy = nullptr;
     if (httpd_req_async_handler_begin(request, &copy) == ESP_OK) {
         connection(httpd_req_to_sockfd(request)).opened_us = INT64_MAX;
-        if (g_check(copy)) return ESP_OK;
+        if (g_check(copy, what)) return ESP_OK;
         httpd_req_async_handler_complete(copy);
     }
     BrowserResponse response(request);
-    solar::send_json_error(response, 503, "a connection test is running already");
+    solar::send_json_error(response, 503, "another check is running already");
     response.finish();
     return ESP_FAIL;
 }
@@ -234,7 +235,8 @@ esp_err_t answer(httpd_req_t* request) {
         return ESP_FAIL;
     }
 #endif
-    if (g_dashboard->answer(asked, response) == solar::Dashboard::Next::kRunCheck) return hand_over(request);
+    const solar::Dashboard::Next next = g_dashboard->answer(asked, response);
+    if (next != solar::Dashboard::Next::kDone) return hand_over(request, next);
     response.finish();
     return ESP_FAIL;
 }
@@ -293,17 +295,17 @@ void start() {
         if (httpd_queue_work(g_server, close_unused_connections, nullptr) != ESP_OK) g_sweep_queued = false;
     };
     ESP_ERROR_CHECK(esp_timer_start_periodic(make_timer("web", sweep), kSweepEveryUs));
-    watch::require("the web server hangs", [] { return seconds_since(g_alive_s) < kHangSeconds; }, 2 * kHangSeconds);
-    ESP_LOGI(kTag, "version %s ready on port %u", kAppVersion, config.server_port);
+    watch::require("the web server hangs", alive, 2 * kHangSeconds);
+    ESP_LOGI(kTag, "version %s ready on port %u", version(), config.server_port);
 }
 
 }
 
 char body_buffer[solar::kMaxBodyBytes];
 
-const char* version() { return kAppVersion; }
+const char* version() { return esp_app_get_description()->version; }
 
-void start_dashboard(solar::Dashboard& dashboard, bool (*check)(httpd_req_t* request)) {
+void start_dashboard(solar::Dashboard& dashboard, bool (*check)(httpd_req_t* request, solar::Dashboard::Next what)) {
     g_dashboard = &dashboard;
     g_check = check;
     start();
@@ -322,6 +324,8 @@ void start_setup(solar::SetupSite& site, void (*done)()) {
     g_setup_done = done;
     start();
 }
+
+bool alive() { return g_server && seconds_since(g_alive_s) < kHangSeconds; }
 
 uint32_t idle_seconds() { return seconds_since(g_asked_s); }
 

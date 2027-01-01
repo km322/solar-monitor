@@ -33,7 +33,7 @@ sys.path.insert(0, str(REPO))
 
 from made_up_home import POLL_OFFSET, POLL_SECONDS, UNIT, Home, Reading
 
-from solar_monitor import api, store, web
+from solar_monitor import api, store, update, web
 from solar_monitor.api import scales
 from solar_monitor.live import LiveFeed
 
@@ -987,7 +987,7 @@ ADDRESSES = (
     *("/static/%5c..%5cweb.py", "/static/%5c%5cexample.com%5cshare%5cx", "/static/app%2Ejs"),
     *("/api/", "/api/nothing", "/api/session", "/api/now", "/api/panels", "/api/panels/", "/api/panels/nope"),
     *("/api/panels/E00000000000001", "/api/panels/E0000000000000%31?x=1", "/api/check", "/api/pge"),
-    *("/api/roof", "/api/update"),
+    *("/api/roof", "/api/update", "/api/update/install"),
     *("/api/history", "/api/history?range=week", "/api/history?range=day&date=2999-01-01"),
     *("/api/history?range=decade", "/api/history?range=day&date=not-a-date", "/api/history?date=1999-12-31"),
     *("/api/history?range=month&date=0001-01-15", "/api/history?range=ye%61r&range=day&date="),
@@ -1130,6 +1130,16 @@ def unsigned_cookie(headers: dict[str, str]) -> str:
     return re.sub(r"=\d+\.[^;]+", "=...", headers.get("Set-Cookie", ""))
 
 
+class WaitingUpdater(update.Updater):
+    """Finds a version that is always newer, and never goes on with its download."""
+
+    def __init__(self, database: Path):
+        super().__init__(SimpleNamespace(newest=lambda: "99.0.0"), database, Path("config.toml"))
+
+    def _prepare(self, version: str) -> None:
+        pass
+
+
 class WebPair:
     """The Python app's web server and the board's, with the same history and settings."""
 
@@ -1151,6 +1161,7 @@ class WebPair:
             check=lambda: {},
             live=object(),
             home_url="http://solar-monitor.local",
+            update=WaitingUpdater(database),
         )
         self.address = f"127.0.0.1:{self.server.server_address[1]}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -1221,7 +1232,7 @@ def host_names_and_origins() -> Problems:
             pair.ask("GET", path, Host=host)
         pair.ask("POST", "/logout", Host=host)
     for headers in ORIGINS:
-        for path in ("/login", "/logout", "/api/check", "/api/roof", "/api/now"):
+        for path in ("/login", "/logout", "/api/check", "/api/roof", "/api/update/check", "/api/now"):
             pair.ask("POST", path, **headers)
     for path in ("/login", "/api/check"):
         pair.ask("POST", path, "username=" + "x" * 5000)
@@ -1263,6 +1274,28 @@ def signing_in() -> Problems:
     case.restart(login=(LOGIN[0], "a new password"))
     status = case.board.ask(case.now, "/api/now", Cookie=pair.cookies[1])[0]
     case.expect(status, 401, "after a new password")
+    return pair.finish()
+
+
+@case(18, (None,), (LOGIN,))
+def update_button(login: tuple[str, str] | None) -> Problems:
+    """The same texts, also while an update runs."""
+    pair = WebPair(login)
+    if login:
+        pair.sign_in()
+    for method, path, body, status in (
+        ("GET", "/api/update", "", 200),
+        ("POST", "/api/update/install", "version=99.0.0", 409),
+        ("POST", "/api/update/check", "", 200),
+        ("POST", "/api/update/install", "version=98.0.0", 409),
+        ("POST", "/api/update/install", "version=99.0.0", 200),
+        ("POST", "/api/update/install", "version=98.0.0", 200),
+        ("POST", "/api/update/check", "", 200),
+        ("GET", "/api/update", "", 200),
+    ):
+        expected, got = pair.ask(method, path, body)
+        pair.case.expect(expected[0], status, f"{method} {path} {body}")
+        pair.case.expect(got[2], expected[2], f"{method} {path} {body}, the same text")
     return pair.finish()
 
 

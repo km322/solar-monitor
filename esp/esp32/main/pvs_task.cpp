@@ -21,8 +21,10 @@ constexpr UBaseType_t kPriority = 6;
 
 solar::PvsWorker* g_worker = nullptr;
 const solar::CheckTools* g_tools = nullptr;
+solar::Updater* g_updater = nullptr;
 TaskHandle_t g_task = nullptr;
 std::atomic<httpd_req_t*> g_request = nullptr;
+solar::Dashboard::Next g_what = solar::Dashboard::Next::kDone;
 
 void log_new_poll() {
     static std::optional<solar::Time> last;
@@ -38,15 +40,25 @@ void log_new_poll() {
     }
 }
 
+void answer(httpd_req_t* request) {
+    if (g_what == solar::Dashboard::Next::kFindUpdate) {
+        g_updater->check();
+        web::answer_check(request, [](solar::Json& json) { g_updater->write_status(json); });
+    } else {
+        web::answer_check(request, [](solar::Json& json) { solar::run_check(*g_tools, json); });
+    }
+}
+
 void run(void*) {
     esp_task_wdt_add(nullptr);
     net::wait_until_online(kFirstWaitMs);
     while (true) {
         esp_task_wdt_reset();
         if (httpd_req_t* const request = g_request) {
-            web::answer_check(request, [](solar::Json& json) { solar::run_check(*g_tools, json); });
+            answer(request);
             g_request = nullptr;
         }
+        g_updater->run();
         const uint32_t pause_ms = g_worker->step();
         log_new_poll();
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(pause_ms));
@@ -55,16 +67,18 @@ void run(void*) {
 
 }
 
-void start(solar::PvsWorker& worker, const solar::CheckTools& tools) {
+void start(solar::PvsWorker& worker, const solar::CheckTools& tools, solar::Updater& updater) {
     g_worker = &worker;
     g_tools = &tools;
+    g_updater = &updater;
     xTaskCreate(run, "pvs", kStackBytes, nullptr, kPriority, &g_task);
     watch::require("no poll was started", [] { return !g_worker->stuck(g_tools->clock.uptime_ms()); }, 1);
 }
 
-bool check(httpd_req_t* request) {
-    httpd_req_t* none = nullptr;
-    if (!g_request.compare_exchange_strong(none, request)) return false;
+bool check(httpd_req_t* request, solar::Dashboard::Next what) {
+    if (g_request) return false;
+    g_what = what;
+    g_request = request;
     xTaskNotifyGive(g_task);
     return true;
 }

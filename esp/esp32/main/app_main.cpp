@@ -4,6 +4,7 @@
 #include "clock.hpp"
 #include "esp_log.h"
 #include "history_flash.hpp"
+#include "https.hpp"
 #include "net.hpp"
 #include "nvs_flash.h"
 #include "pvs_link.hpp"
@@ -13,6 +14,7 @@
 #include "sdkconfig.h"
 #include "settings.hpp"
 #include "setup_mode.hpp"
+#include "slots.hpp"
 #include "solar/history_store.hpp"
 #include "task_lock.hpp"
 #include "watch.hpp"
@@ -69,8 +71,11 @@ void start_dashboard(const solar::Settings& settings) {
     sessions.begin(settings.username.view(), settings.password.view(), secret);
     static const solar::DashboardSettings dashboard_settings{settings.site_name, &zone, web::version(), net::kHomeUrl, card};
     static settings::RoofFlash roof(web::body_buffer);
-    static solar::Dashboard dashboard(history, logger, live, clock, lock, sessions, dashboard_settings, roof);
-    pvs_task::start(worker, check_tools);
+    static https::Internet internet;
+    static FirmwareSlots slots;
+    static solar::Updater updater(internet, slots, clock, lock, {web::version(), CONFIG_IDF_TARGET, CONFIG_SM_GITHUB});
+    static solar::Dashboard dashboard(history, logger, live, clock, lock, sessions, dashboard_settings, roof, updater);
+    pvs_task::start(worker, check_tools, updater);
     web::start_dashboard(dashboard, pvs_task::check);
     if (card) card_task::start(*card);
 }
@@ -80,6 +85,7 @@ void start_dashboard(const solar::Settings& settings) {
 extern "C" void app_main() {
     ESP_LOGI(kTag, "Solar Monitor %s", web::version());
     watch::start();
+    watch_new_version();
     ESP_ERROR_CHECK_WITHOUT_ABORT(nvs_flash_init());
     static const solar::Settings settings = settings::load();
     setup_mode::watch_button();
