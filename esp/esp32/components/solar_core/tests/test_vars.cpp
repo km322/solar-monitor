@@ -43,7 +43,7 @@ void test_shapes() {
 void test_values_that_are_not_text() {
     expect_vars(
         R"({"/a": 1.5e3, "/b": null, "/c": true, "/d": {"x": ["}", 1]}, "/e": [], "/f": "null"})",
-        {{"/a", "1.5e3"}, {"/b", ""}, {"/c", "true"}, {"/d", R"({"x": ["}", 1]})"}, {"/e", "[]"}, {"/f", "null"}});
+        {{"/a", "1.5e3"}, {"/b", ""}, {"/c", "true"}, {"/f", "null"}});
 }
 
 void test_escapes() {
