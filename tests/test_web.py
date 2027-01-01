@@ -22,7 +22,7 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import urlencode, urljoin, urlsplit
 
-from solar_monitor import __version__, auth, billing, web
+from solar_monitor import __version__, auth, billing, pdf, web
 from solar_monitor.dev import simulate
 from solar_monitor.pge import DemoClient
 from solar_monitor.pge_sync import PgeSync
@@ -1365,6 +1365,9 @@ class SettingsTests(unittest.TestCase):
             for path in ("/api/settings", "/api/settings/bill"):
                 self.assertEqual(self.post(base, path, headers={**cookie, "Content-Type": kind})[0], 415)
         self.assertEqual(self.post(base, "/api/settings", b" " * 5000, {**self.JSON, **cookie})[0], 413)
+        large = b" " * (pdf.MAX_BYTES + 1)
+        self.assertEqual(self.post(base, "/api/settings/bill", large)[0], 401)
+        self.assertEqual(self.post(base, "/api/settings/bill", large, {**self.JSON, **cookie})[0], 413)
         self.assertEqual(self.page.mock_calls, [])
 
     def test_without_settings_there_is_no_tab_and_no_route(self):

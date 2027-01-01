@@ -162,6 +162,7 @@ function actionRow(text, onclick) {
   const result = el("span", { role: "status" });
   const button = el("button", { type: "button", className: "btn btn-quiet", text, onclick });
   const run = async (waiting, work) => {
+    const hadFocus = document.activeElement === button;
     button.disabled = true;
     result.textContent = waiting;
     try {
@@ -170,6 +171,7 @@ function actionRow(text, onclick) {
       result.textContent = error.data?.error ?? errorText(error);
     }
     button.disabled = false;
+    if (hadFocus && document.activeElement === document.body) button.focus();
   };
   return { row: el("div", { className: "set-actions" }, [button, result]), run };
 }
@@ -192,16 +194,19 @@ function billRow() {
   return row;
 }
 
-/** Put what a bill says in the fields, and tell what that changed and what the bill doesn't say. Nothing is saved yet. */
+/** Put what a bill says in the fields, and tell what is not saved yet and what the bill doesn't say. */
 function fillIn(values) {
   const changed = [];
   const missing = [];
   for (const [variable, { label, control, initial }] of controls) {
     if (!variable.startsWith("BILLING_")) continue;
+    if (!(variable in values)) {
+      missing.push(label);
+      continue;
+    }
     const before = control.value;
-    if (!(variable in values)) missing.push(label);
-    else control.value = values[variable] === settings.values[variable] ? initial : values[variable];
-    if (control.value !== before) changed.push(label);
+    control.value = values[variable] === settings.values[variable] ? initial : values[variable];
+    if (control.value !== before || control.value !== initial) changed.push(label);
   }
   return [
     changed.length ? `Filled in: ${changed.join(", ")}. Check them, then press Save and restart.` : "You already have everything that this bill says.",

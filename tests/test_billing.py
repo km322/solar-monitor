@@ -307,6 +307,14 @@ class LedgerTests(DatabaseTestCase):
         result = billing.money(self.conn, self.household, LA, self.end_of_day)["true_up"]
         self.assertAlmostEqual(result["estimated_due"], round(40.0 + 2.0 * NBC + SURCHARGE * 2.0, 2))
 
+    def test_a_true_up_month_of_another_year_is_the_next_one(self):
+        self.seed()
+        expected = billing.money(self.conn, self.household, LA, self.end_of_day)["true_up"]
+        for month in ("2020-01", "2028-01"):
+            self.household.true_up_month = month
+            result = billing.money(self.conn, self.household, LA, self.end_of_day)["true_up"]
+            self.assertEqual(result, expected, month)
+
     def test_a_seed_from_the_previous_solar_year_is_ignored_after_the_true_up(self):
         self.seed(ytd_mdc=10.0)
         next_year = date(2027, 2, 10)

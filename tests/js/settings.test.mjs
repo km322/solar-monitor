@@ -170,6 +170,14 @@ test("a bill fills in what it says, and nothing is saved before Save", async () 
   assert.deepEqual(await save({}), { BILLING_SCHEDULE: "E-TOU-C", BILLING_SEED_YTD_NBC: "8.25" });
 });
 
+test("the same bill again before Save still says what to save", async () => {
+  await load();
+  for (let time = 0; time < 2; time++) {
+    await chooseBill({ values: { BILLING_SCHEDULE: "E-TOU-C" } });
+    assert.match(body().textContent, /Filled in: Rate schedule\. Check them, then press Save/);
+  }
+});
+
 test("a bill with nothing new says so, and one that can't be used says why", async () => {
   await load();
   await chooseBill({ values: { BILLING_HEAT_SOURCE: "b" } });

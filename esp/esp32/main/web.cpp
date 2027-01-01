@@ -274,7 +274,7 @@ void close_unused_connections(void*) {
 
 void start() {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.stack_size = 8 * 1024;
+    config.stack_size = 10 * 1024;
     config.max_open_sockets = kBrowserSockets;
     config.max_uri_handlers = 1;
     config.backlog_conn = CONFIG_LWIP_TCP_ACCEPTMBOX_SIZE;

@@ -171,6 +171,11 @@ class SettingsPageTests(unittest.TestCase):
             with self.subTest(body=body[:20]):
                 self.refused(body)
 
+    def test_a_file_that_can_not_be_written_is_the_reason(self):
+        full = OSError(28, "No space left on device")
+        with mock.patch("solar_monitor.auth.os.fsync", side_effect=full):
+            self.assertIn("No space left", str(self.refused(SOLAR_SITE_NAME="New")))
+
     def test_no_changes_leave_the_file_alone(self):
         before = self.path.stat().st_mtime_ns
         self.save()

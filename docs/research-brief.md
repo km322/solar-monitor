@@ -491,7 +491,7 @@ Notes:
 - The panel layout map: there are no x/y/azimuth values locally [P#31].
 - A status field: none exists [P#30].
 - Panel SKU and inverter firmware version: these are only in legacy `devices/list` (`PANEL`, `SWVER`).
-- The dashboard therefore draws the panels as a grid of tiles in panel-number order, shaded on a color ramp (`solar_monitor/static/js/panels.js`). The grid is not the real roof layout.
+- The dashboard therefore lets people draw the roof themselves ([roof.md](roof.md)). Until they do, it shows the panels in the order of their numbers.
 
 **App status vocabulary**, from SunPower's own FAQ [SPFAQ] [high]:
 - **Green:** "operating as normal".

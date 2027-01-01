@@ -103,7 +103,7 @@ Dashboard::Next Dashboard::answer_post(const Request& request, std::string_view 
     } else if (path != "/login" && !signed_in(request)) {
         send_json_error(response, 401, "sign in required");
     } else if (request.body_too_large || (path != kRoof && request.body.size() > kMaxFormBytes)) {
-        send_json_error(response, 413, "request body too large");
+        send_json_error(response, 413, "that file is too large");
     } else if (path == "/api/check") {
         return Next::kRunCheck;
     } else if (path == kRoof) {

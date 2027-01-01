@@ -1,5 +1,6 @@
 """Reading the plan details from a PG&E bill. The bills here are made up, with the labels of a real one."""
 
+import tracemalloc
 import unittest
 from unittest import mock
 
@@ -92,6 +93,14 @@ class BillTests(unittest.TestCase):
     def test_a_bill_without_minimum_charges_had_none_this_year(self):
         line = "Total Electric Minimum Delivery Charges -3.75"
         self.assertEqual(self.found((line, "")), {"BILLING_SEED_YTD_MDC": "0"})
+        unclear = line.replace("Charges", "Charges up to March 1, 2026")
+        self.assertEqual(self.found((line, unclear)), dict.fromkeys(SEED_FIELDS))
+
+    def test_the_net_metering_can_come_after_other_programs(self):
+        others = "California Alternate Rates for Energy (CARE) Discount . Medical Baseline Allowance . Net"
+        for change in (("Programs: Net", f"Programs: {others}"), ("(NEM2)", "(NEM2) Medical Baseline")):
+            with self.subTest(change[1]):
+                self.assertEqual(self.found(change), {"BILLING_MEDICAL_BASELINE": "true"})
 
     def test_a_bill_that_the_estimates_do_not_work_with_is_refused(self):
         for change, reason in (
@@ -123,6 +132,12 @@ class PdfTests(unittest.TestCase):
         self.assertEqual(
             page_texts(make_pdf(*pages)), ['One "line" and #2 (round) \\ <sharp> mirror?', "", "Two"]
         )
+
+    def test_a_long_string_takes_little_memory(self):
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        self.assertEqual(pdf.DRAWING.findall(b"(" + b"a" * 1_000_000), [])
+        self.assertLess(tracemalloc.get_traced_memory()[1], 5_000_000)
 
     def test_a_small_file_can_not_unpack_to_a_huge_one(self):
         small = make_pdf("A" * 10_000)

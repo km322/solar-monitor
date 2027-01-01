@@ -16,6 +16,7 @@ from collections.abc import Callable
 from contextlib import ExitStack, closing
 from datetime import UTC, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from . import discover, store, system
 from .api.common import PRODUCING_KW, SHOWN_DECIMALS, SHOWN_WATT_DECIMALS, fmt_precise, precise, precise_watts
@@ -83,10 +84,12 @@ class Report:
     """Collects the results of the test, and prints them as they come when ``echo`` is on.
 
     ``steps`` has them for the dashboard: each is ``{"title", "items"}``, with items like
-    ``{"kind": "ok" | "warn" | "fail" | "note" | "help", "text"}``.
+    ``{"kind": "ok" | "warn" | "fail" | "note" | "help", "text"}``. Times are in ``timezone``, an IANA name,
+    or in this computer's time zone for None.
     """
 
-    def __init__(self, echo: bool = True):
+    def __init__(self, timezone: str | None = None, echo: bool = True):
+        self.tz = ZoneInfo(timezone) if timezone else None
         self.echo = echo
         self.failures = 0
         self.warnings = 0
@@ -173,14 +176,14 @@ def fmt_age(seconds: float) -> str:
     return f"{seconds / 86400:.0f} days ago"
 
 
-def local_time(iso_utc: str | None) -> str:
-    """An ``msmtEps`` time in this computer's time zone, or as it is if it can't be read."""
+def local_time(iso_utc: str | None, tz: ZoneInfo | None) -> str:
+    """An ``msmtEps`` time in ``tz``, or as it is if it can't be read."""
     if not iso_utc:
         return "n/a"
     ts = parse_msmt(iso_utc)
     if ts is None:
         return iso_utc
-    return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
+    return datetime.fromtimestamp(ts, tz).strftime("%Y-%m-%d %H:%M")
 
 
 def grid_phrase(net_kw: float | None) -> str:
@@ -378,7 +381,7 @@ def show_live(live: dict[str, str], report: Report) -> None:
     stamp = livedata_time(live.get("/sys/livedata/time"))
     if stamp:
         age = datetime.now(UTC).timestamp() - stamp
-        when = datetime.fromtimestamp(stamp, UTC).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+        when = datetime.fromtimestamp(stamp, report.tz).strftime("%Y-%m-%d %H:%M:%S")
         report.reading("Reading time", f"{when} ({fmt_age(age)})")
         if age > STALE_SECONDS:
             report.warn(f"The live reading is {fmt_age(age)}; the PVS may not be updating it.")
@@ -426,7 +429,7 @@ def show_panels(inverters: list[dict[str, str]], live: dict[str, str], report: R
             report.warn("No panels reporting. This is normal at night; run again in daylight.")
         return
     newest = max(i.get("msmtEps", "") for i in inverters)
-    report.ok(f"{len(inverters)} panels reporting (latest reading {local_time(newest)})")
+    report.ok(f"{len(inverters)} panels reporting (latest reading {local_time(newest, report.tz)})")
     newest_ts = parse_msmt(newest)
     if newest_ts is not None:
         age = datetime.now(UTC).timestamp() - newest_ts
@@ -435,21 +438,21 @@ def show_panels(inverters: list[dict[str, str]], live: dict[str, str], report: R
                 f"The panel data is from {fmt_age(age)}, so it is not current. This is normal "
                 "after sunset; run again in daylight."
             )
-    lines = ["", f"{'#':>3}  {'Panel serial':<18}{'Power now':>12}{'Lifetime':>18}{'Temp':>7}  Last report"]
+    lines = ["", f"{'Panel serial':<18}{'Power now':>12}{'Lifetime':>18}{'Temp':>7}  Last report"]
     rows = []
     total_w = 0.0
-    for number, inverter in enumerate(inverters, 1):
+    for inverter in inverters:
         watts = to_float(inverter.get("p3phsumKw"))
         watts = None if watts is None else precise_watts(watts * 1000)
         total_w += watts or 0.0
         temp = to_float(inverter.get("tHtsnkDegc"))
         lifetime = to_float(inverter.get("ltea3phsumKwh"))
         lines.append(
-            f"{number:>3}  {inverter.get('sn', '?'):<18}"
+            f"{inverter.get('sn', '?'):<18}"
             f"{fmt_watts(watts):>12}"
             f"{fmt_kwh(lifetime):>18}"
             f"{'n/a' if temp is None else f'{temp:.0f} C':>7}"
-            f"  {local_time(inverter.get('msmtEps'))}"
+            f"  {local_time(inverter.get('msmtEps'), report.tz)}"
         )
         rows.append(
             {
@@ -462,7 +465,7 @@ def show_panels(inverters: list[dict[str, str]], live: dict[str, str], report: R
             }
         )
     total_w = precise_watts(total_w)
-    lines.append(f"{'':>3}  {'TOTAL POWER':<18}{fmt_watts(total_w):>12}")
+    lines.append(f"{'TOTAL POWER':<18}{fmt_watts(total_w):>12}")
     report.panels(rows, total_w, lines)
     stale = [i.get("sn", "?") for i in inverters if i.get("msmtEps", "") != newest]
     if stale:
@@ -481,7 +484,7 @@ def diagnose(
     With ``practice`` it tests the practice PVS. ``finished`` is whether every step ran. ``logger``
     is the running logger, or None.
     """
-    report = Report(echo=False)
+    report = Report(settings.timezone, echo=False)
     with ExitStack() as stack:
         host, serial, mac = settings.host, settings.serial, settings.mac
         if practice:
@@ -518,8 +521,7 @@ def logger_status(db_path: Path, logger, now: int) -> dict:
     }
     if db_path.exists():
         try:
-            read_only = f"{db_path.resolve().as_uri()}?mode=ro"
-            with closing(sqlite3.connect(read_only, uri=True, timeout=10)) as conn:
+            with closing(store.connect_readonly(db_path)) as conn:
                 status["polls"] = store.poll_status(conn)
                 status["home_below_zero"] = _home_below_zero(conn, now)
         except sqlite3.Error as exc:
@@ -584,10 +586,10 @@ def main(argv: list[str] | None = None) -> int:
     practice = args.mock or args.mock_night
     try:
         settings = load_settings(Path(args.config), reveal=False)
+        report = Report(settings.timezone)
     except SETTINGS_ERRORS as exc:
         print(f"The settings are not valid ({exc}); fix config.toml or .env.")
         return 1
-    report = Report()
     report.say("Solar connection test")
     with ExitStack() as stack:
         host = args.host or settings.host

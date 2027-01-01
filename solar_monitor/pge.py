@@ -13,7 +13,6 @@ from __future__ import annotations
 import logging
 import random
 import re
-import sqlite3
 import time
 from collections.abc import Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass
@@ -22,7 +21,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from . import billing, system
+from . import billing, store, system
 from .api.pge_view import pvs_hours
 from .energy import local_date
 
@@ -390,7 +389,7 @@ class DemoClient:
         first, last = start.timestamp(), min(end.timestamp(), self.clock() - DEMO_LAG_SECONDS)
         if last <= first:
             return []
-        conn = sqlite3.connect(f"{self.db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=10)
+        conn = store.connect_readonly(self.db_path)
         try:
             pvs = pvs_hours(conn, self.tz, local_date(first, self.tz), local_date(last, self.tz))
         finally:

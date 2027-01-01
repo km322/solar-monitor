@@ -92,6 +92,17 @@ test("another number for a panel swaps it with the one that has it, and undo tak
   assert.deepEqual([dialog.open, roofEditor.isOpen()], [false, false]);
 });
 
+test("going through the numbers with the keyboard swaps only with the last one", () => {
+  tap("panel-A1");
+  const menu = byKey("number");
+  for (const number of ["2", "3", "4"]) type("number", number);
+  assert.equal(byKey("number"), menu);
+  const shown = () => ["A1", "B2", "C3", "D4"].map((sn) => byKey(`panel-${sn}`).textContent[0]).join("");
+  assert.equal(shown(), "4231");
+  type("number", "1");
+  assert.deepEqual([shown(), message()], ["1234", "This is panel 1 again."]);
+});
+
 test("placing a waiting panel chooses the next one", () => {
   tap("panel-A1");
   press("Take off");

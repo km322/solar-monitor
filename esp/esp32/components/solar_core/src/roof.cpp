@@ -57,7 +57,8 @@ bool is_serial(std::string_view text) {
 
 class RoofReader {
    public:
-    explicit RoofReader(std::string_view text) : rest_(text) {}
+    /// The chosen numbers go to `numbers`, because a second list here would take 1 KB of stack.
+    RoofReader(std::string_view text, RoofSerials& numbers) : rest_(text), numbers_(numbers) {}
 
     Roof read() {
         Roof found = Roof::kLayout;
@@ -69,8 +70,6 @@ class RoofReader {
         skip_space();
         return good && rest_.empty() ? found : Roof::kInvalid;
     }
-
-    const RoofSerials& numbers() const { return numbers_; }
 
    private:
     bool layout() {
@@ -218,7 +217,8 @@ class RoofReader {
     void skip_space() { rest_.remove_prefix(std::min(rest_.find_first_not_of(" \t\n\r"), rest_.size())); }
 
     std::string_view rest_;
-    RoofSerials placed_, numbers_;
+    RoofSerials placed_;
+    RoofSerials& numbers_;
 };
 
 }
@@ -230,11 +230,15 @@ int RoofSerials::find(std::string_view serial) const {
     return -1;
 }
 
-Roof check_roof(std::string_view text) { return RoofReader(text).read(); }
+Roof check_roof(std::string_view text) {
+    RoofSerials numbers;
+    return RoofReader(text, numbers).read();
+}
 
 RoofSerials roof_numbers(std::string_view text) {
-    RoofReader reader(text);
-    return reader.read() == Roof::kLayout ? reader.numbers() : RoofSerials();
+    RoofSerials numbers;
+    if (RoofReader(text, numbers).read() != Roof::kLayout) numbers.count = 0;
+    return numbers;
 }
 
 }

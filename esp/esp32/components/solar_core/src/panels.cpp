@@ -37,7 +37,7 @@ PanelNumbers::PanelNumbers(const HistoryReader& history, std::string_view roof) 
         places[next] = static_cast<uint8_t>(replaced);
     }
 
-    const RoofSerials chosen = roof_numbers(roof);
+    const RoofSerials chosen = roof.empty() ? RoofSerials() : roof_numbers(roof);
     int8_t turns[kMaxPanels];
     for (int i = 0; i < known; ++i) turns[i] = static_cast<int8_t>(chosen.find(history.panel(i).serial));
     uint8_t given = 0;

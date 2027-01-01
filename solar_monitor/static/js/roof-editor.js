@@ -205,7 +205,7 @@ function build() {
     message: el("p", { className: "re-message", role: "status" }),
     actions: el("div", { className: "re-actions" }),
     canvas: el("div", { className: "roof-map" }),
-    tray: el("div", { className: "re-tray" }),
+    tray: el("div"),
     settings: el("div"),
     files: el("section", { className: "card re-card" }),
   };
@@ -220,20 +220,23 @@ function build() {
   setChildren(root, [
     parts.bar,
     el("div", { className: "card roof-card" }, [el("div", { className: "roof-bar" }, [compass()]), parts.scroller]),
-    parts.tray,
+    el("div", { className: "re-tray" }, [parts.tray, parts.actions]),
     parts.settings,
     parts.files,
     file,
   ]);
 }
 
-/** Draw everything again. The keyboard's focus stays where it was, or goes to focusKey. */
+/**
+ * Draw everything again. The keyboard's focus stays where it was, or goes to focusKey. After a new number its menu stays
+ * the same one, so that a number with two digits can be typed.
+ */
 function draw(message, focusKey = null) {
   const key = focusKey || (root.contains(document.activeElement) ? document.activeElement.dataset.key : null);
   current = Math.max(0, Math.min(current, sections.length - 1));
   parts.undo.disabled = !history.length;
   say(message);
-  drawActions();
+  if (focusKey !== "number") drawActions();
   drawSections();
   drawTray();
   drawSettings();
@@ -392,13 +395,18 @@ function drawActions() {
   ]);
 }
 
-/** The number of a panel. Another choice swaps it with the panel that has that one. */
+/**
+ * The number of a panel. Another choice swaps it with the panel that has that one. Each choice starts from the same
+ * order, because the keyboard goes through the numbers in between.
+ */
 function numberSelect(sn) {
+  const order = numbers;
   const number = numbers.indexOf(sn) + 1;
   const node = el("select", { "data-key": "number" }, numbers.map((_, index) => el("option", { value: index + 1, text: index + 1, selected: index + 1 === number })));
   node.addEventListener("change", () => {
     const chosenNumber = Number(node.value);
-    change(sections, `Panel ${number} is panel ${chosenNumber} now, and panel ${chosenNumber} is panel ${number}.`, null, swapNumber(numbers, sn, chosenNumber));
+    const message = chosenNumber === number ? `This is panel ${number} again.` : `Panel ${number} is panel ${chosenNumber} now, and panel ${chosenNumber} is panel ${number}.`;
+    change(sections, message, "number", swapNumber(order, sn, chosenNumber));
   });
   return node;
 }
@@ -418,14 +426,13 @@ function drawTray() {
   const scrolled = parts.tray.querySelector(".re-chips")?.scrollLeft || 0;
   const chips = el("div", { className: "re-chips" }, waiting.map((panel) => panelButton(panel.sn, ", not placed yet", () => tapPanel(panel.sn))));
   const inOrder = [...new Set([...readingOrder(sections).filter(reportingPanel), ...numbers])];
-  const numberAll = () => change(sections, "The panels are numbered from the top left of each section.", null, inOrder);
+  const numberAll = () => change(sections, "The panels are numbered from the top left of each section.", "undo", inOrder);
   setChildren(parts.tray, [
     el("div", { className: "re-tray-head" }, [
       el("p", { className: "re-tray-title" }, waiting.length ? [el("strong", { text: "Not placed yet: " }), String(waiting.length)] : [icon("check"), "All panels are on the roof."]),
       inOrder.some((sn, index) => sn !== numbers[index]) ? button("Number them in order", numberAll, { "data-key": "number-all" }) : null,
     ]),
     waiting.length ? chips : null,
-    parts.actions,
   ]);
   chips.scrollLeft = scrolled;
 }
@@ -587,7 +594,7 @@ function downloadRoof() {
 function removeRoof() {
   const clear = () => {
     chosen = null;
-    change([], "The roof is empty. Press Save to remove it, or Undo to get it back.");
+    change([], "The roof is empty. Press Save to remove it and the panels' numbers, or Undo to get it back.");
   };
   roofDialog.ask("Remove the whole roof?", "Every panel will have to be placed again.", "Keep it", "Remove", clear);
 }

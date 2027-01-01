@@ -141,12 +141,14 @@ class SettingsPage:
         That also finds a mistake somebody made in the file by hand, while the app still runs.
         """
         before = self.path.read_bytes() if self.path.exists() else b""
+        written = False
         try:
             if changes:
                 update_env_file(self.path, changes)
+                written = True
             self.check_start()
         except SETTINGS_ERRORS as error:
-            if changes:
+            if written:
                 write_private(self.path.resolve(), before)
             raise Refused(f"Nothing was saved: {error}.") from None
         log.info("changed in .env from the dashboard: %s", ", ".join(changes) or "nothing")

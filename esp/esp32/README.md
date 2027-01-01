@@ -153,7 +153,7 @@ To put it back, on this or on a new board that has the firmware:
 esptool write-flash 0x198000 history.bin
 ```
 
-The file has your energy history, the panels' serial numbers and the PVS's address, but no passwords. It fits every board, whatever its chip. The drawing of your roof is not in it: press **Download this roof** in its editor for a file of that. It leaves out where the sections are on the drawing.
+The file has your energy history, the panels' serial numbers and the PVS's address, but no passwords. It fits every board, whatever its chip. The drawing of your roof is not in it: press **Download this roof** in its editor for a file of that. It leaves out the panels' numbers and where the sections are on the drawing.
 
 **For a spreadsheet**, open these two addresses in a browser. They have everything the board keeps for years, up to the last reading. The second one can take several minutes when there are years of history, and the dashboard waits meanwhile:
 

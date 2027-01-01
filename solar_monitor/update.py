@@ -33,7 +33,7 @@ from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 
-from . import __version__, system
+from . import __version__, store, system
 from .auth import write_private
 from .config import PROJECT_ROOT
 from .service_windows import PID_FILE
@@ -381,7 +381,7 @@ class Updater:
 
     def _copy_database(self, target: Path) -> None:
         with (
-            closing(sqlite3.connect(f"{self.db_path.resolve().as_uri()}?mode=ro", uri=True)) as source,
+            closing(store.connect_readonly(self.db_path)) as source,
             closing(sqlite3.connect(target)) as copy,
         ):
             source.backup(copy)

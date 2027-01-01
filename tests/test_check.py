@@ -397,8 +397,13 @@ class FormatTests(unittest.TestCase):
             self.assertEqual(check.fmt_age(seconds), text)
 
     def test_times_that_cannot_be_read_are_shown_as_they_are(self):
-        self.assertEqual(check.local_time("28/11/2026 00:40"), "28/11/2026 00:40")
-        self.assertEqual(check.local_time(None), "n/a")
+        self.assertEqual(check.local_time("28/11/2026 00:40", None), "28/11/2026 00:40")
+        self.assertEqual(check.local_time(None, None), "n/a")
+
+    def test_times_are_in_the_time_zone_of_the_settings(self):
+        for zone, shown in (("America/Los_Angeles", "2026-11-27 16:40"), ("Asia/Tokyo", "2026-11-28 09:40")):
+            tz = check.Report(zone, echo=False).tz
+            self.assertEqual(check.local_time("2026-11-28T00:40:00Z", tz), shown)
 
 
 class CaptureTests(unittest.TestCase):

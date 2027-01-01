@@ -14,7 +14,7 @@ Left out on the board: money, the PG&E check and its outage fill, battery values
 | Task | Does | Stack | Lock |
 | --- | --- | --- | --- |
 | PVS task (`PvsWorker`) | polls, live readings, search, connection test: one PVS connection at a time | 10 KB | only while storing |
-| Web server task (`Dashboard`) | every answer, one after the other | 8 KB | for an answer, 20 s at most; for CSV a day at a time, for a replay a frame |
+| Web server task (`Dashboard`) | every answer, one after the other | 10 KB | for an answer, 20 s at most; for CSV a day at a time, for a replay a frame |
 | Card task (`CardCopy`), only with an SD card | copies what the card lacks, every 10 s | 6 KB | for a reading, or a frame of a replay |
 | Watch (timer) | restarts the board when it can't go on by itself | | none |
 
@@ -348,10 +348,11 @@ The card task had 2,600 of its 6,144 bytes left.
 
 Nothing grows with the length of the history or a reply, and solar_core allocates nothing. **Stack** is what to watch:
 
-- The web task had 3,064 (esp32), 2,832 (esp32s3) and 3,624 (esp32c3) of its 8,192 bytes left after `web_test.py`, with
-  sign-in, 48 panels and a full history. At least 1.5 KB must stay free. `Out` alone takes 1.0 KB, so there must never
-  be two at a time: `send_json_error` works without one. `/api/panels` takes more than a replay, which keeps its 80 bytes
-  for each panel in the `Dashboard`.
+- The web task had 3,908 (esp32), 3,692 (esp32s3) and 4,312 (esp32c3) of its 10,240 bytes left after `web_test.py`, with
+  sign-in, and 64 panels that all have a chosen number. At least 1.5 KB must stay free. `Out` alone takes 1.0 KB, so
+  there must never be two at a time: `send_json_error` works without one. `/api/panels` takes the most, because it reads
+  the chosen numbers from the roof drawing: `RoofReader` writes them into its caller's list instead of keeping its own.
+  A replay keeps its 80 bytes for each panel in the `Dashboard`. The card task has no drawing, so it never reads one.
 - No function there keeps a `ReadingRecord` (2.7 KB) or `DayRecord` (1.6 KB) of its own: use the store's.
 - The PVS task had 2,564 (esp32), 2,836 (esp32s3) and 2,444 (esp32c3) of its 10,240 bytes left after connection
   tests, which take the most; with polls only, 4,180 (esp32).

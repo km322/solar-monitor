@@ -11,7 +11,7 @@ import re
 import zlib
 
 MAX_BYTES = 5_000_000
-MAX_WORK = 20_000_000
+MAX_WORK = 4_000_000
 """Bytes that may be read from the objects of a file, packed and unpacked. A bill needs under 1 million."""
 OBJECT = re.compile(rb"(\d{1,9}) 0 obj\b")
 PAGE = re.compile(rb"/Type\s*/Page\b")
@@ -24,12 +24,15 @@ CHARACTER = re.compile(rb"<([0-9A-Fa-f]{4})>\s*<([0-9A-Fa-f]{4})>")
 DRAWING = re.compile(
     rb"/(?P<font>\w{1,30}) [\d.]{1,20} Tf"
     rb"|(?P<down>[-\d.]{1,20}) Td"
-    rb"|\((?P<codes>(?:[^\\()]|\\.)*)\)\s*Tj"
+    rb"|\((?P<codes>(?:[^\\()]|\\.)*+)\)\s*Tj"
     rb"|(?P<end>\bET\b)"
     rb"|\\.",
     re.DOTALL,
 )
-"""The steps that draw text. The last choice skips an escape outside a string, so nothing is read twice."""
+"""The steps that draw text. The last choice skips an escape outside a string, so nothing is read twice.
+
+The ``*+`` keeps no way back for each character, which would take gigabytes for a long string.
+"""
 ESCAPE = re.compile(rb"\\([0-7]{1,3}|.)", re.DOTALL)
 ESCAPED = {b"n": b"\n", b"r": b"\r", b"t": b"\t", b"b": b"\b", b"f": b"\f"}
 

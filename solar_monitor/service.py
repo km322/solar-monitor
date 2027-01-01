@@ -62,7 +62,7 @@ def last_poll(db_path: Path) -> str:
     if not db_path.exists():
         return "No polls recorded yet."
     try:
-        with closing(sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)) as conn:
+        with closing(store.connect_readonly(db_path)) as conn:
             polls = store.poll_status(conn)
     except sqlite3.Error as exc:
         return f"Could not read the database {db_path}: {exc}"

@@ -97,6 +97,7 @@ POST_PATHS = frozenset(
     }
 )
 MAX_FORM_BYTES = 4096
+MAX_DROPPED_BYTES = 30_000_000
 VERSIONED = re.compile(r"([0-9a-f]{12})/(.+)")
 COMPRESS_BYTES = 1000
 FOR_GOOD = "max-age=31536000, immutable"
@@ -391,6 +392,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._redirect("/login" if self.server.sessions else "/", auth.CLEAR_COOKIE)
         elif not self._signed_in():
             self._signin_required(path)
+            self._drop_body()
         elif path == "/api/roof":
             self._save_roof()
         elif path == "/api/settings":
@@ -455,16 +457,27 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 error = f"{error} {auth.wait_message(wait)}"
             self._signin_form(429 if wait else 200, error, username, remember)
 
+    def _body_length(self) -> int:
+        """The length that the request gives for its body, or -1 for one that is not a number."""
+        try:
+            return int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return -1
+
     def _read_body(self, max_bytes: int) -> bytes | None:
         """The request's body; None after refusing one without a valid length or that is too long."""
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            length = -1
+        length = self._body_length()
         if not 0 <= length <= max_bytes:
-            self._json(413, {"error": "request body too large"})
+            self._json(413, {"error": "that file is too large"})
+            self._drop_body()
             return None
         return self.rfile.read(length)
+
+    def _drop_body(self):
+        """Read the body of a request that is already refused: some browsers lose the answer otherwise."""
+        left = min(self._body_length(), MAX_DROPPED_BYTES)
+        while left > 0 and (chunk := self.rfile.read1(min(left, 65536))):
+            left -= len(chunk)
 
     def _read_form(self) -> dict[str, list[str]] | None:
         """The request's form fields; None after refusing a body that has too many or is too long."""
@@ -691,7 +704,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def _open_readonly(self) -> sqlite3.Connection:
         """A new read-only connection, so that no request can change the data."""
-        conn = sqlite3.connect(f"{self.server.db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=10)
+        conn = store.connect_readonly(self.server.db_path)
         conn.row_factory = sqlite3.Row
         return conn
 

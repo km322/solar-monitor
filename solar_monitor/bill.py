@@ -16,7 +16,7 @@ AMOUNT = r"\$?[\d,]+\.\d\d"
 PATTERNS = {
     "BILLING_UTILITY": r"www\.(pge)\.com/MyEnergy",
     "BILLING_SCHEDULE": r"Rate Schedule: (Time-of-Use \([^()]+\)|\S+)",
-    "BILLING_PROGRAM": r"Enrolled Programs\b.{1,80}?Net Energy Metering \((NEM\w+)\)",
+    "BILLING_PROGRAM": r"Enrolled Programs\b.{1,300}?Net Energy Metering \((NEM\w+)\)",
     "BILLING_PROVIDER": (
         r"(?:Details of|electricity directly from) ([^:/$]{2,40}?)"
         r"(?: Electric Generation Charges|, a portion of your electric charges)"
@@ -25,9 +25,9 @@ PATTERNS = {
     "BILLING_BASELINE_TERRITORY": r"Baseline Territory ([A-Z]) Heat Source",
     "BILLING_HEAT_SOURCE": r"Heat Source ([A-Z]) - ",
     "BILLING_INCOME_TIER": r"Base Services Charge \d+ days? @ \$(\d\.\d+)",
-    "BILLING_MEDICAL_BASELINE": r"Enrolled Programs:[^\d]{1,80}?(Medical)",
+    "BILLING_MEDICAL_BASELINE": r"Enrolled Programs:(?:\D|NEM\d){1,300}?(Medical)",
     "BILLING_UTILITY_USERS_TAX_PCT": r"Utility Users.{0,2} Tax \(([\d.]+)%\)",
-    "BILLING_SEED_PERIOD_END": r"(\d\d/\d\d/\d{4})(?: -?\$?[\d,.]+)+ TOTAL(?: -?[\d,]+){3} -?\$",
+    "BILLING_SEED_PERIOD_END": r"(\d\d/\d\d/\d{4})(?: -?\$?[\d,.]+)++ TOTAL(?: -?[\d,]+){3} -?\$",
     "BILLING_SEED_YTD_NEM_BEFORE_TAXES": rf"YTD NEM Charges Before Taxes (-?{AMOUNT})",
     "BILLING_SEED_YTD_NBC": rf"YTD State Mandated Non-Bypassable Charges ({AMOUNT})",
     "BILLING_SEED_YTD_MDC": rf"Total Electric Minimum Delivery Charges -?({AMOUNT})",
@@ -46,14 +46,14 @@ def read_bill(data: bytes) -> dict[str, str]:
     text = " ".join(page for page in pages if "Details of Gas Charges" not in page)
     if not re.search(PATTERNS["BILLING_UTILITY"], text):
         raise ValueError("This is not a PG&E bill as pge.com gives it. A scan or a printout can't be read.")
-    if not re.search(r"Enrolled Programs\b.{1,80}?Net Energy Metering", text):
+    if not re.search(r"Enrolled Programs\b.{1,300}?Net Energy Metering", text):
         raise ValueError("This bill is not for Net Energy Metering, the only program with estimates.")
     found = _settings(text)
     schedules = re.findall(PATTERNS["BILLING_SCHEDULE"], text)
     if schedules and "BILLING_SCHEDULE" not in found:
         raise ValueError(f"This bill has the rate schedule {schedules[0]}, which has no estimates yet.")
-    if "BILLING_SEED_YTD_NBC" in found:
-        found.setdefault("BILLING_SEED_YTD_MDC", "0")
+    if "BILLING_SEED_YTD_NBC" in found and "Total Electric Minimum Delivery Charges" not in text:
+        found["BILLING_SEED_YTD_MDC"] = "0"
     if not SEED_FIELDS.keys() <= found.keys():
         found = {variable: value for variable, value in found.items() if variable not in SEED_FIELDS}
     return found

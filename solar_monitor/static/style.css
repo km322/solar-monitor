@@ -25,6 +25,7 @@
   --on-tone: #ffffff;
   --on-serious: #2b1408;
   --good-text: #006300;
+  --critical-text: #b3261e;
   --serious-wash: rgba(236, 131, 90, 0.14);
   --critical-wash: rgba(208, 59, 59, 0.08);
   --offpeak: #dcdad3;
@@ -81,6 +82,7 @@
     --night-tint: #222842;
     --night-ink: #b9c3f0;
     --good-text: #0ca30c;
+    --critical-text: #ff8a8a;
     --serious-wash: rgba(236, 131, 90, 0.16);
     --critical-wash: rgba(208, 59, 59, 0.16);
     --offpeak: #686761;
@@ -729,7 +731,7 @@ tbody th { font-weight: 500; }
 .re-bar .btn { min-height: 44px; padding: 0 18px; }
 .btn:disabled { opacity: 0.4; cursor: default; }
 .re-message { flex: 1 0 100%; color: var(--ink-2); }
-.re-message.is-problem { color: var(--critical); font-weight: 650; }
+.re-message.is-problem { color: var(--critical-text); font-weight: 650; }
 .re-actions, .re-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
 .re-actions { padding-top: 8px; color: var(--ink-2); }
 .re-actions .icon-btn { width: 44px; height: 44px; }
@@ -871,8 +873,8 @@ dialog::backdrop { background: rgba(10, 10, 10, 0.5); }
 .cd-help strong { display: block; margin-bottom: 2px; }
 .cd-panels { margin: 10px 0 0 -42px; }
 .cd-panels th, .cd-panels td { padding: 8px; }
-.cd-panels tbody th { line-height: 1.25; }
-.cd-serial { display: block; color: var(--ink-2); font-size: 0.8rem; font-weight: 400; }
+.cd-panels tbody th { font-size: 0.8rem; }
+.pg-day-note { display: block; color: var(--ink-2); font-size: 0.8rem; font-weight: 400; }
 .cd-older { color: var(--warning-edge); }
 .cd-stopped { padding: 10px 0 2px; color: var(--ink-2); border-top: 1px solid var(--hair); }
 .cd-tips { margin: 10px 0 0; padding-left: 1.3em; display: grid; gap: 8px; color: var(--ink-2); }
@@ -936,7 +938,7 @@ dialog::backdrop { background: rgba(10, 10, 10, 0.5); }
 .set-card h2 { font-size: 1.2rem; }
 .set-card > p { margin: 4px 0 0; color: var(--ink-2); }
 .set-card :is(.re-fields, .cd-readings) { margin: 14px 0 0; }
-.set-problem { color: var(--critical); font-weight: 600; font-size: 0.95rem; }
+.set-problem { color: var(--critical-text); font-weight: 600; font-size: 0.95rem; }
 .set-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-top: 16px; }
 .set-actions [role="status"] { white-space: pre-line; }
 .set-form :disabled { opacity: 0.65; cursor: default; }

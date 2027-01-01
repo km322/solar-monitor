@@ -317,8 +317,8 @@ function daysSection({ summary, days }) {
     el("tr", { className: day.flagged ? "pg-day-off" : null }, [
       el("th", { scope: "row" }, [
         el("span", { className: "pg-day", text: weekDay(parseLocalDate(day.date)) }),
-        day.no_pvs ? el("span", { className: "cd-serial", text: `No PVS reading for ${day.no_pvs} ${plural(day.no_pvs, "hour", "hours")}` }) : null,
-        day.estimated ? el("span", { className: "cd-serial", text: `Gap in PVS data for ${day.estimated} ${plural(day.estimated, "hour", "hours")}` }) : null,
+        day.no_pvs ? el("span", { className: "pg-day-note", text: `No PVS reading for ${day.no_pvs} ${plural(day.no_pvs, "hour", "hours")}` }) : null,
+        day.estimated ? el("span", { className: "pg-day-note", text: `Gap in PVS data for ${day.estimated} ${plural(day.estimated, "hour", "hours")}` }) : null,
       ]),
       cell(fmtKwh(day.pge_net)),
       cell(fmtKwh(day.pvs_net)),

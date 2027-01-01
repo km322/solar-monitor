@@ -36,7 +36,7 @@ In the rows below `Layout`, write the last characters of each serial number, eno
 Solar Monitor numbers the panels in the order it first saw them, which is rarely their order on the roof. In the editor you can change that:
 
 - **Number them in order** numbers the panels section by section, from the top left of each one. The button shows while they are in another order.
-- To change a single panel, tap it and choose another **Number**. It swaps with the panel that has that number.
+- To change a single panel, tap it on the roof and choose another **Number**. It swaps with the panel that has that number.
 
 Every screen and email uses these numbers. When a microinverter is replaced, the new one gets the number of the old one.
 

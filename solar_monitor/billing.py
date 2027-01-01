@@ -596,17 +596,16 @@ def true_up(conn: sqlite3.Connection, tariff: Tariff, tz: ZoneInfo, now_ts: int)
     """Where the solar year stands if the true-up were today (spec 2.9).
 
     None without the true-up month and a bill to start from: a balance of only the logged days would
-    look definitive. A bill from before the last true-up no longer counts. The NSC pays the fees in
+    look definitive. Only the month of the true-up counts, as it comes every year. A bill from before the
+    last one no longer counts. The NSC pays the fees in
     ``estimated_due`` first, and ``nsc_paid_out`` is what is left of it. ``partial`` means that days
     between ``logger_from`` (the day after the bill) and ``since`` (the first logged hour) are missing.
     """
     household = tariff.household
     if not household.true_up_month or not household.seed:
         return None
-    end_month = date.fromisoformat(f"{household.true_up_month}-01")
     today = local_date(now_ts, tz)
-    while add_months(end_month, 1) <= today:
-        end_month = add_months(end_month, 12)
+    end_month = add_months(today, (int(household.true_up_month[-2:]) - today.month) % 12)
     period_start = add_months(end_month, -11)
     seed = household.seed
     logger_from = seed["period_end"] + timedelta(days=1)
