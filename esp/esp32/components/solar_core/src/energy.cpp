@@ -55,6 +55,11 @@ void SiteSums::count(const SiteSample* readings, int size, int index) {
         derived_until_ = now.time;
     }
     if (!(now.has & kHourGrid)) return;
+    if (grid_time_) {
+        meter({grid_time_, now.time, now.grid - grid_value_});
+    } else {
+        metered_from_ = now.time;
+    }
     const bool alone = !(now.has & kHourSolar) || !(now.has & kHourHome);
     const bool inside = solar && home && solar->from <= grid_time_ && home->from <= grid_time_;
     if (grid_time_ && !same && derived_until_ <= grid_time_ && (alone || grid_alone_ || inside)) {
@@ -126,6 +131,17 @@ void SiteSums::share(uint8_t flag, Micro HourRecord::* sum, const Interval& inte
     };
     if (!gap && interval.from < edge) add(interval.from, edge, before);
     add(std::max(interval.from, edge), interval.to, interval.energy - before);
+}
+
+void SiteSums::meter(const Interval& change) {
+    if (change.to - change.from > kGapSeconds || !believable(change.energy, change.to - change.from, kSiteMaxKw)) {
+        metered_from_ = change.to;
+        return;
+    }
+    share(0, &HourRecord::metered, change, before_last_hour(change));
+    const uint32_t end = change.to / kHourSeconds * kHourSeconds;
+    if (end <= change.from || metered_from_ > end - kHourSeconds) return;
+    if (HourRecord* const hour = hour_at(end - kHourSeconds)) hour->flags |= kHourMetered;
 }
 
 HourRecord* SiteSums::hour_at(uint32_t time) {

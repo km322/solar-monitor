@@ -1,6 +1,7 @@
 #include "solar/records.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 
 #include "bytes.hpp"
 #include "solar/number.hpp"
@@ -16,6 +17,8 @@ constexpr Micro kMaxDay = (Micro{1} << 39) - 1;
 constexpr size_t kTotalsBytes[] = {0, 40, 36};  ///< by version
 constexpr Micro kWattHour = 1'000;
 constexpr int kMaxEnergyBits = 21;  ///< as millionths of a kWh, more would not fit into PanelDayRecord::energy
+/// Counters that disagree by less than this in an hour are all right.
+constexpr Micro kSameGrid = 10'000;
 
 class PanelSet {
    public:
@@ -149,7 +152,11 @@ void give_rest(HourRecord (&hours)[25], Micro HourRecord::* part, Micro total) {
 uint8_t stored_flags(const HourRecord& hour) {
     constexpr uint8_t kAll = kHourSolar | kHourHome | kHourGrid;
     const bool derived = (hour.flags & kAll) == kAll && hour.grid == hour.home - hour.solar;
-    return derived ? hour.flags | kHourGridDerived : hour.flags;
+    HourRecord without = hour;
+    without.flags &= static_cast<uint8_t>(~kHourMetered);
+    const std::optional<Micro> grid = metered_grid(without);
+    const uint8_t flags = grid && std::abs(*grid - hour.metered) <= kSameGrid ? without.flags : hour.flags;
+    return derived ? flags | kHourGridDerived : flags;
 }
 
 void write_panel_days(ByteWriter& out, const PanelDayRecord (&panels)[kMaxPanels]) {
@@ -319,16 +326,23 @@ size_t encode_day(const DayRecord& day, uint8_t* out, size_t room) {
 
     const bool mixed = flags & DayTotals::kMixedHours;
     for (int i = 0; i < (mixed ? totals.hours : 1); ++i) writer.fixed(stored_flags(day.hours[i]), 1);
-    WattHours solar, home, grid;
+    WattHours solar, home, grid, metered;
     for (int i = 0; i < totals.hours; ++i) {
         const HourRecord& hour = day.hours[i];
         const uint8_t has = stored_flags(hour);
         if (has & kHourSolar) writer.varint(static_cast<uint64_t>(solar.next(hour.solar)));
         if (has & kHourHome) writer.varint(static_cast<uint64_t>(home.next(hour.home)));
         if (has & kHourGrid && !(has & kHourGridDerived)) writer.signed_varint(grid.next(hour.grid));
+        if (has & kHourMetered) writer.signed_varint(metered.next(hour.metered));
     }
     if (flags & DayTotals::kPanels) write_panel_days(writer, day.panels);
     return writer.size();
+}
+
+std::optional<Micro> metered_grid(const HourRecord& hour) {
+    constexpr uint8_t kWhole = kHourGrid | kHourFull;
+    if (hour.flags & kHourMetered) return hour.metered;
+    return (hour.flags & (kWhole | kHourEstimated)) == kWhole ? std::optional(hour.grid) : std::nullopt;
 }
 
 std::optional<DayTotals> decode_totals(const uint8_t* payload, size_t size, uint8_t version) {
@@ -373,6 +387,9 @@ bool decode_day(const uint8_t* payload, size_t size, uint8_t version, DayRecord&
         if (hour.flags & kHourHome) hour.home = in.varint(kMaxStored / unit) * unit;
         if (hour.flags & kHourGrid && !(hour.flags & kHourGridDerived)) {
             hour.grid = in.difference(0, -kMaxStored / unit, kMaxStored / unit) * unit;
+        }
+        if (hour.flags & kHourMetered) {
+            hour.metered = in.difference(0, -kMaxStored / unit, kMaxStored / unit) * unit;
         }
     }
     give_rest(day.hours, &HourRecord::solar, totals->solar);

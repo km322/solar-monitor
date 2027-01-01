@@ -114,7 +114,7 @@ void test_reading_round_trips() {
 }
 
 DayRecord random_day() {
-    constexpr uint8_t kStored = kHourSolar | kHourHome | kHourGrid | kHourEstimated | kHourFull;
+    constexpr uint8_t kStored = kHourSolar | kHourHome | kHourGrid | kHourEstimated | kHourFull | kHourMetered;
     DayRecord day;
     DayTotals& totals = day.totals;
     totals.start = static_cast<uint32_t>(between(1, UINT32_MAX));
@@ -135,6 +135,7 @@ DayRecord random_day() {
         totals.solar += hour.solar;
         totals.home += hour.home;
         totals.grid += hour.grid;
+        if (hour.flags & kHourMetered) hour.metered = hour.grid + between(-20'000, 20'000);
     }
     for (PanelDayRecord& panel : day.panels) {
         panel.reported = chance(70);
@@ -211,7 +212,11 @@ void test_day_round_trips() {
             const HourRecord& x = day.hours[h];
             const HourRecord& y = decoded.hours[h];
             EXPECT(std::abs(y.solar - x.solar) <= 1'500 && std::abs(y.home - x.home) <= 1'500);
-            EXPECT(std::abs(y.grid - x.grid) <= 3'000 && x.flags == (y.flags & ~kHourGridDerived));
+            EXPECT(std::abs(y.grid - x.grid) <= 3'000);
+            EXPECT((x.flags & ~kHourMetered) == (y.flags & ~(kHourGridDerived | kHourMetered)));
+            const std::optional<Micro> metered = metered_grid(x), kept = metered_grid(y);
+            EXPECT(metered.has_value() == kept.has_value());
+            EXPECT(std::abs(metered.value_or(0) - kept.value_or(0)) <= 13'000);
             solar += y.solar;
             home += y.home;
         }

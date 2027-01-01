@@ -69,6 +69,8 @@ class SiteSums {
     /// The part of a regular interval's energy that belongs to the hour before its last one.
     static Micro before_last_hour(const Interval& interval);
     void share(uint8_t flag, Micro HourRecord::* sum, const Interval& interval, Micro before);
+    /// Counts the grid counter alone, for HourRecord::metered.
+    void meter(const Interval& change);
     HourRecord* hour_at(uint32_t time);
 
     const TimeZone* zone_;
@@ -77,6 +79,7 @@ class SiteSums {
     Micro grid_value_ = 0;
     uint32_t grid_time_ = 0;
     bool grid_alone_ = false;     ///< solar or home had no value at grid_time_
+    uint32_t metered_from_ = 0;   ///< the grid counter's readings have no gap since then
     uint32_t derived_until_ = 0;  ///< grid = home - solar is known up to here
     Source source_ = Source::kLivedata;
     Day days_[2];

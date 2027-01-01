@@ -299,10 +299,31 @@ void test_red_after_a_day_of_sun() {
     EXPECT(!meter.producing_since(at(kTuesday, 24, 0)));
 }
 
+/// A backwards grid sensor makes the home counter fall at night, which leaves `grid` without most of the hour.
+void test_the_grid_counter_alone() {
+    Meter meter;
+    double home = 9000;
+    for (int minute = 55; minute <= 190; minute += 5) {
+        if (minute == 145) continue;
+        const bool is_backwards = minute > 90;
+        home += is_backwards ? -0.25 : 0.25;
+        meter.read(at(kMonday, minute / 60, minute % 60), 5000, home);
+    }
+    EXPECT(metered_grid(meter.hour(kMonday, 1)) == kwh((30.75 - 29.25) / 5 * 0.25));
+    EXPECT(meter.hour(kMonday, 1).grid != 0);
+    EXPECT(metered_grid(meter.hour(kMonday, 2)) == -kwh(11 * 0.25));
+    EXPECT(!metered_grid(meter.hour(kMonday, 0)) && !metered_grid(meter.hour(kMonday, 3)));
+
+    meter.read(at(kMonday, 3, 15), 5000, home, -50'000);
+    for (int minute = 200; minute <= 310; minute += 5) meter.read(at(kMonday, minute / 60, minute % 60), 5000, home);
+    EXPECT(!(meter.hour(kMonday, 3).flags & kHourMetered) && meter.hour(kMonday, 4).flags & kHourMetered);
+}
+
 }
 
 int main() {
     test_restart_over_midnight();
+    test_the_grid_counter_alone();
     test_outage_over_midnight();
     test_clocks_forward();
     test_clocks_back();

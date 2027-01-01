@@ -57,6 +57,7 @@ inline constexpr uint8_t kHourGrid = 4;
 inline constexpr uint8_t kHourGridDerived = 8;  ///< grid = home - solar, so it is not stored
 inline constexpr uint8_t kHourEstimated = 16;   ///< holds energy from a gap, or a change of source
 inline constexpr uint8_t kHourFull = 32;        ///< readings cover every second of it
+inline constexpr uint8_t kHourMetered = 64;     ///< `metered` is the whole hour's; left out where metered_grid() has it
 
 /// What charts and scales need of a day, at the front of its record.
 struct DayTotals {
@@ -80,7 +81,11 @@ struct HourRecord {
     Micro solar = 0, home = 0, grid = 0;
     uint16_t covered = 0;  ///< only while the day is open: seconds spanned by regular solar readings
     uint8_t flags = 0;     ///< kHour...
+    Micro metered = 0;     ///< the grid counter's own change, which a backwards sensor doesn't keep out of `grid`
 };
+/// What to check against the utility's meter: nothing unless readings cover the whole hour.
+std::optional<Micro> metered_grid(const HourRecord& hour);
+
 struct PanelDayRecord {
     int32_t energy = 0;
     int32_t steady = 0;     ///< only while the day is open: energy without gaps, for DayTotals::top_panel
