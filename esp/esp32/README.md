@@ -31,6 +31,7 @@ A replay also needs the readings of the 3 days before it, so it goes back less f
 - **A USB cable** that fits the board and carries data. Many cables that came with small gadgets only charge.
 - **A USB charger**, such as an old phone charger.
 - **If you like, an SD card and a reader** to [keep every reading](#save-everything-on-an-sd-card): a microSD card of up to 32 GB, a "microSD card module" with SPI pins, and six jumper wires. Some boards have a card slot already.
+- **If you like, a small display** to [see your power at a glance](#show-your-power-on-a-small-display). Some boards have one built in.
 
 You also need:
 
@@ -137,6 +138,39 @@ In the folder `solar` on the card are:
 A day takes about 0.4 MB with 20 panels and 0.8 MB with 48, so 32 GB last for over a hundred years.
 
 **You can take the card out** to copy its files, best with the board unplugged. The board goes on without it, and later adds what the card missed, as far back as its own memory has [single readings](#what-it-leaves-out). A new, empty card gets those too.
+
+## Show your power on a small display
+
+This is optional. A small color display shows what your home makes, uses, and sends or buys right now, and what it made today. Sun, moon and clouds follow the day, and at night the display dims.
+
+![The display by day and at night: solar panels, a house and a power line, with the numbers below](../../docs/images/esp32-display.webp)
+
+**No real display has shown this yet.** It was tested only in an emulator and against what the makers write about their boards. If yours works, or if it doesn't, please [tell us](https://github.com/km322/solar-monitor/issues).
+
+Get one of these, or connect a display to the board you have:
+
+| Board or display | Firmware | Its own SD card slot |
+| --- | --- | --- |
+| **Cheap Yellow Display**, 2.8 inches, sold as ESP32-2432S028R | `esp32` | pins `5, 18, 23, 19` |
+| **LilyGO T-Display**, 1.14 inches | `esp32` | none |
+| **Waveshare ESP32-S3-LCD-1.47** | `esp32s3` | pins `21, 14, 15, 16` |
+| **Waveshare ESP32-C6-LCD-1.47** | `esp32c6` | not together with the display |
+| **A display alone**, with SPI pins, a CS pin, the controller ILI9341 (320 x 240) or ST7789 (320 x 240 or 240 x 240) | any | |
+
+The Cheap Yellow Display is the easiest to read, from a few steps away. The small ones are for a desk.
+
+1. **Connect it**, if it isn't part of the board and while the board has no power: VCC to **3V3**, GND to GND, and CS, SCK (or SCL), MOSI (or SDA), DC (or RS), reset and light (BL or LED) to any free pins. On an ESP32 these six are free: `15, 14, 13, 2, 4, 21`.
+2. **Choose it:** hold BOOT for 5 seconds, open the setup page as in [step 3](#3-set-it-up-with-your-phone) and choose your board under **Display**. For a display alone choose **Another one** with its controller, and type its six pins in the order that the page says. The display stays dark while the setup page is open.
+
+**If the colors are wrong** (the sky should be blue and the word MAKING orange), open the setup page again. Under **Its colors** choose **Swap red and blue**, or **Invert them** if the picture looks like a photo negative. Boards with the same name are sold with different displays.
+
+**If a Cheap Yellow Display shows a broken picture or none,** try the other line for it on the setup page. Some are sold with a third controller, the ILI9342, which this firmware can't use.
+
+Good to know:
+
+- The numbers are as new as the last reading, which comes every 5 minutes. When the PVS hasn't answered for 20 minutes, the display says since when instead of showing old numbers.
+- **1 PANEL NEEDS A LOOK** is for panels with no signal or that don't produce. Which one it is, and panels that make less than the others, are only on the dashboard. History isn't on the display either, and touching it does nothing.
+- **Together with an SD card:** an ESP32 has little memory left with both, so the dashboard may fail to load when several people open it. An ESP32-S3 has room for both. An ESP32-C3 or ESP32-C6 can't use both.
 
 ## Check against PG&E
 

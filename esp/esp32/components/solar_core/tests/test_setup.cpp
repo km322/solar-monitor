@@ -127,10 +127,14 @@ bool save(const Settings& settings) {
 }
 
 struct Site {
+    explicit Site(Chip board_chip = Chip::kEsp32) : chip(board_chip) {}
+
     Settings settings;
     Text<33> networks[2] = {Text<33>("Caf\xC3\xA9 <1>"), Text<33>("Home Net")};
-    SetupSite site{settings, {networks, 2}, "http://192.168.4.1", "http://solar-monitor.local", "5, 18, 23, 19",
-                   [](const CardPins& pins) { return pins.cs != 6; }, save};
+    Chip chip;
+    SetupSite site{settings, {networks, 2}, "http://192.168.4.1", "http://solar-monitor.local", "5, 18, 23, 19", chip,
+                   [](const CardPins& pins) { return pins.cs != 6; },
+                   [](const DisplayPins& pins) { return pins.cs != 6; }, save};
     FakeResponse response;
 
     bool ask(Method method, std::string_view target, std::string_view host, std::string_view body = "",
@@ -190,6 +194,56 @@ void test_a_mistake_keeps_what_was_typed_but_saves_nothing() {
     EXPECT(!has(site.response.body, "made-up-pass"));
 }
 
+void test_the_display() {
+    Settings settings;
+    const auto read = [&](const char* fields) { return !read_setup_form(std::string(kGood) + fields, settings); };
+    EXPECT(read("") && !chosen_display(settings).display);
+    EXPECT(read("&display=cyd"));
+    ChosenDisplay chosen = chosen_display(settings);
+    EXPECT(chosen.display == Display::find("cyd") && chosen.pins.dc == 2);
+    EXPECT(!chosen.inverted && !chosen.red_and_blue_swapped);
+    EXPECT(read("&display=t-display&display_colors=both"));
+    chosen = chosen_display(settings);
+    EXPECT(!chosen.inverted && chosen.red_and_blue_swapped);
+    EXPECT(read("&display=st7789&display_pins=5,18,23,16,-,-&display_colors=invert"));
+    chosen = chosen_display(settings);
+    EXPECT(chosen.pins.dc == 16 && chosen.pins.light == kNoPin && !chosen.inverted && !chosen.red_and_blue_swapped);
+
+    EXPECT(!read("&display=nonsense"));
+    EXPECT(!read("&display=cyd&display_colors=nonsense"));
+    EXPECT(!read("&display=st7789"));
+    EXPECT(!read("&display=st7789&display_pins=5,18,23,16"));
+    EXPECT(read("&display_pins=nonsense") && !chosen_display(settings).display);
+}
+
+void test_only_displays_for_this_chip_are_offered() {
+    const auto offers = [](Chip chip, std::string_view name) {
+        Site site(chip);
+        site.ask(Method::kGet, "/", "192.168.4.1");
+        return has(site.response.body, "<option value=\"" + std::string(name) + "\">");
+    };
+    EXPECT(offers(Chip::kEsp32, "cyd") && !offers(Chip::kEsp32, "c6-lcd-1.47"));
+    EXPECT(offers(Chip::kEsp32C6, "c6-lcd-1.47") && !offers(Chip::kEsp32C6, "cyd"));
+    EXPECT(offers(Chip::kEsp32, "ili9341") && offers(Chip::kEsp32C3, "ili9341"));
+}
+
+void test_pins_that_a_display_cannot_have() {
+    const auto error = [](Chip chip, std::string_view fields, std::string_view expected) {
+        Site site(chip);
+        EXPECT(!site.ask(Method::kPost, "/", "192.168.4.1", std::string(kGood) + std::string(fields)));
+        return has(site.response.body, expected);
+    };
+    EXPECT(error(Chip::kEsp32, "&display=ili9341&display_pins=6,14,13,2,-,21", "use those pins for a display."));
+    EXPECT(error(Chip::kEsp32, "&display=t-display&card_pins=5,18,23,19", "use the same pins."));
+    for (const Chip chip : {Chip::kEsp32C3, Chip::kEsp32C6}) {
+        EXPECT(error(chip, "&display=st7789&display_pins=1,2,3,4,-,-&card_pins=5,18,23,19", "together on this chip."));
+    }
+    Site site;
+    EXPECT(site.ask(Method::kPost, "/", "192.168.4.1", std::string(kGood) + "&display=cyd&card_pins=5,18,23,19"));
+    EXPECT(chosen_display(g_saved).display && parse_card_pins(g_saved.card_pins.view()));
+    g_saved = {};
+}
+
 void test_other_mistakes() {
     Site site;
     EXPECT(!site.ask(Method::kPost, "/", "192.168.4.1", std::string(kGood) + "&card_pins=6,7,8,9"));
@@ -214,6 +268,9 @@ int main() {
     test_the_page();
     test_other_addresses_lead_to_the_page();
     test_a_mistake_keeps_what_was_typed_but_saves_nothing();
+    test_the_display();
+    test_only_displays_for_this_chip_are_offered();
+    test_pins_that_a_display_cannot_have();
     test_other_mistakes();
     test_only_its_own_form_saves();
 }

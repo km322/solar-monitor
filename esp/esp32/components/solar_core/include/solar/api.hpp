@@ -49,6 +49,9 @@ void write_history(Json& json, const ApiContext& context, const HistoryQuery& qu
 void write_panels(Json& json, const ApiContext& context);
 void write_panel(Json& json, const ApiContext& context, const PanelInfo& panel);
 
+/// Panels that the page lists as "No signal" or "Not producing". Needs the lock too.
+int count_problems(const ApiContext& context);
+
 /// What a panel makes at full color.
 void write_panel_scale(Json& json, const ApiContext& context);
 

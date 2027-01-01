@@ -49,4 +49,13 @@ bool wait_until_online(uint32_t ms) {
     return xEventGroupWaitBits(g_state, kOnline, pdFALSE, pdTRUE, pdMS_TO_TICKS(ms)) & kOnline;
 }
 
+solar::Text<16> address() {
+    esp_netif_ip_info_t info = {};
+    char text[16] = "";
+    if (wait_until_online(0) && esp_netif_get_ip_info(esp_netif_get_default_netif(), &info) == ESP_OK) {
+        esp_ip4addr_ntoa(&info.ip, text, sizeof text);
+    }
+    return solar::Text<16>(text);
+}
+
 }

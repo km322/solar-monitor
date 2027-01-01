@@ -11,10 +11,9 @@
 
 #include "driver/gpio.h"
 #include "esp_log.h"
-#include "esp_private/esp_gpio_reserve.h"
 #include "esp_vfs_fat.h"
+#include "pins.hpp"
 #include "sdkconfig.h"
-#include "setup_mode.hpp"
 #if CONFIG_SM_NETWORK_QEMU && SOC_SDMMC_HOST_SUPPORTED
 #define SM_EMULATED_CARD 1
 #include "driver/sdmmc_host.h"
@@ -65,11 +64,7 @@ const char* SdCard::usual_pins() {
 }
 
 bool SdCard::usable(const solar::CardPins& pins) {
-    for (int pin : {pins.cs, pins.sck, pins.mosi, pins.miso}) {
-        const bool exists = pin == pins.miso ? GPIO_IS_VALID_GPIO(pin) : GPIO_IS_VALID_OUTPUT_GPIO(pin);
-        if (!exists || pin == setup_mode::kBootButton || esp_gpio_is_reserved(BIT64(pin))) return false;
-    }
-    return true;
+    return can_receive(pins.miso) && can_send(pins.cs) && can_send(pins.sck) && can_send(pins.mosi);
 }
 
 SdCard::Mount SdCard::mount() {

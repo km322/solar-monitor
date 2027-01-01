@@ -1,5 +1,6 @@
 #include "setup_mode.hpp"
 
+#include "display.hpp"
 #include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_system.h"
@@ -30,6 +31,16 @@ constexpr uint64_t kRestartDelayUs = 3'000'000;
 
 constexpr uint64_t kButtonEveryUs = 100'000;
 constexpr int kButtonChecks = 50;
+
+#if CONFIG_IDF_TARGET_ESP32
+constexpr solar::Chip kChip = solar::Chip::kEsp32;
+#elif CONFIG_IDF_TARGET_ESP32S3
+constexpr solar::Chip kChip = solar::Chip::kEsp32S3;
+#elif CONFIG_IDF_TARGET_ESP32C3
+constexpr solar::Chip kChip = solar::Chip::kEsp32C3;
+#else
+constexpr solar::Chip kChip = solar::Chip::kEsp32C6;
+#endif
 
 constexpr uint32_t kWanted = 0x5E709A1D;
 RTC_NOINIT_ATTR uint32_t g_wish;
@@ -97,7 +108,7 @@ void start(const solar::Settings& settings) {
         watch::require("nobody uses the setup page", [] { return web::idle_seconds() < kIdleSeconds; }, 1);
     }
     static solar::SetupSite site(settings, {g_networks, count}, kAddress, net::kHomeUrl, SdCard::usual_pins(),
-                                 SdCard::usable, settings::save);
+                                 kChip, SdCard::usable, display::usable, settings::save);
     web::start_setup(site, restart_soon);
 }
 

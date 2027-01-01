@@ -7,7 +7,7 @@ computer. The headers in `include/solar/` are the contract; this file says why t
 
 **No real board has run this yet.** Everything measured here comes from a computer or from the QEMU emulator with
 the practice PVS. The Wi-Fi, the setup network with its DNS server, the scan for Wi-Fi names and the BOOT button
-have only been compiled for a chip, because the emulator has none of them.
+have only been compiled for a chip, because the emulator has none of them. The same goes for the driver of the display.
 
 Left out on the board: money, filling outages from PG&E's data, battery values.
 
@@ -16,6 +16,7 @@ Left out on the board: money, filling outages from PG&E's data, battery values.
 | PVS task (`PvsWorker`) | polls, live readings, search, connection test, PG&E, updates: one secure connection at a time | 10 KB | only while storing |
 | Web server task (`Dashboard`) | every answer, one after the other | 10 KB | for an answer, 20 s at most; for CSV a day at a time, for a replay a frame |
 | Card task (`CardCopy`), only with an SD card | copies what the card lacks, every 10 s | 6 KB | for a reading, or a frame of a replay |
+| Display task, only with a display | reads what to show every 30 s, draws it 5 times a second | 5 KB | only while reading |
 | Watch (timer) | restarts the board when it can't go on by itself | | none |
 
 ## 1. What is stored, and when
@@ -416,6 +417,28 @@ and no allocation failed. In one of two such runs a pull was refused (section 9)
 A pull and page loads slow each other down. In the emulator, on a busy computer, 4 browsers took 30 s for a page instead
 of 15, 13 of 660 requests went over 30 s instead of 9, and the pull took 94 to 108 s instead of 46 to 54.
 
+**A display** takes 7 KB more at rest: 5 KB of stack, and 1.7 KB for a strip of the picture and its colors. Without one
+nothing is created. The lowest free heap with 4 browsers differs a lot from run to run, because it depends on how many
+answers are on their way at the same moment:
+
+| Display | SD card | Free at rest | Lowest |
+| --- | --- | --- | --- |
+| | | 159,000 | 110,152 to 126,700 in 5 runs |
+| yes | | 152,000 | 82,564 to 118,920 in 6 runs |
+| | yes | 143,000 | 98,696 to 101,860 in 4 runs |
+| yes | yes | 136,000 | 86,132 to 97,328 in 4 runs |
+
+In a longer test, 4 runs each, it was 92,428 to 108,148 bytes without a display and 78,380 to 108,988 with one. So 4
+browsers at once can take a board with Wi-Fi well under the 60 KB that should stay free, even without a display or a
+card. No allocation failed in any of these runs, but the emulator's Ethernet can't show what Wi-Fi does then. Less the
+57 KB for Wi-Fi, a display with a card left 28 KB at the worst, and the real driver of the display, which the emulator
+can't run, takes an estimated 1 KB of that. So the README advises against both on a classic ESP32. The setup page allows
+them, because most of the time nobody has the dashboard open. An ESP32-S3 has 91 KB more at rest.
+
+The display task runs below all others, so drawing waits for them. In the longer test 22 of 1,000 requests took over 5 s
+with a display and 32 without one, which is the emulator's own doing (section 6). The task had 2,392 (esp32), 2,208
+(esp32s3) and 2,584 (esp32c3) of its 5,120 bytes of stack left.
+
 Nothing grows with the length of the history or a reply, and solar_core allocates nothing. **Stack** is what to watch:
 
 - The web task had 3,908 (esp32), 3,692 (esp32s3) and 4,312 (esp32c3) of its 10,240 bytes left after `web_test.py`, with
@@ -431,8 +454,6 @@ Nothing grows with the length of the history or a reply, and solar_core allocate
 `/api/panels/<sn>` and the seven-day average need two passes over the same records (first the peak or the
 count, then the values) where JSON puts a sum before its parts. That is cheaper than a buffer.
 
-**Flash.** The app is about 1,166 KB (esp32), 1,163 (esp32s3), 1,226 (esp32c3) and 1,313 KB (esp32c6) of 1,472. About
-90 of them are for the SD card. What doesn't fit there cannot be installed by the button.
 FLASHLINE
 
 ## 4. Numbers as Python prints them
@@ -503,6 +524,38 @@ Members come in Python's order, with `", "` and `": "`.
 
 **The SD card** is on only when its pins are in the settings. Pins that the flash or the BOOT button uses are refused on
 the setup page and ignored at the start: driving those would keep the board from starting.
+
+**The display** (`display.hpp`, `screen.hpp`, `canvas.hpp`) is on only when it is chosen on the setup page. It shows
+what `/api/now` has, from the same history, and never asks the PVS itself.
+
+- **Old numbers never look current.** Without the right time (after a power cut, until the internet or the PVS gives it)
+  or without any reading it says that it waits for one, and shows the board's address. Like the page, it is offline when
+  the last reading is over 20 minutes old. Home below zero keeps its minus sign.
+- **Strips.** A whole picture for 320 x 240 pixels would take 150 KB. So each dot of the picture is 2 x 2 pixels, and
+  `draw_screen()` runs once for every 4 rows of dots: drawing outside them does nothing. That takes 640 bytes, and 640
+  more for the line that is being sent.
+- **The pictures are text** (`pictures.hpp`, and the letters in `canvas.cpp`): one letter of `Color` for each dot, so
+  that a change can be read in a pull request. They were drawn for this project and have its license. A `Palette` gives
+  each letter its color for noon, a low sun, the night, and grayed while offline.
+- **One short start sequence** for all displays (`start_display()`). The ILI9341 also gets the voltages and gamma curves
+  that every library sends, because its data sheet leaves open how it starts without them. An ST7789 must not get them,
+  because those commands mean something else there. One that some libraries send to an ILI9341 inverts an ST7789, which
+  explains the advice that a Cheap Yellow Display with two USB sockets needs inverted colors. Started as an ST7789 it
+  doesn't.
+- **Red and blue.** Many libraries set the ST7789 to blue first and then turn that around again with its command 0xC0.
+  This firmware does neither, which gives the same colors.
+- **The choice of colors on the setup page** is there because boards with the same name come with different glass, and a
+  controller can't be asked which one it has.
+- **A board is in the list** only when at least two independent sources agree on its pins, size and offsets, the maker's
+  among them where there is one. A test checks that the picture lands on the glass.
+- **SPI.** The display has SPI3 on the esp32 and esp32s3, and the card SPI2. The esp32c3 and esp32c6 have only SPI2, and
+  two drivers with different pins can't share it, so the setup page refuses both together there. At 20 MHz a picture of
+  320 x 240 takes about 65 ms, and the task sleeps meanwhile.
+- **The emulator has its own panel** (`panel_qemu.cpp`): its SPI never finishes the first transfer of the real driver.
+  Its panel is a picture in memory. To see it, run QEMU with `-display sdl` and use `screendump` in its monitor.
+- **Light.** It goes on after the first picture was sent, so the noise in a display's memory at the start never shows.
+  At night it has a tenth of its brightness. Sunrise and sunset are those of California, but it stays day while the
+  panels make power.
 
 **The roof drawing** (`roof.hpp`, `RoofFlash`) says where each panel is on the roof, and can have the order of their
 numbers. The page makes, reads and draws it; the board checks it, keeps it and takes only the numbers from it.
@@ -658,7 +711,7 @@ there `HistoryFlash` maps the partition again each time.
 
 | Test | Checks |
 | --- | --- |
-| `make -j test host headers` in `components/solar_core` | each source file by itself, with ASan and UBSan; every fixture of `solar_monitor/dev/fixtures` cut in two at every byte; random bytes for every decoder; power cuts; that each header compiles alone |
+| `make -j test host headers` in `components/solar_core` | each source file by itself, with ASan and UBSan; every fixture of `solar_monitor/dev/fixtures` cut in two at every byte; random bytes for every decoder; power cuts; that each header compiles alone; the display's pictures in every state and size |
 | `tools/compare_energy.py` | the energy math against the Python app's (section 1) |
 | `tools/contract_test.py` | every answer against the Python app's (below) |
 | `tools/web_test.py` | a running board against the Python app's web server: every method at every address, headers, host names, files, roof drawings; a request that never ends, connections without a request |
@@ -669,6 +722,10 @@ GitHub Actions runs the first three and builds the firmware for all four chips. 
 (`./build.sh qemu`) or a board, and the last one is `./build.sh update-test`. The number to watch in the load test is
 the lowest free heap with 4 browsers: 120 KB on the emulator's Ethernet, because Wi-Fi takes about 57 KB more and at
 least 60 KB should stay free.
+
+**The pictures of the display** (`test_screen.cpp`) are checked three ways: every word and number must be there as a
+whole with free space around it; the picture must be the same in strips and as a whole; and checksums say which part of
+which picture changed. The test then saves that picture in `build/` for looking at it.
 
 **The contract test** makes one history, gives it to the Python app and to `tests/host` (all of solar_core over a
 simulated flash, with the commands that `host.cpp` lists on stdin), asks both for every address at the same moments

@@ -19,6 +19,7 @@ inline constexpr int kCloseSeconds = 3 * kHourSeconds;  ///< how long a day stay
 static_assert(kFinalSeconds + kGapSeconds < kCloseSeconds, "a day must be written from final hours only");
 inline constexpr int kPanelLookback = 3 * kDaySeconds;  ///< an older reading is no baseline for a panel's day
 inline constexpr Micro kProducingKw = 50'000;
+inline constexpr Micro kFlowKw = 50'000;                ///< up to this, no power comes from or goes to the grid
 inline constexpr int kRedSeconds = kDaySeconds;         ///< producing time without energy that turns a panel red
 
 /// One whole-system reading, as much of it as the energy math needs.

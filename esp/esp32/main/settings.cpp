@@ -28,6 +28,9 @@ void for_each_field(Settings& settings, Visit visit) {
     visit("username", settings.username);
     visit("password", settings.password);
     visit("card_pins", settings.card_pins);
+    visit("display", settings.display);
+    visit("display_pins", settings.display_pins);
+    visit("display_colors", settings.display_colors);
     visit("pge_username", settings.pge_username);
     visit("pge_password", settings.pge_password);
     visit("pge_account", settings.pge_account);

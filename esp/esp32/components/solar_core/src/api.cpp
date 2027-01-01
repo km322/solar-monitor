@@ -12,7 +12,6 @@
 namespace solar {
 namespace {
 
-constexpr Micro kFlowKw = 50'000;
 constexpr int kPowerCycleHintSeconds = kDaySeconds;
 constexpr Date kEarliestDate{2000, 1, 1};
 constexpr int kScaleHistoryDays = 730;
@@ -536,6 +535,21 @@ void write_panels(Json& json, const ApiContext& context) {
     json.key("total_power_w").watts(fleet.site_fresh ? std::optional(total_kw) : std::nullopt);
     json.key("today_kwh").micro(total_kwh);
     write_panels_end(json, context, fleet.newest, site_updated);
+}
+
+int count_problems(const ApiContext& context) {
+    const HistoryReader& history = context.history;
+    const PanelNumbers numbers(history);
+    const Time today = context.zone.day_start(context.now);
+    const Fleet fleet = read_fleet(context, numbers, history.latest(), today);
+    int count = 0;
+    for (int i = 0; i < history.panel_count(); ++i) {
+        if (!numbers.number(i)) continue;
+        const PanelInfo panel = history.panel(i);
+        const PanelStatus status = panel_status(panel, fleet, history.panel_day(panel.id, today).kwh);
+        count += status == PanelStatus::kOrange || status == PanelStatus::kRed;
+    }
+    return count;
 }
 
 void write_panel(Json& json, const ApiContext& context, const PanelInfo& panel) {

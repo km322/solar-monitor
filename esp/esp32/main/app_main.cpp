@@ -2,6 +2,7 @@
 
 #include "card_task.hpp"
 #include "clock.hpp"
+#include "display.hpp"
 #include "esp_log.h"
 #include "history_flash.hpp"
 #include "https.hpp"
@@ -81,6 +82,7 @@ void start_dashboard(const solar::Settings& settings) {
     pvs_task::start(worker, check_tools, updater);
     web::start_dashboard(dashboard, pvs_task::check);
     if (card) card_task::start(*card);
+    display::start(solar::chosen_display(settings), {history, logger, clock, zone, lock});
 }
 
 }

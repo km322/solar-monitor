@@ -22,4 +22,7 @@ void start_setup_network(const char* wifi_name, const char* password);
 /// Waits up to `ms` for an address on the home network; false if there is none by then.
 bool wait_until_online(uint32_t ms);
 
+/// That address, "192.168.1.50"; empty without one.
+solar::Text<16> address();
+
 }
