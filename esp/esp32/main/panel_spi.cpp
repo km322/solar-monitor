@@ -61,9 +61,11 @@ void pulse_reset(gpio_num_t pin) {
 
 bool start_light(int pin) {
     ledc_timer_config_t timer = {};
+    timer.speed_mode = LEDC_LOW_SPEED_MODE;
     timer.duty_resolution = LEDC_TIMER_8_BIT;
     timer.freq_hz = 5'000;
     ledc_channel_config_t channel = {};
+    channel.speed_mode = LEDC_LOW_SPEED_MODE;
     channel.gpio_num = pin;
     return ledc_timer_config(&timer) == ESP_OK && ledc_channel_config(&channel) == ESP_OK;
 }

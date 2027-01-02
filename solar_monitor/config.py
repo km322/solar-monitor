@@ -9,7 +9,6 @@ The sign-ins in ``.env`` can be protected by ``vault``.
 from __future__ import annotations
 
 import logging
-import math
 import os
 import re
 import secrets
@@ -51,9 +50,9 @@ def _flag(text: str) -> bool:
 
 
 def _number(text: str) -> float:
-    """A finite number as printed on the bill: ``$``, ``,``, ``%`` and spaces are ignored."""
+    """A number below a billion as printed on the bill: ``$``, ``,``, ``%`` and spaces are ignored."""
     value = float(re.sub(r"[$,%\s]", "", text))
-    if not math.isfinite(value):
+    if not abs(value) < 1e9:
         raise ValueError(f"expected a number, got {text!r}")
     return value
 
@@ -286,8 +285,10 @@ def load_settings(path: Path = DEFAULT_CONFIG, reveal: bool = True) -> Settings:
         poll_seconds=_poll_seconds(int(pvs.get("poll_seconds") or defaults.poll_seconds)),
         site_name=env.get("SOLAR_SITE_NAME") or defaults.site_name,
         billing=billing_from_env(env),
-        dashboard_login=_login_from_env(env, "DASHBOARD_USERNAME", "DASHBOARD_PASSWORD", "dashboard sign-in"),
-        pge_login=_login_from_env(env, "PGE_USERNAME", "PGE_PASSWORD", "the PG&E check"),
+        dashboard_login=_login_from_env(
+            env, "DASHBOARD_USERNAME", "DASHBOARD_PASSWORD", "dashboard sign-in is"
+        ),
+        pge_login=_login_from_env(env, "PGE_USERNAME", "PGE_PASSWORD", "the PG&E check is"),
         pge_account=(env.get("PGE_ACCOUNT") or "").strip() or None,
         pge_protected=pge_protected,
         gmail_login=_gmail_login(env),
@@ -320,13 +321,13 @@ def _login_from_env(env: dict[str, str], name: str, secret: str, feature: str) -
         return username, password
     if username or password:
         missing = secret if username else name
-        log.warning("%s is off: %s in .env is empty; set both to turn it on", feature, missing)
+        log.warning("%s off: %s in .env is empty; set both to turn it on", feature, missing)
     return None
 
 
 def _gmail_login(env: dict[str, str]) -> tuple[str, str] | None:
     """The Gmail address and app password for the alerts. Google shows that password with spaces in it."""
-    login = _login_from_env(env, "GMAIL_ADDRESS", "GMAIL_APP_PASSWORD", "email alerts")
+    login = _login_from_env(env, "GMAIL_ADDRESS", "GMAIL_APP_PASSWORD", "email alerts are")
     if login is None:
         return None
     try:

@@ -136,12 +136,18 @@ def _firewall_command(port: int) -> str | None:
     return None
 
 
+def _lingers() -> bool:
+    """Whether the user's services start at boot and go on after a logout."""
+    return "Linger=yes" in _run("loginctl", "show-user", _user_name(), "--property=Linger").stdout
+
+
 def install(port: int) -> int:
     _check_system()
     LOGS.mkdir(exist_ok=True)
     UNIT_PATH.parent.mkdir(parents=True, exist_ok=True)
     UNIT_PATH.write_text(unit_text(), encoding="utf-8")
-    lingers = _run("loginctl", "--no-ask-password", "enable-linger", _user_name()).returncode == 0
+    enabled = _run("loginctl", "--no-ask-password", "enable-linger", _user_name())
+    lingers = enabled.returncode == 0 or _lingers()
     result = _reload()
     if result.returncode != 0:
         print(
@@ -208,6 +214,6 @@ def state() -> State | None:
         facts.append(f"pid = {values['MainPID']}")
     else:
         hints.append(f"Details:  {JOURNAL}")
-    if "Linger=yes" not in _run("loginctl", "show-user", _user_name(), "--property=Linger").stdout:
+    if not _lingers():
         hints.append(f"It does not start at boot yet. Run this command once:  {_linger_command()}")
     return State(running, facts, _unit_python(), hints)

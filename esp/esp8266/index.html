@@ -77,7 +77,7 @@ function showNow(newest) {
   $("solar").textContent = kw(newest.solar);
   $("home").textContent = kw(newest.home);
   $("grid").textContent = kw(Math.abs(newest.grid));
-  $("direction").textContent = newest.grid < 0 ? "To grid" : "From grid";
+  $("direction").textContent = isNaN(newest.grid) ? "Grid" : newest.grid < 0 ? "To grid" : "From grid";
 }
 
 function drawToday() {

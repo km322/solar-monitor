@@ -293,6 +293,23 @@ void test_another_pull_while_one_runs() {
     EXPECT(here.sync->state() == State::kIdle && here.pge.asked.size() == asked);
 }
 
+
+void test_a_choice_while_the_wait_ends() {
+    static World* world;
+    World here;
+    world = &here;
+    here.want_code();
+    here.pull();
+    here.clock.pass(PgeSync::kCodeWaitSeconds);
+    here.room.on_close = [] {
+        const Guard guard(world->lock);
+        EXPECT(world->sync->choose("Email").status == 409);
+    };
+    here.sync->work(false);
+    here.sync->work(false);
+    EXPECT(here.sync->state() == State::kIdle && here.pge.asked.size() == 1);
+}
+
 }
 
 int main() {
@@ -308,4 +325,5 @@ int main() {
     test_two_rejections_pause_it();
     test_failures();
     test_another_pull_while_one_runs();
+    test_a_choice_while_the_wait_ends();
 }

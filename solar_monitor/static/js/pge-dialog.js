@@ -22,6 +22,8 @@ const LOADING = {
   option: "Asking PG&E to send a code",
   code: "Checking the code",
 };
+/** The ones that wait for a whole pull. */
+const PULLS = ["pull", "full", "wait"];
 let pgeRequest = 0;
 let pollTimer = null;
 /** PG&E's data or its sign-in may have changed since the window opened. */
@@ -98,7 +100,7 @@ function waitForPull(id, kind, polls) {
 function showLoading(kind) {
   $("pg-body").setAttribute("aria-busy", "true");
   setDialogStatus("pg-status", `${LOADING[kind]}...`);
-  setChildren($("pg-body"), [loadingView(LOADING[kind], kind !== "open")]);
+  setChildren($("pg-body"), [loadingView(LOADING[kind], kind !== "open", PULLS.includes(kind) ? "This can take a few minutes." : undefined)]);
 }
 
 /** Try again repeats only a pull. Anything else starts over from where the check stands, so no code is sent twice. */

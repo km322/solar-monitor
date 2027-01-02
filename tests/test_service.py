@@ -67,6 +67,16 @@ class LaunchdTests(unittest.TestCase):
             launchctl.assert_not_called()
         self.assertIn("inside ~/Downloads", output.getvalue())
 
+    def test_the_suggested_move_works_for_a_folder_with_an_apostrophe(self):
+        output = StringIO()
+        with (
+            mock.patch.object(service_macos, "protected_folder", return_value="~/Downloads"),
+            mock.patch.object(service_macos, "PROJECT_ROOT", Path("/Users/x/Downloads/Ket's code")),
+            redirect_stdout(output),
+        ):
+            service_macos.install()
+        self.assertIn("mv '/Users/x/Downloads/Ket'\"'\"'s code' ~/solar-monitor\n", output.getvalue())
+
 
 class MacInstallTests(unittest.TestCase):
     """Installing and uninstalling against a pretend ``launchctl``."""
@@ -116,7 +126,24 @@ class MacInstallTests(unittest.TestCase):
         self.assertIn(self.bootstrap_error, output)
         self.assertNotIn("Installed", output)
 
-    def test_uninstall_stops_the_agent_and_removes_its_plist(self):
+    def test_sudo_is_refused_but_a_real_root_login_is_not(self):
+        with (
+            mock.patch.object(service_macos.os, "getuid", return_value=0),
+            mock.patch.dict(service_macos.os.environ, SUDO_USER="sol"),
+        ):
+            for action in (service_macos.install, service_macos.uninstall):
+                with self.subTest(action=action.__name__), self.assertRaises(SystemExit) as stop:
+                    action()
+                self.assertIn("without sudo", str(stop.exception))
+        self.assertEqual(self.commands, [])
+        self.assertFalse(self.plist.exists())
+        with (
+            mock.patch.object(service_macos.os, "getuid", return_value=0),
+            mock.patch.dict(service_macos.os.environ),
+        ):
+            service_macos.os.environ.pop("SUDO_USER", None)
+            self.assertEqual(self.output_of(service_macos.install)[0], 0)
+
         self.output_of(service_macos.install)
         self.commands.clear()
         code, output = self.output_of(service_macos.uninstall)
@@ -296,6 +323,25 @@ class SharedTests(unittest.TestCase):
             code, output = self.output_of("install")
         self.assertEqual(code, 1)
         self.assertIn("bad port", output)
+        self.backend.install.assert_not_called()
+
+    def test_install_stops_at_a_time_zone_or_port_the_app_refuses(self):
+        for settings in (Settings(timezone="PST"), Settings(web_port=80800)):
+            self.load.return_value = settings
+            for platform in ("linux", "win32"):
+                with self.subTest(settings=settings, platform=platform):
+                    with mock.patch.object(service.sys, "platform", platform):
+                        code, output = self.output_of("install")
+                    self.assertEqual(code, 1)
+                    self.assertIn("The settings are not valid", output)
+        self.backend.install.assert_not_called()
+
+    def test_install_stops_without_a_time_zone_database_and_says_how_to_get_one(self):
+        with (
+            mock.patch.object(service.system, "time_zone_problem", return_value="Install tzdata."),
+            mock.patch.object(service.sys, "platform", "win32"),
+        ):
+            self.assertEqual(self.output_of("install"), (1, "Install tzdata.\n"))
         self.backend.install.assert_not_called()
 
     def test_macos_installs_without_reading_the_settings(self):

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import plistlib
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -61,12 +62,22 @@ def _launchctl(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["launchctl", *args], capture_output=True, text=True)
 
 
+def _refuse_sudo() -> None:
+    """Stop under sudo, which would leave root's files where the user's own agent has to write."""
+    if os.getuid() == 0 and os.environ.get("SUDO_USER", "root") != "root":
+        raise SystemExit(
+            f"Run this without sudo: the service belongs to your own user ({os.environ['SUDO_USER']}) "
+            "and needs no root."
+        )
+
+
 def install() -> int:
+    _refuse_sudo()
     folder = protected_folder()
     if folder:
         print(
             f"The project is inside {folder}, which macOS blocks for background services.\n"
-            f"Move it first, for example:  mv '{PROJECT_ROOT}' ~/solar-monitor\n"
+            f"Move it first, for example:  mv {shlex.quote(str(PROJECT_ROOT))} ~/solar-monitor\n"
             "then run this command again from the new folder."
         )
         return 1
@@ -85,6 +96,7 @@ def install() -> int:
 
 
 def uninstall() -> int:
+    _refuse_sudo()
     if PLIST_PATH.exists():
         _launchctl("bootout", _domain(), str(PLIST_PATH))
         PLIST_PATH.unlink()

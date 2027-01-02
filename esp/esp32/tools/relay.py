@@ -1,8 +1,8 @@
 """Runs the board's C++ code on a computer and makes the HTTPS requests that it asks for.
 
-The C++ side is ``tests/relay_internet.hpp``. A request is a line with tabs between ``fetch``, the time it
-may take (ms), the address and the lengths of its headers and its body, or ``-`` for a GET. Headers and body
-follow. The answer has the same form: outcome, status and two lengths.
+The C++ side is ``tests/relay_internet.hpp``. A request is a line with tabs between ``fetch``, the address
+and the lengths of its headers and its body, or ``-`` for a GET. Headers and body follow. The answer has the
+same form: outcome, status and two lengths.
 """
 
 import subprocess
@@ -16,7 +16,6 @@ class Request:
     url: str
     headers: dict[str, str]
     body: bytes = b""
-    seconds: float = 60
 
 
 @dataclass
@@ -39,12 +38,12 @@ def next_line(process: subprocess.Popen, internet: Internet | None) -> str:
         words = line.decode(errors="replace").rstrip("\n").split("\t")
         if words[0] != "fetch":
             return "\t".join(words)
-        _, milliseconds, url, head_size, body_size = words
+        _, url, head_size, body_size = words
         head = process.stdout.read(int(head_size)).decode()
         body = b"" if body_size == "-" else process.stdout.read(int(body_size))
         headers = dict(line.split(": ", 1) for line in head.splitlines())
         method = "GET" if body_size == "-" else "POST"
-        reply = internet(Request(method, url, headers, body, int(milliseconds) / 1000))
+        reply = internet(Request(method, url, headers, body))
         head = "".join(f"{name}: {value}\r\n" for name, value in reply.headers).encode(
             "utf-8", "surrogateescape"
         )

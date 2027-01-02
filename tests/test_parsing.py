@@ -66,7 +66,9 @@ class ValueTests(unittest.TestCase):
 
 class TimeTests(unittest.TestCase):
     def test_msmt_timestamp(self):
-        self.assertEqual(parse_msmt("1970-01-01T00:01:00Z"), 60)
+        self.assertEqual(parse_msmt("2000-01-01T00:01:00Z"), 946684860)
+        self.assertIsNone(parse_msmt("1999-12-31T23:59:59Z"))
+        self.assertIsNone(parse_msmt("0001-01-01T00:00:00Z"))
         self.assertEqual(parse_msmt(" 2026-11-12T09:45:00Z "), 1794476700)
         self.assertIsNone(parse_msmt("garbage"))
         self.assertIsNone(parse_msmt(None))

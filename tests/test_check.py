@@ -8,10 +8,12 @@ import re
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest import mock
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from solar_monitor import check, discover, store
+from solar_monitor import check, discover, store, system
 from solar_monitor.config import Settings
 from solar_monitor.dev.mockpvs import MockPVS
 from tests.helpers import clean_environment, closed_port
@@ -19,6 +21,7 @@ from tests.helpers import clean_environment, closed_port
 OTHER_SERIAL = "Z9999"
 PRACTICE_PASSWORD = "T0001"
 HOME_NETWORK = ipaddress.IPv4Network("192.168.1.0/24")
+ZONES = ("America/Los_Angeles", "Asia/Tokyo")
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
@@ -30,6 +33,17 @@ def digits_hidden(text: str) -> str:
 def expected_output(name: str) -> str:
     """What the command printed when its layout was last changed on purpose."""
     return (FIXTURES / name).read_text(encoding="utf-8")
+
+
+def shown_times(text: str, zone: str) -> list[datetime]:
+    """Every date with a time in ``text``, read as a time in ``zone``."""
+    found = re.findall(r"\d{4}-\d\d-\d\d \d\d:\d\d", text)
+    return [datetime.strptime(item, "%Y-%m-%d %H:%M").replace(tzinfo=ZoneInfo(zone)) for item in found]
+
+
+def all_are_recent(times: list[datetime]) -> bool:
+    """Whether the practice PVS's reading time and panel times are there and about now."""
+    return len(times) >= 2 and all(abs(datetime.now(UTC) - shown) < timedelta(hours=1) for shown in times)
 
 
 def run_check(*argv: str) -> tuple[int, str]:
@@ -58,6 +72,32 @@ class CheckCommandTests(unittest.TestCase):
             config.write_text("[dashboard\n")
             self.assertEqual(check.main(["--config", str(config)]), 1)
         self.assertIn("The settings are not valid", out.getvalue())
+
+    def test_a_missing_time_zone_database_is_not_blamed_on_the_settings(self):
+        out = io.StringIO()
+        missing = mock.Mock(side_effect=ZoneInfoNotFoundError("No time zone found"))
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            clean_environment(),
+            redirect_stdout(out),
+            mock.patch.object(check, "ZoneInfo", missing),
+            mock.patch.object(system, "ZoneInfo", missing),
+        ):
+            config = Path(tmp) / "config.toml"
+            config.write_text('[site]\ntimezone = "America/Los_Angeles"\n')
+            self.assertEqual(check.main(["--mock", "--config", str(config)]), 1)
+        self.assertIn("Python has no time zone database", out.getvalue())
+        self.assertNotIn("settings", out.getvalue())
+
+    def test_times_are_printed_in_the_time_zone_of_the_settings(self):
+        for zone in ZONES:
+            out = io.StringIO()
+            with tempfile.TemporaryDirectory() as tmp, clean_environment(), redirect_stdout(out):
+                config = Path(tmp) / "config.toml"
+                config.write_text(f'[site]\ntimezone = "{zone}"\n')
+                self.assertEqual(check.main(["--mock", "--no-save", "--config", str(config)]), 0)
+            with self.subTest(zone):
+                self.assertTrue(all_are_recent(shown_times(out.getvalue(), zone)))
 
     def test_missing_serial_fails_without_logging_in(self):
         with MockPVS() as pvs:
@@ -237,6 +277,12 @@ class DiagnoseTests(unittest.TestCase):
         self.assertAlmostEqual(panels["total_w"], sum(row["watts"] for row in panels["rows"]))
         self.assertTrue(all(isinstance(row["last_report"], int) for row in panels["rows"]))
         self.assertNotIn(PRACTICE_PASSWORD, json.dumps(result))
+
+    def test_times_are_in_the_time_zone_of_the_settings(self):
+        for zone in ZONES:
+            with self.subTest(zone):
+                result = self.diagnose(Settings(timezone=zone), practice=True)
+                self.assertTrue(all_are_recent(shown_times(json.dumps(result), zone)))
 
     def test_the_configured_pvs_is_used_and_its_password_never_appears(self):
         with MockPVS() as pvs:

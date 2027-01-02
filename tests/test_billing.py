@@ -1,5 +1,6 @@
 """PG&E NEM 2.0 money estimates, checked against hand calculations from docs/pge-billing-spec.md."""
 
+import re
 import shutil
 import tempfile
 import unittest
@@ -72,6 +73,10 @@ class TariffTests(unittest.TestCase):
         self.assertEqual(self.rate(2026, 11, 27, 18), 0.39757)
         self.assertEqual(self.rate(2026, 11, 27, 9), 0.36757)
         self.assertEqual(self.rate(2026, 2, 10, 18), 0.46460)
+        self.assertEqual(self.rate(2027, 7, 15, 17), 0.51970)
+        self.assertEqual(self.rate(2027, 7, 15, 15), 0.39670)
+        self.assertEqual(self.rate(2027, 1, 1, 18), 0.39487)
+        self.assertEqual(self.rate(2027, 1, 1, 9), 0.36487)
         self.assertIsNone(self.rate(2025, 12, 31, 12))
 
     def test_summer_runs_from_june_1_to_september_30(self):
@@ -83,10 +88,13 @@ class TariffTests(unittest.TestCase):
     def test_nbc_epochs(self):
         self.assertEqual(self.tariff.nbc(date(2026, 2, 1)), 0.03445)
         self.assertEqual(self.tariff.nbc(date(2026, 3, 1)), 0.01230)
+        self.assertEqual(self.tariff.nbc(date(2026, 12, 31)), 0.01230)
+        self.assertEqual(self.tariff.nbc(date(2027, 1, 1)), 0.01823)
 
     def test_medical_baseline_nbc_leaves_out_the_wildfire_fund_charge(self):
         tariff = billing.Tariff(billing.Household(medical_baseline=True))
         self.assertEqual(tariff.nbc(date(2026, 11, 10)), 0.00639)
+        self.assertEqual(tariff.nbc(date(2027, 1, 1)), 0.01278)
 
     def test_provisional_nbc_entries_are_ignored(self):
         tmp = tempfile.TemporaryDirectory()
@@ -95,11 +103,11 @@ class TariffTests(unittest.TestCase):
         shutil.copytree(billing.TARIFF_DIR / "pge", folder)
         with (folder / "common.toml").open("a") as handle:
             handle.write(
-                "\n[[nbc]]\nstart = 2027-01-01\ntotal_non_care = 0.01842\n"
-                'total_medical_baseline = 0.01200\nstatus = "provisional"\n'
+                "\n[[nbc]]\nstart = 2099-01-01\ntotal_non_care = 9.0\n"
+                'total_medical_baseline = 9.0\nstatus = "provisional"\n'
             )
         tariff = billing.Tariff(billing.Household(), directory=Path(tmp.name))
-        self.assertEqual(tariff.nbc(date(2027, 1, 15)), 0.01230)
+        self.assertEqual(tariff.nbc(date(2099, 1, 15)), self.tariff.nbc(date(2099, 1, 15)))
 
     def test_baseline_allowance(self):
         self.assertEqual(self.tariff.baseline_daily_kwh(date(2026, 7, 1)), 6.5)
@@ -111,9 +119,20 @@ class TariffTests(unittest.TestCase):
         self.assertEqual(tariff.baseline_daily_kwh(date(2026, 11, 1)), 12.9)
 
     def test_review_date_is_the_earlier_of_the_common_and_schedule_files(self):
-        self.assertEqual(
-            self.tariff.review_by, min(self.tariff.common["review_by"], self.tariff.schedule["review_by"])
-        )
+        for earlier, later in (("common", "e-tou-c"), ("e-tou-c", "common")):
+            with self.subTest(earlier=earlier), tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp) / "pge"
+                shutil.copytree(billing.TARIFF_DIR / "pge", folder)
+                for name, day in ((earlier, "2030-01-01"), (later, "2031-01-01")):
+                    path = folder / f"{name}.toml"
+                    path.write_text(re.sub(r"(?m)^review_by = .*$", f"review_by = {day}", path.read_text()))
+                tariff = billing.Tariff(billing.Household(), directory=Path(tmp))
+                self.assertEqual(tariff.review_by, date(2030, 1, 1))
+
+    def test_rates_as_of_is_the_start_of_the_prices_in_effect(self):
+        self.assertEqual(self.tariff.rates_as_of(date(2026, 12, 31)), date(2026, 3, 1))
+        self.assertEqual(self.tariff.rates_as_of(date(2027, 1, 1)), date(2027, 1, 1))
+        self.assertEqual(self.tariff.rates_as_of(date(2025, 12, 31)), date(2026, 1, 1))
 
     def test_nsc_rate_lookup(self):
         self.assertEqual(self.tariff.nsc_rate("2026-12"), 0.02804)
@@ -316,21 +335,29 @@ class LedgerTests(DatabaseTestCase):
             self.assertEqual(result, expected, month)
 
     def test_a_seed_from_the_previous_solar_year_is_ignored_after_the_true_up(self):
-        self.seed(ytd_mdc=10.0)
-        next_year = date(2027, 2, 10)
-        self.conn.execute("DELETE FROM meter_readings")
-        write_meter_days(self.conn, next_year)
-        now = midnight(next_year, LA) + 86400 - 60
-        result = billing.money(self.conn, self.household, LA, now)["true_up"]
-        self.assertEqual(result["month"], "January 2028")
+        self.seed(period_end=date(2026, 10, 20), ytd_mdc=10.0)
+        self.household.true_up_month = "2026-10"
+        result = billing.money(self.conn, self.household, LA, self.end_of_day)["true_up"]
+        self.assertEqual(result["month"], "October 2027")
         self.assertAlmostEqual(result["balance"], round(LEDGER_NET_COST - LEDGER_BASELINE, 2))
         self.assertAlmostEqual(result["balance"], -2.15)
-        paid_out = 8.0 * self.nsc_rate("2028-01") - 2.0 * NBC - SURCHARGE * 2.0
+        paid_out = 8.0 * self.nsc_rate("2027-10") - 2.0 * NBC - SURCHARGE * 2.0
         self.assertAlmostEqual(result["nsc_paid_out"], round(paid_out, 2))
         self.assertEqual(result["estimated_due"], 0.0)
         self.assertTrue(result["partial"])
-        self.assertEqual(result["logger_from"], midnight(date(2027, 2, 1), LA))
-        self.assertEqual(result["since"], midnight(next_year, LA))
+        self.assertEqual(result["logger_from"], midnight(date(2026, 11, 1), LA))
+        self.assertEqual(result["since"], midnight(self.DAY, LA))
+
+    def test_a_minimum_delivery_total_typed_as_the_credit_the_bill_prints_counts_the_same(self):
+        self.seed(ytd_mdc=11.29)
+        expected = billing.money(self.conn, self.household, LA, self.end_of_day)["true_up"]
+        self.seed(ytd_mdc=-11.29)
+        result = billing.money(self.conn, self.household, LA, self.end_of_day)["true_up"]
+        self.assertEqual(result, expected)
+
+    def test_the_note_names_the_start_of_the_prices_in_effect(self):
+        note = billing.money(self.conn, self.household, LA, self.end_of_day)["note"]
+        self.assertEqual(note, "Estimated with PG&E E-TOU-C (NEM 2.0) prices since March 1, 2026.")
 
     def test_bucket_money_totals_are_unknown_without_priced_hours(self):
         buckets = make_buckets("week", date(2026, 9, 15), LA)

@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import { $, failAll, request, settle } from "./page.mjs";
+import { isoDate, midDate } from "../../solar_monitor/static/js/format.js";
 import * as history from "../../solar_monitor/static/js/history.js";
 import * as home from "../../solar_monitor/static/js/home.js";
 import * as panels from "../../solar_monitor/static/js/panels.js";
@@ -97,6 +98,15 @@ test("a late error is dropped, the newest one is reported", async () => {
   await assert.rejects(next, /Failed to fetch/);
 });
 
+test("a load that gets no answer for half a minute fails, so that the page can say so", async (t) => {
+  const limit = new AbortController();
+  const timeout = t.mock.method(AbortSignal, "timeout", () => limit.signal);
+  const load = home.load();
+  assert.deepEqual(timeout.mock.calls[0].arguments, [30_000]);
+  limit.abort(new DOMException("too late", "TimeoutError"));
+  await assert.rejects(load, /too late/);
+});
+
 test("the panels' answer puts no banner over a replay that opened meanwhile", async () => {
   const load = panels.load();
   const late = sent("/api/panels", panelsAnswer({ state: "offline", last_site_update: NOW - 3600 }));
@@ -134,7 +144,7 @@ test("Lifetime starts with PG&E's first month in kWh, and with the readings in d
   sent("/api/history?range=lifetime", answer).answer();
   await settle();
   const january = { ...year, end: new Date(2024, 1, 1).getTime() / 1000 };
-  request("/api/history?range=year&date=2024-07-02").answer({ ...answer, range: "year", buckets: [january] });
+  request(`/api/history?range=year&date=${isoDate(midDate(year))}`).answer({ ...answer, range: "year", buckets: [january] });
   await load;
   assert.equal($("hist-title").textContent, "Since Jan 2024");
   state.histMode = "money";

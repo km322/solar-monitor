@@ -4,7 +4,7 @@ import tracemalloc
 import unittest
 from unittest import mock
 
-from solar_monitor import pdf
+from solar_monitor import config, pdf
 from solar_monitor.bill import read_bill
 from solar_monitor.config import BILLING_FIELDS, SEED_FIELDS, billing_from_env
 from solar_monitor.pdf import page_texts
@@ -112,6 +112,11 @@ class BillTests(unittest.TestCase):
             with self.subTest(reason):
                 self.assertIn(reason, self.refusal(change))
 
+    def test_a_label_printed_many_times_is_checked_once(self):
+        with mock.patch.object(config, "_rate_files", wraps=config._rate_files) as rate_files:
+            self.assertEqual(self.found(("Serial H", "Rate Schedule: X " * 1_000)), {})
+        self.assertLess(rate_files.call_count, 10)
+
     def test_a_file_that_is_no_readable_pdf_is_refused(self):
         bill = make_pdf(*BILL_PAGES)
         for broken in (
@@ -138,6 +143,14 @@ class PdfTests(unittest.TestCase):
         self.addCleanup(tracemalloc.stop)
         self.assertEqual(pdf.DRAWING.findall(b"(" + b"a" * 1_000_000), [])
         self.assertLess(tracemalloc.get_traced_memory()[1], 5_000_000)
+
+    def test_a_long_packed_stream_takes_little_memory(self):
+        zeros = make_pdf("A").replace(b"stream\n", b"stream\n" + b"z" * 700_000)
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        with self.assertRaisesRegex(ValueError, "can't be read"):
+            page_texts(zeros)
+        self.assertLess(tracemalloc.get_traced_memory()[1], 20_000_000)
 
     def test_a_small_file_can_not_unpack_to_a_huge_one(self):
         small = make_pdf("A" * 10_000)

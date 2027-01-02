@@ -104,6 +104,13 @@ class ServiceLinuxTests(unittest.TestCase):
         self.assertIn("Installed and started", output)
         self.assertIn(LINGER_COMMAND, output)
 
+    def test_lingering_that_is_already_on_leaves_no_step(self):
+        self.failing["enable-linger"] = "Access denied"
+        del self.failing["show-user"]
+        code, output = self.output_of(service_linux.install, 8080)
+        self.assertEqual(code, 0)
+        self.assertNotIn("sudo", output)
+
     def test_without_a_systemd_for_the_user_the_exact_command_is_shown(self):
         self.failing["daemon-reload"] = "Failed to connect to bus"
         code, output = self.output_of(service_linux.install, 8080)

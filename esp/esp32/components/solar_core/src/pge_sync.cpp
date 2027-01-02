@@ -87,16 +87,19 @@ void PgeSync::read_hours(PgeHours& hours) const {
 void PgeSync::work(bool after_poll) {
     Wish wish;
     bool daily = false;
+    bool timed_out = false;
     {
         const Guard guard(lock_);
         daily = after_poll && wish_ == Wish::kNone && due();
         if (daily) wish_ = Wish::kPull;
         wish = wish_;
+        timed_out = wish == Wish::kNone && waits_for_ != State::kIdle &&
+                    clock_.uptime_ms() - waiting_since_ms_ >= kCodeWaitSeconds * uint64_t{1000};
+        if (timed_out) waits_for_ = State::kIdle;
     }
     switch (wish) {
         case Wish::kNone:
-            if (waits_for_ == State::kIdle) return;
-            if (clock_.uptime_ms() - waiting_since_ms_ < kCodeWaitSeconds * uint64_t{1000}) return;
+            if (!timed_out) return;
             end_sign_in();
             return fail(kCodeTimedOut);
         case Wish::kPull: start_pull(daily); break;

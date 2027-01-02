@@ -29,7 +29,7 @@ int month_number(std::string_view name) {
     return month;
 }
 
-/// "Thu, 01 Jan 2026 00:00:00 GMT", also with "-" in the date. Nothing for anything else.
+/// "Thu, 01 Jan 2026 00:00:00 GMT", also with "-" in the date or a year of two digits. Nothing for anything else.
 std::optional<Time> parse_cookie_time(std::string_view text) {
     text.remove_prefix(std::min(text.find(',') + 1, text.size()));
     std::string_view parts[6];
@@ -43,7 +43,8 @@ std::optional<Time> parse_cookie_time(std::string_view text) {
     const auto d = parse_digits(day), y = parse_digits(year), h = parse_digits(hour), m = parse_digits(minute),
                s = parse_digits(second);
     if (!d || !month || !y || *y > 9999 || !h || !m || !s || *d > 31) return std::nullopt;
-    const int32_t days = days_from_epoch({static_cast<int16_t>(*y), static_cast<uint8_t>(month), 1}) + *d - 1;
+    const int full_year = *y < 70 ? *y + 2000 : *y < 100 ? *y + 1900 : *y;
+    const int32_t days = days_from_epoch({static_cast<int16_t>(full_year), static_cast<uint8_t>(month), 1}) + *d - 1;
     return Time{days} * kDaySeconds + Time{*h} * kHourSeconds + Time{*m} * 60 + *s;
 }
 

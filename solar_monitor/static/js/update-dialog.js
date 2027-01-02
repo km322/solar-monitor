@@ -191,7 +191,7 @@ function showNewer({ latest, notes }, text, action) {
 
 function showOffer(answer) {
   const button = el("button", { type: "button", className: "btn", onclick: () => install(answer.latest), text: "Update" });
-  showNewer(answer, "Solar Monitor restarts, which takes about a minute.", button);
+  showNewer(answer, "Solar Monitor restarts, which takes a few minutes.", button);
 }
 
 /** A problem that comes with it says why the button can't install this version. */

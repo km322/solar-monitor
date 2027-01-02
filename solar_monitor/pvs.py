@@ -35,6 +35,7 @@ SESSION_REFRESH_SECONDS = 240
 SESSION_TRUST_SECONDS = 30
 RELOGIN_STATUSES = frozenset({401, 403, 500})
 MIN_BUILD = {"PVS6": 61840}
+FIRST_YEAR = 2000
 
 PUBLIC_INFO_VARS = (
     "/sys/info/serialnum",
@@ -91,8 +92,11 @@ class Response:
     set_cookies: list[str]
 
     def json(self):
-        """The decoded body; ``ValueError`` if it is not JSON."""
-        return json.loads(self.body.decode("utf-8", errors="replace"))
+        """The decoded body; ``ValueError`` if it is not JSON, or nested deeper than Python can read."""
+        try:
+            return json.loads(self.body.decode("utf-8", errors="replace"))
+        except RecursionError:
+            raise ValueError("nested too deep") from None
 
 
 def password_from_serial(serial: str) -> str:
@@ -149,10 +153,13 @@ def parse_msmt(value: str | None) -> int | None:
     """An ``msmtEps`` time (``2026-11-12T09:45:00Z``) as unix seconds, or None if it is unreadable.
 
     Any ISO 8601 form is accepted, in case a firmware update changes it; without a zone it is UTC.
+    A time before ``FIRST_YEAR`` is a device without a clock, and too early to show in every time zone.
     """
     try:
         moment = datetime.fromisoformat((value or "").strip())
     except ValueError:
+        return None
+    if moment.year < FIRST_YEAR:
         return None
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=UTC)
@@ -548,7 +555,7 @@ def split_host(host: str) -> tuple[str, int]:
 
 
 def _session_from(response: Response) -> str | None:
-    """The session ID in the login reply's cookie, else in its body."""
+    """The session ID in the login reply's cookie, else in its body if it can be sent in a header."""
     for header in response.set_cookies:
         cookie = SimpleCookie()
         try:
@@ -562,4 +569,5 @@ def _session_from(response: Response) -> str | None:
     except ValueError:
         return None
     session = data.get("session") if isinstance(data, dict) else None
-    return str(session).strip() if session else None
+    session = str(session or "").strip()
+    return session if session.isascii() and session.isprintable() and session.split() == [session] else None

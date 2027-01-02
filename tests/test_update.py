@@ -50,6 +50,7 @@ class UpdateTestCase(unittest.TestCase):
     def setUp(self):
         self.dir = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True)))
         self.enterContext(clean_environment())
+        self.enterContext(mock.patch.object(update.shutil, "disk_usage", return_value=mock.Mock(free=10**12)))
         self.data = self.dir / "data"
         self.db = self.data / "solar.db"
         with closing(store.connect(self.db)) as conn, conn:
@@ -191,6 +192,12 @@ class GitTests(UpdateTestCase):
         self.publish()
         (self.root / "config.toml").write_text("# mine\n")
         self.assert_stops(self.found(), "You changed config.toml, and this version changes it too", True)
+
+    def test_a_file_changed_here_that_the_version_renames_stops_it_too(self):
+        git(self.work, "mv", "solar_monitor/run.py", "solar_monitor/start.py")
+        self.publish()
+        (self.root / "solar_monitor" / "run.py").write_text("raise SystemExit('mine')\n")
+        self.assert_stops(self.found(), "You changed solar_monitor/run.py, and this version changes", True)
 
     def test_a_file_of_yours_where_the_version_adds_one_stays(self):
         (self.work / "notes.txt").write_text("new\n")
@@ -462,7 +469,7 @@ class ThisCopyTests(UpdateTestCase):
             mock.patch.object(update.shutil, "which", return_value="git"),
         ):
             self.assertIsNone(update.this_copy(self.data))
-            task.write_text("1")
+            task.write_text(str(os.getpid() + 1))
             self.assertIsNone(update.this_copy(self.data))
             task.write_text(str(os.getpid()))
             self.assertIsInstance(update.this_copy(self.data), update.GitCopy)

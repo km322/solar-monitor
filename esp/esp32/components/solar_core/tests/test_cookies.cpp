@@ -67,13 +67,13 @@ void test_a_new_value_replaces_the_old_one() {
 
 void test_expired_ones_go() {
     for (const char* end : {"Max-Age=0", "max-age=-1", "Expires=Thu, 01 Jan 1970 00:00:00 GMT",
-                            "expires=Wed, 11-Nov-2026 23:05:44 GMT; secure"}) {
+                            "expires=Wed, 11-Nov-2026 23:05:44 GMT; secure", "Expires=Wed, 09-Jun-99 10:18:14 GMT"}) {
         Jar jar;
         jar.store("a=1; path=/");
         EXPECT(jar.store(std::string("a=; path=/; ") + end) && jar.sent().empty());
     }
     for (const char* end : {"Max-Age=60; Expires=Thu, 01 Jan 1970 00:00:00 GMT", "Expires=Wed, 11 Nov 2037 00:00:00 GMT",
-                            "Expires=soon", "Expires=", "Max-Age="}) {
+                            "Expires=Wed, 09-Jun-37 10:18:14 GMT", "Expires=soon", "Expires=", "Max-Age="}) {
         Jar jar;
         EXPECT(jar.store(std::string("a=1; path=/; ") + end) && jar.sent() == "a=1;");
     }

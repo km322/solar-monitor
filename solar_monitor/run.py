@@ -78,7 +78,7 @@ def _configure_logging(log_file: str | None) -> None:
     )
 
 
-def _dashboard_port(requested: int | None, configured: int) -> int:
+def dashboard_port(requested: int | None, configured: int) -> int:
     """The ``--port`` value, else the configured one; ValueError if it cannot be a port."""
     port = requested or configured
     if not 0 < port < 65536:
@@ -153,7 +153,7 @@ def _pge(settings: Settings, args: argparse.Namespace, db_path: Path, tz: ZoneIn
 def _load(args: argparse.Namespace) -> tuple[Settings, ZoneInfo, int]:
     """The settings, the time zone and the port. One of ``SETTINGS_ERRORS`` if something is not valid."""
     settings = load_settings(Path(args.config))
-    return settings, resolve_timezone(settings.timezone), _dashboard_port(args.port, settings.web_port)
+    return settings, resolve_timezone(settings.timezone), dashboard_port(args.port, settings.web_port)
 
 
 def _is_service(args: argparse.Namespace) -> bool:

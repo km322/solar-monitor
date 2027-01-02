@@ -36,10 +36,14 @@ class FakePgeRoom final : public solar::PgeRoom {
     FakePgeRoom(solar::Internet& internet, const solar::Clock& clock, const solar::PgeLogin& login)
         : internet_(internet), clock_(clock), login_(login) {}
     solar::PgeClient* open() override { return is_free ? &client.emplace(internet_, clock_, login_) : nullptr; }
-    void close() override { client.reset(); }
+    void close() override {
+        client.reset();
+        if (on_close) on_close();
+    }
 
     std::optional<solar::PgeClient> client;
     bool is_free = true;
+    void (*on_close)() = nullptr;
 
    private:
     solar::Internet& internet_;

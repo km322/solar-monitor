@@ -20,7 +20,7 @@ import urllib.request
 from datetime import date
 from pathlib import Path
 from unittest import mock
-from urllib.parse import urlencode, urljoin, urlsplit
+from urllib.parse import quote, urlencode, urljoin, urlsplit
 
 from solar_monitor import __version__, auth, billing, pdf, web
 from solar_monitor.dev import simulate
@@ -217,7 +217,7 @@ class WebTests(unittest.TestCase):
             "/static/%5c..%5cweb.py",
             "/static//example.com/share/x",
             "/static/%5c%5cexample.com%5cshare%5cx",
-            f"/static/{web.STATIC_DIR.as_posix()}/app.js",
+            f"/static/{quote(web.STATIC_DIR.as_posix())}/app.js",
         ):
             self.assertEqual(self.get(path)[0], 404, path)
 
@@ -479,11 +479,27 @@ class WebTests(unittest.TestCase):
 class ConnectionTests(unittest.TestCase):
     """Clients that go quiet or vanish must not pin the server or fill its logs."""
 
-    def connect(self) -> socket.socket:
-        host, port = urlsplit(DEMO).hostname, urlsplit(DEMO).port
+    def connect(self, base: str = "") -> socket.socket:
+        host, port = urlsplit(base or DEMO).hostname, urlsplit(base or DEMO).port
         client = socket.create_connection((host, port), timeout=10)
         self.addCleanup(client.close)
         return client
+
+    def test_connections_over_the_limit_are_closed_at_once(self):
+        db = Path(self.enterContext(tempfile.TemporaryDirectory())) / "solar.db"
+        with mock.patch.object(web, "MAX_CONNECTIONS", 2):
+            server = web.make_server(db, LA, "127.0.0.1", 0, "Test Home")
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        idle = self.connect(base)
+        self.connect(base)
+        self.assertEqual(self.connect(base).recv(1024), b"")
+        idle.close()
+        self.assertTrue(server.free_connections.acquire(timeout=10))
+        server.free_connections.release()
+        self.assertEqual(get(base, "/api/session")[0], 200)
 
     def test_an_idle_connection_is_closed(self):
         self.assertIsNotNone(web.DashboardHandler.timeout)
@@ -1323,10 +1339,13 @@ class SettingsTests(unittest.TestCase):
         return status, json.loads(answer)
 
     def test_a_save_restarts_the_app_once_its_answer_is_sent(self):
+        restarted = threading.Event()
+        self.page.restart.side_effect = restarted.set
         base = start_server(self.db, self.addCleanup, settings=self.page)
         self.assertTrue(json.loads(get(base, "/api/session")[2])["settings"])
         self.assertEqual(json.loads(get(base, "/api/settings")[2]), {"values": {}})
         self.assertEqual(self.post(base, "/api/settings", b'{"PVS_HOST": ""}'), (200, {}))
+        self.assertTrue(restarted.wait(10))
         self.assertEqual(self.page.mock_calls[1:], [mock.call.save(b'{"PVS_HOST": ""}'), mock.call.restart()])
         self.assertEqual(self.post(base, "/api/settings/test-email"), (200, {"problem": None}))
 

@@ -181,6 +181,16 @@ class LiveFeedTests(unittest.TestCase):
         self.assertTrue(feed.read()["ok"])
         self.assertEqual(self.factory.requests, 2)
 
+    def test_a_pvs_without_live_data_is_left_alone_for_a_while(self):
+        feed = self.feed()
+        self.assertTrue(feed.read()["ok"])
+        self.factory.reply = {}
+        for _ in range(12):
+            self.clock.now += 5
+            self.assertEqual(feed.read(), {"ok": False})
+        asked = self.factory.requests + len(self.factory.logins) + self.factory.identity_checks
+        self.assertLessEqual(asked, 12)
+
     def test_a_failure_is_only_logged_at_debug_level_and_never_raised(self):
         feed = self.feed()
         self.factory.reply = RuntimeError("surprise")

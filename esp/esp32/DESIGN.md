@@ -687,7 +687,15 @@ account has the key too, and a key that only one person holds would leave every 
 - **`partitions.csv` must not change**: an update by button can't change it, and the offsets are where the data is. The
   two places for the program, 32 KB of settings, 64 KB for a crash report and 992 KB of history fill the 4 MB.
 - **A release** has the four files that GitHub Actions built for its commit, and the licenses of what is in them, which
-  the build collects from ESP-IDF. `release.yml` drafts it when the tag comes.
+  the build collects from ESP-IDF. `release.yml` drafts it when the tag comes. The steps, in this order:
+  1. Set the new version in `solar_monitor/__init__.py` and `pyproject.toml`, push, and wait until GitHub Actions has
+     passed for that commit.
+  2. Only then push the tag `vX.Y.Z`. From that moment the Python app's git installs update, as they look at the tags.
+     Docker installs and the boards look at the newest published release, so finish the next steps soon.
+  3. Wait for the Release run. If the tag came before step 1 had passed, it fails and makes no draft: run it again.
+  4. Check that the draft has the four `.bin` files and the license file, and write its notes. They must name any
+     Python package that is new, as `docs/maintenance.md` sends users there.
+  5. Publish the draft, and leave immutable releases on.
 - ESP-IDF applies `sdkconfig.defaults` only to a new `sdkconfig`. The build keeps a checksum of the defaults and starts
   over when they change, or when the project is in another folder.
 - The one managed component (mDNS) has a pinned version, so ESP-IDF's lock file stays in the build folder: there would
@@ -729,7 +737,7 @@ there `HistoryFlash` maps the partition again each time.
 
 GitHub Actions runs the first three and builds the firmware for all four chips. The next two need the emulator
 (`./build.sh qemu`) or a board, and the last one is `./build.sh update-test`. The number to watch in the load test is
-the lowest free heap with 4 browsers: 110 to 127 KB on the emulator's Ethernet, without a display or a card. Wi-Fi takes
+the lowest free heap with 4 browsers: 92 to 127 KB on the emulator's Ethernet, without a display or a card. Wi-Fi takes
 about 57 KB more, and at least 60 KB should stay free.
 
 **The pictures of the display** (`test_screen.cpp`) are checked three ways: every word and number must be there as a

@@ -90,6 +90,20 @@ void test_a_page_that_leads_to_another_host() {
     EXPECT(contains(world.pge.asked[3].headers, "sid=s1") && !contains(world.pge.asked[3].headers, "bad"));
 }
 
+void test_a_next_page_named_in_part() {
+    const std::pair<const char*, const char*> pages[] = {
+        {"/myaccount/s/?startURL=https://myaccount.pge.com/myaccount/s/",
+         "https://myaccount.pge.com/myaccount/s/?startURL=https://myaccount.pge.com/myaccount/s/"},
+        {"?x=1", "https://myaccount.pge.com/frontdoor?x=1"},
+        {"next?x=1", "https://myaccount.pge.com/next?x=1"}};
+    for (const auto& [location, url] : pages) {
+        World world;
+        world.pge.answers["frontdoor"].headers[0].second = location;
+        world.pull();
+        EXPECT(world.pge.asked.size() > 2 && world.pge.asked[2].url == url);
+    }
+}
+
 void test_addresses_that_are_refused() {
     for (const char* address : {"http://myaccount.pge.com/a", "https://pge.com.example.com/a", "https://examplepge.com/", "https://",
                                 "https://me@myaccount.pge.com/", "https://myaccount.pge.com\\@example.com/"}) {
@@ -306,6 +320,7 @@ int main() {
     test_a_day_that_is_not_published_yet();
     test_secrets_go_only_where_they_belong();
     test_a_page_that_leads_to_another_host();
+    test_a_next_page_named_in_part();
     test_addresses_that_are_refused();
     test_pages_without_an_end();
     test_a_post_is_never_sent_on();

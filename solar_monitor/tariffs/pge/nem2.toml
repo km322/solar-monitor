@@ -1,5 +1,5 @@
-retrieved = 2026-11-27
-review_by = 2026-12-26
+retrieved = 2027-01-01
+review_by = 2027-01-31
 
 [sources]
 NEM2 = "https://www.pge.com/tariffs/assets/pdf/tariffbook/ELEC_SCHEDS_NEM2.pdf"
@@ -34,4 +34,5 @@ rates = [
   { true_up_month = "2026-10", rate = 0.02740 },
   { true_up_month = "2026-11", rate = 0.02781 },
   { true_up_month = "2026-12", rate = 0.02804 },
+  { true_up_month = "2027-01", rate = 0.02840 },
 ]

@@ -145,9 +145,9 @@ class Tariff:
         """When to check the rates again. A late NSC rate doesn't count: it is shown as estimated."""
         return min(self.common["review_by"], self.schedule["review_by"])
 
-    @property
-    def rates_as_of(self) -> date:
-        return self.epochs[-1]["start"]
+    def rates_as_of(self, day: date) -> date:
+        """The start of the prices in effect on ``day``, or of the first known ones before them."""
+        return (self.epoch(day) or self.epochs[0])["start"]
 
     def epoch(self, day: date) -> dict | None:
         return _in_effect(self.epochs, day)
@@ -597,7 +597,8 @@ def true_up(conn: sqlite3.Connection, tariff: Tariff, tz: ZoneInfo, now_ts: int)
 
     None without the true-up month and a bill to start from: a balance of only the logged days would
     look definitive. Only the month of the true-up counts, as it comes every year. A bill from before the
-    last one no longer counts. The NSC pays the fees in
+    last one no longer counts. The minimum charges of the seed count as paid with or without the minus
+    that the bill prints. The NSC pays the fees in
     ``estimated_due`` first, and ``nsc_paid_out`` is what is left of it. ``partial`` means that days
     between ``logger_from`` (the day after the bill) and ``since`` (the first logged hour) are missing.
     """
@@ -617,7 +618,7 @@ def true_up(conn: sqlite3.Connection, tariff: Tariff, tz: ZoneInfo, now_ts: int)
     surcharge = tariff.common["state_surcharge"]["rate_per_kwh"]
     ytd_nem = seed.get("ytd_nem_before_taxes", 0.0) + sum(h.net_cost - h.baseline for h in items)
     ytd_nbc = seed.get("ytd_nbc", 0.0) + sum(h.nbc_due for h in items)
-    ytd_mdc = seed.get("ytd_mdc", 0.0)
+    ytd_mdc = abs(seed.get("ytd_mdc", 0.0))
     ytd_kwh = seed.get("ytd_net_kwh", 0.0) + sum(h.net for h in items)
     floor = max(ytd_nbc, ytd_mdc)
     due_pretax = max(ytd_nem, floor) - ytd_mdc
@@ -660,7 +661,7 @@ def money(conn: sqlite3.Connection, household: Household, tz: ZoneInfo, now_ts: 
     today = local_date(now_ts, tz)
     today_hours = [h for h in hours(conn, tariff, tz, today, today) if h.start <= now_ts]
     totals = _dollars(today_hours, BUCKET_DOLLAR_KEYS) if today_hours else {}
-    since = long_date(tariff.rates_as_of)
+    since = long_date(tariff.rates_as_of(today))
     caveats = household.caveats
     if today > tariff.review_by:
         caveats.insert(0, "Prices may be out of date.")

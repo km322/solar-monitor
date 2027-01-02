@@ -82,7 +82,6 @@ new IntersectionObserver((entries) => {
 }).observe(picture);
 picture.addEventListener("pointerenter", wake);
 document.addEventListener("visibilitychange", wake);
-/** Of a dialog that opens or closes. */
 document.addEventListener("toggle", wake, true);
 
 const madeTodayMode = (now) => now.state === "resting" && now.today && isNum(now.today.production);

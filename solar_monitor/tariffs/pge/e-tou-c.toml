@@ -1,11 +1,12 @@
-retrieved = 2026-11-27
-review_by = 2026-12-31
-expected_change = 2027-01-01
+retrieved = 2027-01-01
+review_by = 2027-07-01
+expected_change = 2027-07-01
 
 [sources]
 ETOUC = "https://www.pge.com/tariffs/assets/pdf/tariffbook/ELEC_SCHEDS_E-TOU-C.pdf"
 AL7797 = "https://www.pge.com/tariffs/assets/pdf/adviceletter/ELEC_7797-E.pdf"
 AL7846 = "https://www.pge.com/tariffs/assets/pdf/adviceletter/ELEC_7846-E.pdf"
+AL8056 = "https://www.pge.com/tariffs/assets/pdf/adviceletter/ELEC_8056-E.pdf"
 BASELINE = "https://www.pge.com/en/account/rate-plans/how-rates-work/baseline-allowance.html"
 
 [schedule]
@@ -46,5 +47,15 @@ authority = "AL 7846-E (Sheet 2 reissued by AL 7921-E on 2026-06-01, values unch
 src = ["ETOUC", "AL7846"]
 rates = { summer_peak = 0.52240, summer_off_peak = 0.39940, winter_peak = 0.39757, winter_off_peak = 0.36757 }
 baseline_credit = 0.08140
+minimum_delivery_per_day = 0.0
+base_services_per_day = { tier1 = 0.19713, tier2 = 0.39688, tier3 = 0.79343 }
+
+[[epochs]]
+start = 2027-01-01
+status = "verified"
+authority = "AL 8056-E"
+src = ["ETOUC", "AL8056"]
+rates = { summer_peak = 0.51970, summer_off_peak = 0.39670, winter_peak = 0.39487, winter_off_peak = 0.36487 }
+baseline_credit = 0.08086
 minimum_delivery_per_day = 0.0
 base_services_per_day = { tier1 = 0.19713, tier2 = 0.39688, tier3 = 0.79343 }

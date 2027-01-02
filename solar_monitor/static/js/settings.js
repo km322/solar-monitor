@@ -11,6 +11,8 @@ const GUIDE = "https://github.com/km322/solar-monitor/blob/main/docs/";
 const POLL_MS = 1000;
 /** A server that stops may leave a request without an answer, so each one waits only this long. */
 const ANSWER_LIMIT_MS = 10_000;
+/** The server reads no larger file. */
+const BILL_LIMIT_BYTES = 5_000_000;
 const RESTART_LIMIT_MS = 3 * 60_000;
 
 /** The cards. fields: [variable, label, help, the choices of a menu]; secrets: [variable, label]. */
@@ -187,7 +189,7 @@ function billRow() {
   const { row, run } = actionRow("Fill in from a bill (PDF)", () => file.click());
   file.addEventListener("change", () => {
     const [bill] = file.files;
-    if (bill) run("Reading the bill...", async () => fillIn((await sendPDF("/api/settings/bill", bill)).values));
+    if (bill) run("Reading the bill...", async () => (bill.size > BILL_LIMIT_BYTES ? "This file is too large. A bill from pge.com is under 5 MB." : fillIn((await sendPDF("/api/settings/bill", bill)).values)));
     file.value = "";
   });
   row.append(file);

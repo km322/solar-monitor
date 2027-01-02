@@ -433,7 +433,7 @@ function panelTools(sn) {
   return [
     head(`Panel ${sn}`),
     row([
-      numbers.includes(sn) ? el("label", {}, ["Number ", numberSelect(sn)]) : null,
+      numbered().includes(sn) ? el("label", {}, ["Number ", numberSelect(sn)]) : null,
       place ? button("Move", () => (chosen.isMoving ? choosePanel(sn) : startMove(sn)), { "data-key": "move", "aria-pressed": String(chosen.isMoving === true) }) : null,
       place ? button("Take off", () => remove(sn)) : null,
       place ? shiftTools(place) : null,
@@ -459,18 +459,22 @@ function shiftTools(spot) {
   return el("span", { className: "re-shift" }, ["Shift row ", shift("arrowLeft", -0.5), shift("arrowRight", 0.5)]);
 }
 
+/** The panels whose numbers a saved roof keeps. */
+const numbered = () => numbers.slice(0, LIMITS.panels);
+
 /**
  * The number of a panel. Another choice swaps it with the panel that has that one. Each choice starts from the same
- * order, because the keyboard goes through the numbers in between.
+ * order and is the same change for Undo, because the keyboard goes through the numbers in between.
  */
 function numberSelect(sn) {
   const order = numbers;
   const number = numbers.indexOf(sn) + 1;
-  const node = el("select", { "data-key": "number" }, numbers.map((_, index) => el("option", { value: index + 1, text: index + 1, selected: index + 1 === number })));
+  const node = el("select", { "data-key": "number" }, numbered().map((_, index) => el("option", { value: index + 1, text: index + 1, selected: index + 1 === number })));
   node.addEventListener("change", () => {
     const chosenNumber = Number(node.value);
-    const message = chosenNumber === number ? `This is panel ${number} again.` : `Panel ${number} is panel ${chosenNumber} now, and panel ${chosenNumber} is panel ${number}.`;
-    change(sections, message, "number", swapNumber(order, sn, chosenNumber));
+    if (numbers !== order) ({ sections, numbers } = history.pop());
+    if (chosenNumber === number) draw(`This is panel ${number} again.`, "number");
+    else change(sections, `Panel ${number} is panel ${chosenNumber} now, and panel ${chosenNumber} is panel ${number}.`, "number", swapNumber(order, sn, chosenNumber));
   });
   return node;
 }

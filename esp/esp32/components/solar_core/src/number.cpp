@@ -1,5 +1,7 @@
 #include "solar/number.hpp"
 
+#include <algorithm>
+#include <climits>
 #include <cmath>
 #include <limits>
 
@@ -172,8 +174,9 @@ int64_t python_round(int64_t value, int from, int to) {
 
 int percent(Micro part, Micro whole) {
     constexpr double kUnit = 1'000'000;
-    return static_cast<int>(
-        std::nearbyint(100 * (static_cast<double>(part) / kUnit) / (static_cast<double>(whole) / kUnit)));
+    const double rounded =
+        std::nearbyint(100 * (static_cast<double>(part) / kUnit) / (static_cast<double>(whole) / kUnit));
+    return static_cast<int>(std::clamp<double>(rounded, INT_MIN, INT_MAX));
 }
 
 }

@@ -154,6 +154,11 @@ void HistoryStore::replay() {
     });
     writing_ = decoding_;
     engine_.update();
+    for (Panel& panel : panels_) {
+        if (panel.last.measured || panel.first_seen <= newest_ + kDaySeconds) continue;
+        panel.first_seen = 0;
+        state_changed_ = true;
+    }
     list_panels();
 }
 

@@ -60,6 +60,12 @@ void test_paths() {
                  " ends\n");
 }
 
+void test_halves_of_a_pair() {
+    expect_notes(R"({"a": "\ud83d", "b": "\ude00", "c": "\ud83d\n", "d": "\ud83d\u0041", "e": "\ud83d\ud83d\ude00"})",
+                 "a = text \xEF\xBF\xBD\nb = text \xEF\xBF\xBD\nc = text \xEF\xBF\xBD\n\n"
+                 "d = text \xEF\xBF\xBD" "A\ne = text \xEF\xBF\xBD\xF0\x9F\x98\x80\n ends\n");
+}
+
 void test_values_that_are_too_long() {
     expect_notes(R"({"a": "12345678", "b": "123456789", "c": "\u00e9\n"})",
                  "a = text 12345678\n"
@@ -105,6 +111,7 @@ void test_survives_any_bytes() {
 /// Values, escapes and what is not JSON: see test_vars.cpp, whose parser is made of this one.
 int main() {
     test_paths();
+    test_halves_of_a_pair();
     test_values_that_are_too_long();
     test_paths_that_are_too_long();
     test_stops_when_asked();

@@ -182,11 +182,11 @@ export function setDialogStatus(id, heard, shown = "") {
 }
 
 /** What a window shows while it waits for its answer. */
-export function loadingView(title, isSlow = true) {
+export function loadingView(title, isSlow = true, note = "This can take up to a minute.") {
   return el("div", { className: "cd-loading" }, [
     el("span", { className: "spinner", "aria-hidden": "true" }),
     el("p", { className: "cd-loading-title", text: title }),
-    isSlow ? el("p", { className: "cd-loading-note", text: "This can take up to a minute." }) : null,
+    isSlow ? el("p", { className: "cd-loading-note", text: note }) : null,
   ]);
 }
 

@@ -102,6 +102,7 @@ VERSIONED = re.compile(r"([0-9a-f]{12})/(.+)")
 COMPRESS_BYTES = 1000
 FOR_GOOD = "max-age=31536000, immutable"
 NOT_FOUND = (404, {"error": "not found"})
+MAX_CONNECTIONS = 100
 
 
 def static_files(directory: Path = STATIC_DIR) -> dict[str, Path]:
@@ -276,9 +277,24 @@ class DashboardServer(ThreadingHTTPServer):
         self.live = live
         self.update = update
         self.settings = settings
+        self.free_connections = threading.BoundedSemaphore(MAX_CONNECTIONS)
         self.static_version = static_version()
         self.files = page_files(self.static_version, signed_in=sessions is not None)
         self.packed = {name: gzip.compress(body) for name, body in self.files.items()}
+
+    def process_request(self, request, client_address):
+        """Serve ``MAX_CONNECTIONS`` at once and close the rest: each takes a thread and a file."""
+        if self.free_connections.acquire(blocking=False):
+            super().process_request(request, client_address)
+        else:
+            self.shutdown_request(request)
+
+    def process_request_thread(self, request, client_address):
+        """Serve one connection, then free its place."""
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.free_connections.release()
 
     def server_bind(self):
         """Take the port, or fail when another program has it."""

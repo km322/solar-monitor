@@ -1,5 +1,7 @@
 # PG&E solar billing spec
 
+This spec is research plus the original design. Where it differs from the code, the code wins: the app calculates only NEM 2.0 with E-TOU-C, not NBT and not a CCA's charges.
+
 **Household assumptions**
 - PG&E electric service.
 - A SunPower PV system with no battery. (The household's own plan details live in its private `.env`, not here.)
@@ -234,6 +236,8 @@ Adding storage by itself, or replacing failed SunPower microinverters like-for-l
 
 ## 2. Calculation algorithm
 
+This section is the original proposal. Not built: the estimate and flag for a missing `ytd_nbc` (2.9; a missing seed value counts as 0), minimum delivery charges from logged days (2.5 and 2.9; only the seed's total counts), the projection to the true-up month (2.9), the Climate Credit and the monthly cash view (2.5), and taxes in the savings (2.7). The Utility Users' Tax is applied to the Base Services Charge and to the amount due at the true-up only.
+
 ### 2.0 Notation
 
 | Symbol | Meaning |
@@ -457,7 +461,7 @@ With good inputs and calibration, the remaining material error sources are the b
 
 ## 3. Tariff data model (TOML)
 
-This section is the original research proposal, kept for its rate values and sources. It was not implemented as written: the shipped files are `solar_monitor/tariffs/pge/common.toml`, `nem2.toml` and `e-tou-c.toml`, with the simpler flat schema described in 7.3. There are no invariant tests, no `revision` field, and values are parsed as floats.
+This section is the original research proposal, kept for its rate values and sources. It was not implemented as written: the shipped files are `solar_monitor/tariffs/pge/common.toml`, `nem2.toml` and `e-tou-c.toml`, with the simpler flat schema described in 7.3. There is one invariant test (the NSC months have no hole), no `revision` field, and values are parsed as floats.
 
 ### 3.1 Conventions
 
@@ -555,7 +559,7 @@ bill_cycle = "2026-09"
 amount = 36.18
 status = "verified"
 src = ["CC_PR", "ETOUC", "CC_PAGE"]
-# 2027 electric credit: amount and timing not final (see Section 3.10).
+# 2027 electric credit: 42.11 in the August and September bill cycles (see Section 3.10).
 
 [[state_surcharge]]
 name = "CA Electrical Energy Surcharge (bill line: Energy Commission Tax)"
@@ -1154,22 +1158,25 @@ franchise_surcharge_note = ""     # copy the bill line; basis not researched
 lease_or_ppa_monthly = 0.0        # subtract from savings if non-zero
 ```
 
-### 3.10 Provisional 2027 values (NOT for billing)
+### 3.10 2027 values
 
-These come from PG&E's preliminary Annual Electric True-Up, AL 8025-E (filed 2026-11-16). They are illustrative and not approved. Store them as `status = "provisional"` epochs starting 2027-01-01, and replace them when the final late-December advice letter is posted. [L | AL8025, ERRA27]
+The final Annual Electric True-Up, AL 8056-E (submitted 2026-12-30, effective 2027-01-01), replaced the preliminary AL 8025-E (filed 2026-11-16). Its E-TOU-C, NBC and Climate Credit values were read on 2027-01-01 in the E-TOU-C tariff (Sheets 2 and 3) and in the advice letter, and are in the rate files as verified. [H | ETOUC, AL8056] The rows without a final value were not checked against AL 8056-E and stay provisional, not for billing. [L | AL8025, ERRA27]
 
-| Item | Proposed for 2027-01-01 | Current |
-|---|---|---|
-| E-TOU-C totals (S pk / S off / W pk / W off) | 0.52814 / 0.40514 / 0.40331 / 0.37331 | 0.52240 / 0.39940 / 0.39757 / 0.36757 |
-| E-TOU-C baseline credit | 0.08255 | 0.08140 |
-| E-TOU-D totals | 0.48443 / 0.34947 / 0.39483 / 0.35622 | 0.47708 / 0.34212 / 0.38747 / 0.34886 |
-| EV2-A totals (S pk/pp/op; W pk/pp/op) | 0.53715 / 0.42666 / 0.22465; 0.41005 / 0.39334 / 0.22465 | see 3.6 |
-| E-ELEC totals | 0.55284 / 0.39096 / 0.33428; 0.32133 / 0.29924 / 0.28538 | see 3.6 |
-| NBC (PPP 0.01322 + ND 0.00001 + CTC -0.00026 + WFC 0.00545) | 0.01842 | 0.01230 |
-| BSC per day | unchanged (0.79343 / 0.39688) | same |
-| Climate Credit per payment | 42.11 (timing not final) | 36.18 |
-| Bundled PCIA (2027 vintage) | +0.01015 (ERRA PD, not final) | -0.01011 |
-| Residential PCIA, selected vintages | 2016 0.03362; 2017 0.03385; 2018 0.03891; 2020 0.04029; 2021 0.04264; 2025 +0.04614 | see 3.7 |
+AL 8056-E says that its transmission balancing account (TACBAA) rates were reduced by mistake and that a supplemental advice letter will follow, so the E-TOU-C totals may be corrected without a date known today. [H | AL8056]
+
+| Item | Final from 2027-01-01 | Proposed in AL 8025-E | Until 2026-12-31 |
+|---|---|---|---|
+| E-TOU-C totals (S pk / S off / W pk / W off) | 0.51970 / 0.39670 / 0.39487 / 0.36487 | 0.52814 / 0.40514 / 0.40331 / 0.37331 | 0.52240 / 0.39940 / 0.39757 / 0.36757 |
+| E-TOU-C baseline credit | 0.08086 | 0.08255 | 0.08140 |
+| E-TOU-D totals | not checked | 0.48443 / 0.34947 / 0.39483 / 0.35622 | 0.47708 / 0.34212 / 0.38747 / 0.34886 |
+| EV2-A totals (S pk/pp/op; W pk/pp/op) | not checked | 0.53715 / 0.42666 / 0.22465; 0.41005 / 0.39334 / 0.22465 | see 3.6 |
+| E-ELEC totals | not checked | 0.55284 / 0.39096 / 0.33428; 0.32133 / 0.29924 / 0.28538 | see 3.6 |
+| NBC | 0.01823 (PPP 0.01307 + ND 0.00001 + CTC -0.00030 + WFC 0.00545); Medical Baseline 0.01278 (without WFC) | 0.01842 (PPP 0.01322 + ND 0.00001 + CTC -0.00026 + WFC 0.00545) | 0.01230 |
+| BSC per day | unchanged (0.79343 / 0.39688 / 0.19713) | unchanged | same |
+| Climate Credit per payment | 42.11, August and September bill cycles | 42.11 (timing not final) | 36.18 |
+| Bundled PCIA (2027 vintage) | not checked | +0.01015 (ERRA PD, not final) | -0.01011 |
+| Residential PCIA, selected vintages | not checked | 2016 0.03362; 2017 0.03385; 2018 0.03891; 2020 0.04029; 2021 0.04264; 2025 +0.04614 | see 3.7 |
+| NSC, true-up month 2027-01 | 0.02840 (table modified 2026-12-28) | | 0.02804 (2026-12) |
 
 Context: the CPUC approved $456M of interim 2027 GRC revenue on 2026-11-19. This is confirmed by news reports; I did not find the decision number. PG&E's own estimate for non-CARE residential is +1.2% (+$2.53/month at 500 kWh). CBS reported 2.2% and NBC Bay Area about 3%. [M | NBCBA, CBS, AL8025]
 
@@ -1179,7 +1186,7 @@ Context: the CPUC approved $456M of interim 2027 GRC revenue on 2026-11-19. This
 - **All schedules:** rates before 2026-01-01; MDC before 2026.
 - **CARE:** NBC total and volumetric discount (D-CARE/E-CARE); FERA discount.
 - **Medical Baseline:** extra baseline quantity.
-- **2027 values:** final rates, the 2027 Climate Credit amount and timing, final 2027 PCIA/FFS.
+- **2027 values:** final rates of the schedules other than E-TOU-C, final 2027 PCIA/FFS.
 - **CCA:** TOU generation rates for every CCA (Section 4).
 - **NBT:** the surplus debit rate.
 
@@ -1379,9 +1386,9 @@ Avoid jargon in primary labels: never "NEM", "NBC", "PCIA", "true-up" without ex
 
 ### 7.2 Where to check
 
-- **Tariff PDFs.** https://www.pge.com/tariffs/assets/pdf/tariffbook/ELEC_SCHEDS_<name>.pdf for E-TOU-C, E-TOU-D, EV2 (Sch), E-ELEC, NEM2, NBT, CCA-CRS, E-FFS and D-CARE. Last-Modified headers on 2026-11-27: E-TOU-C, E-TOU-D and EV2 2026-06-02; E-ELEC 2026-08-29.
+- **Tariff PDFs.** https://www.pge.com/tariffs/assets/pdf/tariffbook/ELEC_SCHEDS_<name>.pdf for E-TOU-C, E-TOU-D, EV2 (Sch), E-ELEC, NEM2, NBT, CCA-CRS, E-FFS and D-CARE. Last-Modified headers on 2027-01-01: E-TOU-C 2026-12-31; NEM2 2026-08-29. On 2026-11-27: E-TOU-D and EV2 2026-06-02; E-ELEC 2026-08-29.
 - **Rate advisories:** https://www.pge.com/en/account/rate-plans/rate-advisories.html
-- **Advice letters:** https://www.pge.com/tariffs/assets/pdf/adviceletter/ELEC_<number>-E.pdf. Watch for the final 2027 AET.
+- **Advice letters:** https://www.pge.com/tariffs/assets/pdf/adviceletter/ELEC_<number>-E.pdf. The final 2027 AET is AL 8056-E; watch for its supplement, which will correct the TACBAA rates.
 - **NSC table:** https://www.pge.com/assets/pge/docs/clean-energy/solar/AB920-RateTable.pdf
 - **Climate Credit:** https://www.pge.com/en/account/billing-and-assistance/understand-your-bill/california-climate-credit.html
 - **Independent "unchanged" check:** the Cal Advocates quarterly rates report (CALADV).
@@ -1466,6 +1473,7 @@ This table is the original research. The settings it names (`nem2_net_export_mod
 | AL7797 | https://www.pge.com/tariffs/assets/pdf/adviceletter/ELEC_7797-E.pdf |
 | AL7846 | https://www.pge.com/tariffs/assets/pdf/adviceletter/ELEC_7846-E.pdf |
 | AL8025 | https://www.pge.com/tariffs/assets/pdf/adviceletter/ELEC_8025-E.pdf |
+| AL8056 | https://www.pge.com/tariffs/assets/pdf/adviceletter/ELEC_8056-E.pdf |
 | E4792 | https://docs.cpuc.ca.gov/PublishedDocs/Published/G000/M163/K978/163978119.PDF |
 | D2212056 | https://docs.cpuc.ca.gov/PublishedDocs/Published/G000/M500/K043/500043682.PDF |
 | ERRA27 | https://docs.cpuc.ca.gov/PublishedDocs/SupDoc/A2605007/9872/623865860.pdf |

@@ -20,6 +20,7 @@ bool JsonReader::feed(std::string_view piece) {
 bool JsonReader::take(char c) {
     switch (state_) {
         case State::kString:
+            if (c != '\\') end_half_pair();
             if (c == '"') {
                 if (in_key_) {
                     state_ = State::kColon;
@@ -60,6 +61,7 @@ bool JsonReader::take_escaped(char c) {
     }
     const std::optional<char> meaning = unescaped(c);
     if (!meaning) return false;
+    end_half_pair();
     put(*meaning);
     state_ = State::kString;
     return true;
@@ -71,17 +73,24 @@ bool JsonReader::take_unicode(char c) {
     unicode_ = static_cast<uint16_t>(unicode_ << 4 | digit);
     if (++hex_digits_ < 4) return true;
     state_ = State::kString;
-    if (unicode_ >= 0xD800 && unicode_ < 0xDC00) {
-        high_surrogate_ = unicode_;
+    const bool low = unicode_ >= 0xDC00 && unicode_ < 0xE000;
+    if (low && high_surrogate_) {
+        put_code(0x10000 + ((high_surrogate_ - 0xD800u) << 10) + (unicode_ - 0xDC00u));
+        high_surrogate_ = 0;
         return true;
     }
-    if (unicode_ < 0xDC00 || unicode_ >= 0xE000) {
-        put_code(unicode_);
+    end_half_pair();
+    if (unicode_ >= 0xD800 && unicode_ < 0xDC00) {
+        high_surrogate_ = unicode_;
     } else {
-        put_code(high_surrogate_ ? 0x10000 + ((high_surrogate_ - 0xD800u) << 10) + (unicode_ - 0xDC00u) : 0xFFFD);
+        put_code(low ? 0xFFFD : unicode_);
     }
-    high_surrogate_ = 0;
     return true;
+}
+
+void JsonReader::end_half_pair() {
+    if (high_surrogate_) put_code(0xFFFD);
+    high_surrogate_ = 0;
 }
 
 bool JsonReader::take_scalar(char c) {

@@ -115,3 +115,4 @@ The button replaces only the code, so the release notes must say what else there
 - Easy setup for any PVS owner, and a safe way to open the dashboard away from home
 - SMS notifications
 - An MCP server, so that AI agents can answer questions about the solar data
+- On the ESP32's small display: a picture of your own choice, and numbers every few seconds if you want them

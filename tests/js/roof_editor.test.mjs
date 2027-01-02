@@ -148,6 +148,26 @@ test("going through the numbers with the keyboard swaps only with the last one",
   assert.equal(shown(), "4231");
   type("number", "1");
   assert.deepEqual([shown(), message()], ["1234", "This is panel 1 again."]);
+  press("Cancel");
+  assert.deepEqual([dialog.open, roofEditor.isOpen()], [false, false]);
+});
+
+test("going through the numbers with the keyboard is one change for Undo", () => {
+  tap("panel-A1");
+  for (const number of ["2", "3", "4"]) type("number", number);
+  tap("undo");
+  assert.match(byKey("panel-A1").textContent, /^1/);
+  assert.ok(byKey("undo").disabled);
+});
+
+test("only a number that a saved roof keeps can be changed", () => {
+  press("Cancel");
+  state.panels = { panels: Array.from({ length: 70 }, (_, index) => ({ sn: index ? `P${index + 1}` : "A1", number: index + 1 })) };
+  roofEditor.open();
+  tap("panel-A1");
+  assert.equal(byKey("number").querySelectorAll("option").length, 64);
+  tap("panel-P70");
+  assert.ok(!byKey("number"));
 });
 
 test("placing a waiting panel chooses the next one", () => {

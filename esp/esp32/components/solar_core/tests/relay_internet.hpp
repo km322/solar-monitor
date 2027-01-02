@@ -9,7 +9,7 @@
 class RelayInternet final : public solar::Internet {
    public:
     solar::WebReply ask(const solar::WebRequest& request, solar::WebSink& sink) override {
-        std::cout << "fetch\t" << request.total_ms << '\t' << request.url << '\t' << request.headers.size() << '\t';
+        std::cout << "fetch\t" << request.url << '\t' << request.headers.size() << '\t';
         request.body ? std::cout << request.body->size() : std::cout << '-';
         std::cout << '\n' << request.headers << request.body.value_or("") << std::flush;
 

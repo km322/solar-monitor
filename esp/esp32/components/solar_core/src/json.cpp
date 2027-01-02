@@ -109,7 +109,6 @@ Json& Json::key(std::string_view name) {
     return *this;
 }
 
-/// Without std::to_chars(), which takes 200 bytes more of the ESP32's stack.
 Json& Json::integer(std::optional<int64_t> value) {
     if (!value) return null();
     char digits[20];

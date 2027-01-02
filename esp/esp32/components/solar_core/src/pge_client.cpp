@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cstdarg>
 #include <cstdio>
-#include <iterator>
 #include <type_traits>
 
 #include "pge_messages.hpp"
@@ -560,13 +559,17 @@ bool PgeClient::split_url() {
 void PgeClient::follow(std::string_view location) {
     location = location.substr(0, location.find('#'));
     url_ = {};
-    if (location.find("://") == location.npos) {
+    if (const size_t scheme = location.find("://"); scheme == location.npos || scheme > location.find_first_of("/?")) {
         url_.assign(kScheme);
         if (starts_with(location, "//")) {
             location.remove_prefix(2);
         } else {
             url_.append(host_.view());
-            if (!starts_with(location, "/")) url_.append(path_.view().substr(0, path_.view().rfind('/') + 1));
+            if (starts_with(location, "?")) {
+                url_.append(path_.view());
+            } else if (!starts_with(location, "/")) {
+                url_.append(path_.view().substr(0, path_.view().rfind('/') + 1));
+            }
         }
     }
     if (!url_.append(location)) url_ = {};

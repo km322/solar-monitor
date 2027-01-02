@@ -37,7 +37,7 @@ DASHBOARD_PASSWORD=
 
 - With only one filled in, the dashboard stays open, and the log says which one is missing.
 - Capital letters don't matter in the username, but they do in the password.
-- Put the password in single quotes if it contains a space followed by `#`, or starts or ends with a space: `DASHBOARD_PASSWORD='our #1 sun'`.
+- Put the password in single quotes if it starts with `#` or with a quote, contains a space followed by `#`, or starts or ends with a space: `DASHBOARD_PASSWORD='our #1 sun'`.
 - Don't use a password that matters elsewhere: it crosses your home network unencrypted, like everything the dashboard shows.
 
 Tick **Stay signed in for a week** to stay signed in on that phone or computer for 7 days. Otherwise you are signed out when you close the browser, or after 12 hours. **Sign out** is at the top right. After 5 wrong tries in a row, that device must wait 15 minutes. Changing the username or password signs everyone out.

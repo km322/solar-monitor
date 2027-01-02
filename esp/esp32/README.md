@@ -23,7 +23,7 @@ How far back it goes depends on how many panels you have:
 | 48 | over 5 years | about 7 days | 3 days back |
 | 64 | 5 years | about 5 days | 1 day back |
 
-If the PVS counts the grid wrong, the days go back less far: over 5 years with 20 panels, and over 4 with 48 or 64.
+If the PVS counts the grid wrong, the days go back less far: over 5 years with 20 panels, and over 4 with 48 or 64. The board shows at most 64 panels. If you have more, it leaves the others out, but the solar total still counts them.
 
 A replay also needs the readings of the 3 days before it, so it goes back less far than they do. In winter, with its short days, both go back a few days more. With an [SD card](#save-everything-on-an-sd-card) the board keeps every reading for good.
 
@@ -256,6 +256,7 @@ esptool erase-flash
 - The board only reads from the PVS. It can't change anything on it. On the board, the dashboard can change only the drawing of where the panels are on your roof, and install the newest version of this project. The settings take the BOOT button or the USB cable.
 - It checks the serial number each time before it sends the PVS's password.
 - With the check against PG&E it also reads from pge.com. It sends the login only to PG&E's own website, over a connection whose certificate it checks.
+- It asks a public time server (pool.ntp.org) for the time. Nothing about your home is sent.
 - Keep it on your home network. Don't open it to the internet: the dashboard has no encryption.
 
 ## For developers

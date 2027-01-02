@@ -198,8 +198,13 @@ class Logger:
         self._maybe_rediscover(ts, exc)
 
     def _maybe_rediscover(self, ts: int, exc: Exception) -> None:
-        """Look for the PVS if it may have moved; after a rejected login the address is right."""
-        if isinstance(exc, PVSAuthError) or not self.host or not self._may_rediscover(ts):
+        """Look for the PVS if it may have moved.
+
+        After a rejected login or an answer without data the address is right, and an error that is not the
+        PVS's is this computer's.
+        """
+        settled = isinstance(exc, (PVSAuthError, PVSNoData)) or not isinstance(exc, PVSError)
+        if settled or not self.host or not self._may_rediscover(ts):
             return
         if isinstance(exc, PVSIdentityError):
             self._rediscover(ts, reason="another device is at the PVS address")

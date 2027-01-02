@@ -57,7 +57,7 @@ If no board is found, try another USB cable first. The board may also need the d
 
 ## 3. Fill in your settings
 
-Open `settings.py` in a text editor and write your values between the quotes: the name and password of your Wi-Fi, and the PVS's address and serial number. Save the file.
+Open `settings.py` in a text editor and write your values between the quotes: the name and password of your Wi-Fi, and the PVS's address and serial number. If a value contains `\` or `"`, write `\\` or `\"` instead. Save the file.
 
 ## 4. Copy the files to the board
 
@@ -83,8 +83,9 @@ Connect the board to the computer again, run `mpremote` and press **Ctrl+C** and
 
 | The board prints | What to do |
 |---|---|
+| `SyntaxError` and `settings.py` | A value in `settings.py` has lost a quote or has one too many. The line's number is printed. |
 | Only `Joining ...` | Check the Wi-Fi's name and password in `settings.py`. The Wi-Fi must have 2.4 GHz. |
-| `No reading: OSError(103,)`, `(104,)` or `(-40,)` | The PVS is not at this address. Look it up in your router again. |
+| `No reading: OSError(103,)`, `(104,)`, `(110,)`, `(113,)` or `(-40,)` | The PVS is not at this address. Look it up in your router again. |
 | `... has another serial number` | Check `PVS_ADDRESS` and `PVS_SERIAL`. |
 | `the PVS answered with status ...` | Check `PVS_ADDRESS`. 403 usually means that the PVS's firmware is too old. If another status stays, switch the PVS's breaker off for 30 seconds, then back on. |
 | `A browser got no answer: ...` | Nothing: browsers open connections that they don't use. |

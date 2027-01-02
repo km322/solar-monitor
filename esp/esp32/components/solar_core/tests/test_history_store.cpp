@@ -267,6 +267,67 @@ void test_a_panel_first_seen_in_the_future() {
     expect_same(*store, *open(flash));
 }
 
+/// The power went after a new panel was saved and before its reading, while the clock was wrong.
+void test_a_cut_while_a_panel_is_first_seen_in_the_future() {
+    SimFlash flash(24);
+    MadeHouse house(2);
+    Poll before = house.poll(day_time(0, 12), 300);
+    before.readings.panel_count = 1;
+    const Poll ahead = house.poll(day_time(40, 12), 300);
+    add(*open(flash), {before});
+    flash.cut_at(5, 0);
+    EXPECT(open(flash)->add(ahead.time, ahead.readings) == ReadingStore::Added::kFlashError);
+    flash.power_on();
+    const auto store = open(flash);
+    EXPECT(store->newest() == before.time && store->panel_count() == 1);
+    const Poll after = house.poll(day_time(0, 13), 300);
+    add(*store, {after});
+    EXPECT(store->panel_count() == 2 && store->panel(1).first_seen == after.time - 45);
+    expect_same(*store, *open(flash));
+}
+
+/// Version 0.11 stored a panel's power and energy exactly. Its readings stay as they were.
+void test_readings_of_the_first_version() {
+    SimFlash flash(24);
+    const std::vector<Poll> polls = MadeHouse(3).polls(day_time(0, 10), day_time(0, 14));
+    add(*open(flash), {polls[0]});
+    const Layout layout = Layout::for_size(flash.size());
+    SectorLog log(flash, LogKind::kReadings, 1);
+    log.open(layout.state + layout.days, layout.readings);
+    SectorValues values;
+    std::map<Time, int32_t> expected, found;
+    for (size_t i = 1; i < polls.size(); ++i) {
+        const Readings& readings = polls[i].readings;
+        ReadingRecord record;
+        record.polled = static_cast<uint32_t>(polls[i].time);
+        record.site = site_reading(readings, polls[i].time);
+        for (int id = 0; id < readings.panel_count; ++id) {
+            const PanelReading& panel = readings.panels[id];
+            record.panels[record.panel_count++] = {static_cast<uint8_t>(id),
+                                                   static_cast<uint32_t>(*panel.measured),
+                                                   *panel.power_kw * kPanelPowerStep,
+                                                   *panel.lifetime_kwh * kPanelEnergyStep,
+                                                   panel.temp_c10,
+                                                   panel.dc_volts10};
+        }
+        uint8_t bytes[1024];
+        SectorValues next = values;
+        size_t size = encode_reading(record, next, bytes, sizeof bytes);
+        if (!log.fits(size)) size = encode_reading(record, next = SectorValues{}, bytes, sizeof bytes);
+        EXPECT(log.append(record.polled, bytes, size));
+        values = next;
+        expected[*readings.panels[2].measured] = *readings.panels[2].power_kw;
+    }
+    const auto store = open(flash);
+    store->visit_readings(polls[1].time, ReadingVisit([&](const ReadingRecord& reading) {
+        if (reading.polled > polls[0].time) found[reading.panels[2].measured] = *reading.panels[2].power_kw;
+        return true;
+    }));
+    EXPECT(expected.size() > 40 && found == expected);
+    EXPECT(store->newest() == polls.back().time);
+    EXPECT(store->panel(2).last.lifetime_kwh == polls.back().readings.panels[2].lifetime_kwh);
+}
+
 void set_serial(Readings& readings, int panel, int number) {
     char serial[kSerialBytes];
     std::snprintf(serial, sizeof serial, "E%014d", number);
@@ -565,6 +626,8 @@ int main() {
     test_hosts();
     test_a_model_that_comes_later();
     test_a_panel_first_seen_in_the_future();
+    test_a_cut_while_a_panel_is_first_seen_in_the_future();
+    test_readings_of_the_first_version();
     test_an_id_is_used_again();
     test_a_silent_panel_that_is_still_listed();
     test_a_panel_replaced_during_an_outage();

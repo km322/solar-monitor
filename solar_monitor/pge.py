@@ -31,7 +31,8 @@ UTILITY = "pge"
 REQUEST_TIMEOUT_SECONDS = 60
 HOUR_SECONDS = 3600
 REASON_LENGTH = 120
-REJECTION_PREFIXES = ("Login failed:", "Invalid MFA code:")
+REJECTION = re.compile(r"Invalid MFA code:|Login failed: (?!\[|Unknown error$)")
+ACCOUNT_PATTERN = re.compile(r"\d{6,}")
 ADDRESS_PATTERN = re.compile(r"""\b\w+://([^/\s'"?#)]+)[^\s'")]*|[?#]\w+=[^\s'")]*""")
 INSTALL_HINT = (
     f"The PG&E check needs the opower package, which is not installed. {system.install_hint('opower')}"
@@ -210,8 +211,9 @@ def _reason(error: BaseException, http_error: type) -> str:
     """A short reason for ``error`` that is safe to log and show.
 
     Only the first line, with addresses cut to their host, or without their query when they have none: opower
-    puts the address and PG&E's reply on the lines after it. An ``http_error`` is told by its host and status,
-    as its own text has the address.
+    puts the address and PG&E's reply on the lines after it. Account numbers are masked. An ``http_error`` is
+    told by its host and status, as its own text has the address, and a time-out in plain words, as opower
+    wraps it in an error without any.
     """
     answer = _http_answer(error, http_error)
     if answer is not None:
@@ -220,21 +222,23 @@ def _reason(error: BaseException, http_error: type) -> str:
             text = f"{host} answered with error {answer.status}"
         else:
             text = f"an unexpected reply from {host}"
+    elif any(isinstance(item, TimeoutError) for item in _chain(error)):
+        text = "no answer in time"
     else:
         first_line = (str(error).strip().splitlines() or [""])[0]
-        text = ADDRESS_PATTERN.sub(r"\1", first_line)
-    if not text:
-        text = "no answer in time" if isinstance(error, TimeoutError) else type(error).__name__
+        text = ADDRESS_PATTERN.sub(r"\1", first_line) or type(error).__name__
+        text = ACCOUNT_PATTERN.sub(lambda found: mask_account(found[0]), text)
     return text if len(text) <= REASON_LENGTH else text[: REASON_LENGTH - 3] + "..."
 
 
-def _turned_down(error: BaseException, http_error: type) -> bool:
+def _turned_down(error: BaseException) -> bool:
     """Whether opower's ``InvalidAuth`` is PG&E's own answer to the password or the code.
 
-    opower also raises it when pge.com fails after taking the password. That is worth trying again, and no
-    reason to say that the password is wrong.
+    opower also raises it when pge.com fails after taking the password, and with the same first words when
+    PG&E could not run the sign-in: then PG&E's list of errors or "Unknown error" follows them. Those are
+    worth trying again, and no reason to say that the password is wrong.
     """
-    return str(error).startswith(REJECTION_PREFIXES) and _http_answer(error, http_error) is None
+    return REJECTION.match(str(error)) is not None
 
 
 def _option_labels(options: dict | None) -> dict[str, str]:
@@ -271,7 +275,7 @@ async def _guarded(answer: Awaitable):
     except Exception as exc:
         if _certificate_failure(exc):
             raise PgeUnavailable(CERTIFICATE_HINT, retryable=False) from None
-        if isinstance(exc, opower.InvalidAuth) and _turned_down(exc, http_error):
+        if isinstance(exc, opower.InvalidAuth) and _turned_down(exc):
             raise LoginRejected(_reason(exc, http_error)) from None
         errors = (opower.InvalidAuth, opower.CannotConnect, api_exception, aiohttp.ClientError, TimeoutError)
         if isinstance(exc, errors):

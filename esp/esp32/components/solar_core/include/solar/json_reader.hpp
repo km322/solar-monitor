@@ -73,6 +73,8 @@ class JsonReader {
     void end_value(JsonValue::Kind kind);
     void put(char c);
     void put_code(uint32_t code);
+    /// A first half of a pair that no second half followed becomes U+FFFD.
+    void end_half_pair();
     void put_path(char c);
     bool in_list() const { return !(objects_ & 1); }
 

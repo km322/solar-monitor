@@ -13,6 +13,8 @@ import zlib
 MAX_BYTES = 5_000_000
 MAX_WORK = 4_000_000
 """Bytes that may be read from the objects of a file, packed and unpacked. A bill needs under 1 million."""
+PIECE = 50_000
+"""ASCII85 characters decoded at a time, a multiple of the 5 that make 4 bytes."""
 OBJECT = re.compile(rb"(\d{1,9}) 0 obj\b")
 PAGE = re.compile(rb"/Type\s*/Page\b")
 CONTENTS = re.compile(rb"/Contents (\d{1,9}) 0 R")
@@ -52,8 +54,18 @@ class _Objects:
         return self._read(self.parts[number][0])
 
     def stream(self, number: int) -> bytes:
-        packed = base64.a85decode(self._read(self.parts[number][1]), adobe=True)
-        return self._read(zlib.decompressobj().decompress(packed, self.work_left + 1))
+        """The unpacked stream, decoded in pieces: ``a85decode`` takes up to 94 times its input in memory."""
+        packed = self.parts[number][1].removeprefix(b"<~").translate(None, b" \t\n\r\v")
+        if not packed.endswith(b"~>"):
+            raise ValueError("this PDF has a stream without an end")
+        packed = self._read(packed[:-2].replace(b"z", b"!!!!!"))
+        unpacker = zlib.decompressobj()
+        return b"".join(
+            self._read(
+                unpacker.decompress(base64.a85decode(packed[start : start + PIECE]), self.work_left + 1)
+            )
+            for start in range(0, len(packed), PIECE)
+        )
 
     def _read(self, data: bytes) -> bytes:
         self.work_left -= len(data)

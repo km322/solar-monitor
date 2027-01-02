@@ -47,7 +47,7 @@ TOLD_PANELS = "stopped_panels_emailed"
 
 
 def send_email(login: tuple[str, str], subject: str, text: str) -> None:
-    """Send an email from the Gmail address in ``login`` to itself. ``OSError`` when that fails."""
+    """Email the Gmail address in ``login`` from itself, or raise ``OSError`` or ``UnicodeError``."""
     message = EmailMessage()
     message["From"] = message["To"] = login[0]
     message["Subject"] = subject
@@ -60,9 +60,9 @@ def send_email(login: tuple[str, str], subject: str, text: str) -> None:
         server.send_message(message)
 
 
-def _why_not_sent(error: OSError) -> str:
+def _why_not_sent(error: OSError | UnicodeError) -> str:
     """What to tell the person about a failed ``send_email``."""
-    if isinstance(error, smtplib.SMTPAuthenticationError):
+    if isinstance(error, (smtplib.SMTPAuthenticationError, UnicodeError)):
         return (
             "Gmail refused the sign-in. Check the address, and that GMAIL_APP_PASSWORD in .env is an app "
             "password, not your normal one."
@@ -111,7 +111,7 @@ class Alerts:
         """Send a test email now. Returns what went wrong, if anything."""
         try:
             self.send(self.login, f"{self.site_name}: test email", "Email alerts from Solar Monitor work.\n")
-        except OSError as error:
+        except (OSError, UnicodeError) as error:
             log.warning("could not send the test email: %s", error)
             return _why_not_sent(error)
         return None
@@ -131,7 +131,7 @@ class Alerts:
     def _sent(self, subject: str, text: str) -> bool:
         try:
             self.send(self.login, f"{self.site_name}: {subject}", text)
-        except OSError as error:
+        except (OSError, UnicodeError) as error:
             log.warning('could not send the email "%s"; will try again: %s', subject, error)
             return False
         log.info('sent the email "%s"', subject)

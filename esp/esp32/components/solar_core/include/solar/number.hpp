@@ -29,7 +29,7 @@ NumberText shown_number(Micro value, int shown);
 /// value / 10^from rounded to `to` decimals, as Python's round() does with the nearest float.
 int64_t python_round(int64_t value, int from, int to);
 
-/// round(100 * part / whole), halves to even.
+/// round(100 * part / whole), halves to even, and no further than an int goes.
 int percent(Micro part, Micro whole);
 
 }

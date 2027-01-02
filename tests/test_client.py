@@ -117,11 +117,16 @@ class LoginReplyTests(unittest.TestCase):
             (["other=1", "session=abc"], b'{"session": "xyz"}', "abc"),
             ([], b'{"session": "xyz"}', "xyz"),
             (["session="], b'{"session": ""}', None),
+            ([], b'{"session": "a\\nb"}', None),
             ([], b"[]", None),
             ([], b"<html>", None),
         ):
             with self.subTest(cookies=cookies, body=body):
                 self.assertEqual(pvs._session_from(Response(200, body, cookies)), session)
+
+    def test_a_reply_nested_too_deep_is_not_json(self):
+        with self.assertRaisesRegex(ValueError, "nested too deep"):
+            Response(200, b"[" * 200_000, []).json()
 
 
 class ClientTests(unittest.TestCase):
@@ -356,7 +361,7 @@ class ClientTests(unittest.TestCase):
         def serve():
             for _ in range(2):
                 connection, _ = server.accept()
-                with connection, suppress(ConnectionError):
+                with connection, suppress(OSError):
                     connection.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
                     connection.shutdown(socket.SHUT_WR)
                     while connection.recv(4096):

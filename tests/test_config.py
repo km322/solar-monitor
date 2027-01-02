@@ -110,6 +110,19 @@ class ConfigTests(ConfigTestCase):
         os.environ["PGE_PASSWORD"] = "from-env"
         self.assertEqual(load_settings(self.dir / "config.toml").pge_login, ("me@example.com", "from-env"))
 
+    def test_a_sign_in_with_one_half_missing_stays_off_with_a_warning(self):
+        self.write(".env", "GMAIL_ADDRESS=me@gmail.com\nPGE_PASSWORD=secret\n")
+        with self.assertLogs("solar_monitor.config", level="WARNING") as logs:
+            settings = load_settings(self.dir / "config.toml")
+        self.assertEqual((settings.pge_login, settings.gmail_login), (None, None))
+        self.assertEqual(
+            [record.getMessage() for record in logs.records],
+            [
+                "the PG&E check is off: PGE_USERNAME in .env is empty; set both to turn it on",
+                "email alerts are off: GMAIL_APP_PASSWORD in .env is empty; set both to turn it on",
+            ],
+        )
+
     def test_unreadable_sign_ins_turn_their_features_off_but_never_open_the_dashboard(
         self,
     ):
@@ -291,7 +304,7 @@ class BillingSettingsTests(ConfigTestCase):
             "BILLING_INCOME_TIER": ("0", "4"),
             "BILLING_HEAT_SOURCE": ("M", "BH"),
             "BILLING_BASELINE_TERRITORY": ("U", "XX", "A"),
-            "BILLING_UTILITY_USERS_TAX_PCT": ("nan", "inf", "five"),
+            "BILLING_UTILITY_USERS_TAX_PCT": ("nan", "inf", "five", "1e308"),
         }
         for variable, values in cases.items():
             for value in values:
@@ -358,6 +371,10 @@ class EnvFileParsingTests(unittest.TestCase):
                 "SOLAR_DATA_DIR": "/data",
             },
         )
+
+    def test_a_password_that_starts_with_a_hash_needs_quotes(self):
+        values = self.parse("PGE_PASSWORD=#1sun\nDASHBOARD_PASSWORD='#1sun'\n")
+        self.assertEqual(values, {"PGE_PASSWORD": "", "DASHBOARD_PASSWORD": "#1sun"})
 
     def test_a_comment_after_an_empty_value_leaves_it_empty(self):
         values = self.parse(

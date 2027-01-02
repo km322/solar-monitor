@@ -187,6 +187,15 @@ test("a bill with nothing new says so, and one that can't be used says why", asy
   assert.ok(!body().find("button", "Fill in from a bill").disabled);
 });
 
+test("a file that is too large for a bill is not sent", async () => {
+  await load();
+  const file = Object.assign(withAttribute("type", "file"), { files: [new File([new Uint8Array(5_000_001)], "scan.pdf")] });
+  file.dispatchEvent(new Event("change"));
+  await settle();
+  assert.match(body().textContent, /This file is too large\. A bill from pge\.com is under 5 MB\./);
+  assert.deepEqual(requested(), []);
+});
+
 test("a server without settings shows Home", async () => {
   location.hash = "#settings";
   const done = settings.load();

@@ -930,6 +930,14 @@ class PgeSyncTests(unittest.TestCase):
         self.assertTrue(self.script.clients[0].closed)
         self.assertFalse(self.script.clients[1].closed)
 
+    def test_waiting_for_a_code_clears_the_error_of_the_pull_before(self):
+        self.script.login_error = PgeUnavailable("HTTP Error: 503")
+        sync = self.make()
+        self.assertIsNotNone(sync.sync()["last_error"])
+        self.script.login_error = None
+        status = sync.sync()
+        self.assertEqual((status["state"], status["last_error"]), ("choose", None))
+
     def test_a_password_rejected_twice_in_a_row_pauses_the_daily_pull_until_a_pull_works(self):
         self.script.login_error = LoginRejected("Login failed: bad password")
         sync = self.make(auto=True)
@@ -1265,7 +1273,21 @@ class OpowerClientTests(unittest.TestCase):
             ),
             (self.opower.CannotConnect("PG&E is down"), PgeUnavailable, "PG&E is down"),
             (aiohttp.ClientConnectionError("no route"), PgeUnavailable, "no route"),
-            (TimeoutError(), PgeUnavailable, "no answer in time"),
+            (
+                caused_by(self.opower.CannotConnect(TimeoutError()), TimeoutError()),
+                PgeUnavailable,
+                "no answer in time",
+            ),
+            (
+                caused_by(ApiException("Client Error: ", url="https://x.example/"), TimeoutError()),
+                PgeUnavailable,
+                "no answer in time",
+            ),
+            (
+                self.opower.CannotConnect("Could not fetch utility accounts: 2222222222, 6666666666"),
+                PgeUnavailable,
+                "Could not fetch utility accounts: account ending 2222, account ending 6666",
+            ),
             (ApiException("HTTP Error: 500", url="https://x.example/"), PgeUnavailable, "HTTP Error: 500"),
             (KeyError("actions"), PgeUnavailable, "an unexpected reply from PG&E (KeyError)"),
         )
@@ -1477,6 +1499,18 @@ class RealOpowerSignInTests(unittest.TestCase):
         error = self.outcome()
         self.assertIsInstance(error, LoginRejected)
         self.assertEqual(str(error), "Login failed: Invalid login")
+
+    def test_a_sign_in_that_pg_e_could_not_run_is_not_a_rejection(self):
+        failures = {
+            "with PG&E's errors": {"error": [{"message": "An internal server error has occurred"}]},
+            "without a reason": {},
+        }
+        for name, failure in failures.items():
+            with self.subTest(name):
+                self.login_answer = {"state": "ERROR", **failure}
+                error = self.outcome()
+                self.assertIsInstance(error, PgeUnavailable)
+                self.assertTrue(error.retryable)
 
     def test_trouble_after_pg_e_took_the_password_is_not_a_rejection(self):
         cases = {

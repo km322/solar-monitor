@@ -588,7 +588,7 @@ def main(argv: list[str] | None = None) -> int:
         settings = load_settings(Path(args.config), reveal=False)
         report = Report(settings.timezone)
     except SETTINGS_ERRORS as exc:
-        print(f"The settings are not valid ({exc}); fix config.toml or .env.")
+        print(system.time_zone_problem() or f"The settings are not valid ({exc}); fix config.toml or .env.")
         return 1
     report.say("Solar connection test")
     with ExitStack() as stack:

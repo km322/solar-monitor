@@ -10,6 +10,19 @@ Press **Check for updates** at the bottom of the page, next to the version. If t
 2. It keeps a copy of the database as `data/solar.before-update.db`, in place of the one from the last update.
 3. It switches to the new version and restarts, and open dashboards reload themselves. If the new version doesn't start, the old one comes back.
 
+To put that copy of the database back, run this and then [restart Solar Monitor](settings.md#use-a-changed-setting). It loses what was recorded since the update:
+
+```sh
+python3 -c "import sqlite3; sqlite3.connect('file:data/solar.before-update.db?mode=ro', uri=True).backup(sqlite3.connect('data/solar.db'))"
+```
+
+In Docker, use these instead:
+
+```sh
+docker compose exec solar python -c "import sqlite3; sqlite3.connect('file:/data/solar.before-update.db?mode=ro', uri=True).backup(sqlite3.connect('/data/solar.db'))"
+docker compose restart
+```
+
 Solar Monitor asks GitHub only when someone presses the button, and installs only this project's own releases. Without a [sign-in](settings.md#sign-in), anyone on your home network can press it.
 
 | Where it runs | Good to know |

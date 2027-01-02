@@ -144,6 +144,22 @@ void test_damaged_record() {
     EXPECT(numbers(log) == (std::vector<int>{1, 3, 4, 5, 6}));
 }
 
+/// A sector that no longer erases cleanly costs the record that meets it one attempt, and nothing more.
+void test_worn_sector() {
+    SimFlash flash(kSectors + 1);
+    flash.wear((kFirst + 2) * kSectorBytes);
+    Log log(flash);
+    int refused = 0;
+    for (int i = 1; i <= 100; ++i) {
+        if (append(log, i)) continue;
+        ++refused;
+        EXPECT(append(log, i));
+    }
+    EXPECT(refused > 1 && refused < 20);
+    expect_run(numbers(log), 100);
+    expect_run(numbers(Log(flash)), 100);
+}
+
 /// Cut at every write and erase of 40 records, then going on: only the record being written may be missing.
 void test_power_cuts() {
     SimFlash whole(kSectors + 1);
@@ -222,6 +238,7 @@ int main() {
     test_withdraw();
     test_other_version();
     test_damaged_record();
+    test_worn_sector();
     test_power_cuts();
     test_repeated_cuts();
     test_garbage();

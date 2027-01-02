@@ -154,7 +154,6 @@ class PgeSync:
             else:
                 with self._lock:
                     self._state, self._options, self._waiting_since = "code", {}, self.clock()
-                self._record(last_error=None)
                 log.info("PG&E: asked PG&E to send the sign-in code")
         return self.status()
 

@@ -1,11 +1,12 @@
-retrieved = 2026-11-27
-review_by = 2026-12-31
-expected_change = 2027-01-01
+retrieved = 2027-01-01
+review_by = 2027-07-01
+expected_change = 2027-07-01
 
 [sources]
 ETOUC = "https://www.pge.com/tariffs/assets/pdf/tariffbook/ELEC_SCHEDS_E-TOU-C.pdf"
 AL7797 = "https://www.pge.com/tariffs/assets/pdf/adviceletter/ELEC_7797-E.pdf"
 AL7846 = "https://www.pge.com/tariffs/assets/pdf/adviceletter/ELEC_7846-E.pdf"
+AL8056 = "https://www.pge.com/tariffs/assets/pdf/adviceletter/ELEC_8056-E.pdf"
 CDTFA = "https://cdtfa.ca.gov/taxes-and-fees/special-taxes-and-fees-tax-rates/"
 CC_PAGE = "https://www.pge.com/en/account/billing-and-assistance/understand-your-bill/california-climate-credit.html"
 
@@ -22,6 +23,13 @@ total_non_care = 0.01230
 total_medical_baseline = 0.00639
 status = "verified"
 src = ["ETOUC", "AL7846"]
+
+[[nbc]]
+start = 2027-01-01
+total_non_care = 0.01823
+total_medical_baseline = 0.01278
+status = "verified"
+src = ["ETOUC", "AL8056"]
 
 [state_surcharge]
 start = 2019-01-01
@@ -40,3 +48,15 @@ bill_month = "2026-09"
 amount = 36.18
 status = "verified"
 src = ["CC_PAGE"]
+
+[[climate_credit]]
+bill_month = "2027-08"
+amount = 42.11
+status = "verified"
+src = ["ETOUC", "AL8056"]
+
+[[climate_credit]]
+bill_month = "2027-09"
+amount = 42.11
+status = "verified"
+src = ["ETOUC", "AL8056"]

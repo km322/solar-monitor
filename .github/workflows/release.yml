@@ -17,6 +17,10 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      - name: Check that the tag is the version in the code
+        run: |
+          gh api "repos/$GH_REPO/contents/solar_monitor/__init__.py?ref=$GITHUB_SHA" \
+            -H "Accept: application/vnd.github.raw" | grep -qx "__version__ = \"${GITHUB_REF_NAME#v}\""
       - name: Find the CI run of this commit, which must have passed
         id: ci
         run: |

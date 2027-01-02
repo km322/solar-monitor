@@ -203,11 +203,11 @@ bool SectorLog::start_sector(uint32_t time) {
     writer.fixed(time, 4);
     writer.fixed(crc32(header, kCheckedHeaderBytes), 4);
     end_ = 0;
+    newest_ = sequence;
     if (!flash_.erase_sector(base(sequence)) || !flash_.write(base(sequence), header, sizeof header) ||
         !sector(sequence)) {
         return false;
     }
-    newest_ = sequence;
     end_ = kSectorHeaderBytes;
     return true;
 }

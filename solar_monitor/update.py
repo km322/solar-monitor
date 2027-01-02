@@ -114,9 +114,9 @@ class GitCopy:
             self._git("merge-base", "--is-ancestor", "HEAD", tag)
         except OSError as error:
             raise ByHand("The code on this computer has changes of its own.") from error
-        changed_here = set(self._git("diff", "--name-only", "HEAD").splitlines())
-        changed_there = set(self._git("diff", "--name-only", "HEAD", tag).splitlines())
-        added = self._git("diff", "--name-only", "--diff-filter=A", "HEAD", tag).splitlines()
+        changed_here = set(self._git("diff", "--name-only", "--no-renames", "HEAD").splitlines())
+        changed_there = set(self._git("diff", "--name-only", "--no-renames", "HEAD", tag).splitlines())
+        added = self._git("diff", "--name-only", "--no-renames", "--diff-filter=A", "HEAD", tag).splitlines()
         changed_here |= {name for name in added if (self.root / name).exists()}
         if both := sorted(changed_here & changed_there):
             raise ByHand(f"You changed {', '.join(both)}, and this version changes it too.")

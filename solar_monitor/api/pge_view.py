@@ -37,8 +37,6 @@ def pvs_hours(conn: sqlite3.Connection, tz: ZoneInfo, first_day: date, last_day:
     Built like ``billing.hours``, but an outage is always spread evenly by time and ``estimated``.
     """
     buckets = span_buckets("day", first_day, last_day, tz)
-    if not buckets:
-        return {}
     for series, deltas in billing.meter_deltas(conn, tz, first_day, last_day, ["consumption"]).items():
         distribute(deltas, buckets, series, spread_gaps=True)
     hours = {}

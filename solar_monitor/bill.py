@@ -65,7 +65,7 @@ def _settings(text: str) -> dict[str, str]:
     found = {}
     for variable, (_, convert) in {**BILLING_FIELDS, **SEED_FIELDS}.items():
         values = {}
-        for printed in re.findall(PATTERNS[variable], text):
+        for printed in dict.fromkeys(re.findall(PATTERNS[variable], text)):
             value = re.sub(r"[$,]", "", wordings.get(printed, printed))
             with contextlib.suppress(ValueError):
                 values[convert(value)] = value

@@ -380,6 +380,7 @@ class SendTests(unittest.TestCase):
         refused = smtplib.SMTPAuthenticationError(535, b"5.7.8 Username and Password not accepted")
         for error, words in (
             (refused, "not your normal one"),
+            (UnicodeEncodeError("ascii", "ö", 0, 1, "ordinal not in range(128)"), "not your normal one"),
             (ssl.SSLCertVerificationError("certificate verify failed"), "Install Certificates"),
             (TimeoutError("timed out"), "Check the internet connection"),
         ):

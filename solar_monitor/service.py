@@ -22,7 +22,8 @@ from pathlib import Path
 from types import ModuleType
 
 from . import store, system
-from .config import SETTINGS_ERRORS, load_settings
+from .config import SETTINGS_ERRORS, load_settings, resolve_timezone
+from .run import dashboard_port
 from .service_state import LAST_EXIT
 
 BACKENDS = {"darwin": "service_macos", "linux": "service_linux", "win32": "service_windows"}
@@ -41,12 +42,20 @@ def _backend() -> ModuleType:
 
 
 def install() -> int:
-    """Install and start the service. Linux and Windows need the dashboard's port, for the firewall."""
+    """Install and start the service. Linux and Windows need the dashboard's port, for the firewall.
+
+    They stop at settings that the app itself would not start with.
+    """
     backend = _backend()
     if sys.platform == "darwin":
         return backend.install()
+    if problem := system.time_zone_problem():
+        print(problem)
+        return 1
     try:
-        port = load_settings(reveal=False).web_port
+        settings = load_settings(reveal=False)
+        resolve_timezone(settings.timezone)
+        port = dashboard_port(None, settings.web_port)
     except SETTINGS_ERRORS as exc:
         print(f"The settings are not valid ({exc}); fix config.toml or .env, then run this again.")
         return 1

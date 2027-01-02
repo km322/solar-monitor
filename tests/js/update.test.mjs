@@ -89,7 +89,7 @@ test("it says that it looks, and then that this is the newest version", async ()
 
 test("a newer version comes with the Update button and a link to what is new", async () => {
   await openWith(FOUND);
-  assert.match(shown(), /Version 0\.11\.0 is available.*about a minute/);
+  assert.match(shown(), /Version 0\.11\.0 is available.*a few minutes/);
   assert.ok($("ud-body").find("button", "Update"));
   const link = $("ud-body").find("a", "What's new");
   assert.deepEqual(["href", "target", "rel"].map((name) => link.getAttribute(name)), [NOTES, "_blank", "noopener noreferrer"]);

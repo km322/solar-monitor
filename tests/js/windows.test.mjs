@@ -1,6 +1,7 @@
 /** The windows over the page: Troubleshoot, Check against PG&E, Updates and a panel's details. */
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { beforeEach, test } from "node:test";
 import { $, failAll, request, requested, settle } from "./page.mjs";
 import * as checkDialog from "../../solar_monitor/static/js/check-dialog.js";
@@ -114,6 +115,7 @@ test("Try again repeats a pull that got no answer, but never sends a code twice"
   request("/api/pge").answer(PGE);
   await settle();
   $("pg-body").find("button", "Pull from PG&E now").click();
+  assert.match($("pg-body").textContent, /Pulling from PG&E.*This can take a few minutes\./);
   request("/api/pge/sync").fail();
   await settle();
   $("pg-body").find("button", "Try again").click();
@@ -176,4 +178,9 @@ test("a pull that runs elsewhere is waited for until the window closes", async (
   await settle();
   t.mock.timers.tick(3000);
   assert.deepEqual(requested(), []);
+});
+
+test("the spinner's slower turn for reduced motion comes after its usual one, which would undo it", () => {
+  const css = readFileSync(new URL("../../solar_monitor/static/style.css", import.meta.url), "utf8");
+  assert.ok(css.indexOf(".spinner { animation-duration: 3s; }") > css.indexOf("animation: spin"));
 });

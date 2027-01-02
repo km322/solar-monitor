@@ -1,3 +1,4 @@
+#include <climits>
 #include <cmath>
 #include <cstdlib>
 #include <random>
@@ -75,6 +76,7 @@ void test_rounding() {
     EXPECT(percent(1 * kOne, 8 * kOne) == 12);
     EXPECT(percent(3 * kOne, 8 * kOne) == 38);
     EXPECT(percent(11'992'030'273, 6'148'970'215) == 195);
+    EXPECT(percent(50 * kOne, 1) == INT_MAX && percent(-50 * kOne, 1) == INT_MIN);
 }
 
 void test_against_the_c_library() {

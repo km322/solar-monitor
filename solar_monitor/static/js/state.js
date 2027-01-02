@@ -56,8 +56,11 @@ async function requestJSON(url, options = {}) {
   return response.json();
 }
 
-/** signal: ends the request early. */
-export const getJSON = (url, signal) => requestJSON(url, { signal });
+/** A request of a refresh ends before the next refresh, so that a server that is gone is reported. */
+const ANSWER_LIMIT_MS = 30_000;
+
+/** signal: ends the request early, instead of the usual limit. */
+export const getJSON = (url, signal = AbortSignal.timeout?.(ANSWER_LIMIT_MS)) => requestJSON(url, { signal });
 
 /** Ask the server to do something. fields go as a form. */
 export const postJSON = (url, fields = null) => requestJSON(url, { method: "POST", body: fields && new URLSearchParams(fields) });

@@ -23,7 +23,7 @@ If Solar Monitor is already running, [restart it](settings.md#use-a-changed-sett
 ## Change a password
 
 1. Open `.env` in the project folder, with `nano .env` on a Mac or Linux, or `notepad .env` on Windows.
-2. Replace everything after the `=` with the new password, for example `PGE_PASSWORD=myNewPassword`. Put it in single quotes if it contains a space followed by `#`, or starts or ends with a space. Save the file.
+2. Replace everything after the `=` with the new password, for example `PGE_PASSWORD=myNewPassword`. Put it in single quotes if it starts with `#` or with a quote, contains a space followed by `#`, or starts or ends with a space. Save the file.
 3. [Run the command](#protect-them-with-one-command) again. It protects the new password and leaves the others as they are.
 4. [Restart Solar Monitor](settings.md#use-a-changed-setting).
 

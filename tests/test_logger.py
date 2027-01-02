@@ -487,6 +487,31 @@ class LoggerTests(unittest.TestCase):
             logger.poll_once()
             self.assertEqual(logger.find_pvs.call_count, scans)
 
+    def test_a_pvs_that_answers_without_data_never_starts_a_scan(self):
+        logger = self.make_logger()
+        logger.find_pvs = mock.Mock(return_value=[])
+        variables = self.mock.state.variables
+        for name in [n for n in variables if n.startswith(("/sys/livedata/", "/sys/devices/meter/"))]:
+            del variables[name]
+        for _ in range(3):
+            self.assertFalse(logger.poll_once())
+            self.clock.now += 300
+        self.assertEqual(self.events(), ["unrecognized_data"])
+        logger.find_pvs.assert_not_called()
+
+    def test_a_problem_of_this_computer_never_starts_a_scan(self):
+        logger = self.make_logger()
+        logger.find_pvs = mock.Mock(return_value=[])
+        failed_write = mock.patch.object(
+            store, "_insert_panels", side_effect=sqlite3.OperationalError("disk I/O error")
+        )
+        with failed_write, self.assertLogs("solar_monitor.logger", level="ERROR"):
+            for _ in range(3):
+                logger._safe_poll()
+                self.clock.now += 300
+        self.assertEqual(self.events(), ["local_error"])
+        logger.find_pvs.assert_not_called()
+
     def test_wrong_device_triggers_rediscovery_right_away(self):
         logger = self.make_logger(serial="Z9999")
         logger.find_pvs = mock.Mock(return_value=[])

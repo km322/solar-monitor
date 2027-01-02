@@ -57,6 +57,7 @@ class Json {
 
     Json& null() { return put("null"); }
     Json& boolean(bool value) { return put(value ? "true" : "false"); }
+    /// Without std::to_chars(), which takes 200 bytes more of the ESP32's stack.
     Json& integer(std::optional<int64_t> value);
     Json& string(std::string_view utf8);
     /// value / 10^decimals.

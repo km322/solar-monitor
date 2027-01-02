@@ -39,9 +39,12 @@ class SimFlash final : public solar::Flash {
             if (damage_ == 2) bytes_[i] = 0;
             if (damage_ == 3) bytes_[i] = static_cast<uint8_t>(random_());
         }
+        if (offset == worn_) bytes_[offset] = 0;
         return powered_;
     }
 
+    /// The sector at this offset no longer erases cleanly.
+    void wear(size_t offset) { worn_ = offset; }
     /// The power goes during the operation of that number from now, 1 being the next. `damage`: 0 to 4.
     void cut_at(int operation, int damage) {
         until_cut_ = operation;
@@ -78,6 +81,7 @@ class SimFlash final : public solar::Flash {
 
     std::vector<uint8_t> bytes_;
     size_t size_;
+    size_t worn_ = SIZE_MAX;
     std::minstd_rand random_;
     int until_cut_ = 0;
     int operations_ = 0;

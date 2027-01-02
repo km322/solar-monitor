@@ -14,7 +14,7 @@ import time
 from collections.abc import Callable
 
 from .api.home_view import power_now
-from .pvs import PVSClient, PVSError, livedata_time, to_float
+from .pvs import PVSClient, PVSError, PVSNoData, livedata_time, to_float
 from .store import NEGATIVE_HOME_KW
 
 log = logging.getLogger("solar_monitor.live")
@@ -72,6 +72,8 @@ class LiveFeed:
     def _fetch(self) -> dict:
         """Ask the PVS. Home usage below zero is a sensor's mistake: it is passed on, and flagged."""
         livedata = self._connected_client().livedata()
+        if not livedata:
+            raise PVSNoData("the PVS has no live data")
         stamp = livedata_time(livedata.get("/sys/livedata/time"))
         if not stamp or abs(self.wall_clock() - stamp) > LIVE_MAX_AGE:
             log.debug("live data is missing its time or is too old (%s)", stamp)
