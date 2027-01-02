@@ -64,7 +64,7 @@ def _launchctl(*args: str) -> subprocess.CompletedProcess:
 
 def _refuse_sudo() -> None:
     """Stop under sudo, which would leave root's files where the user's own agent has to write."""
-    if os.getuid() == 0 and os.environ.get("SUDO_USER", "root") != "root":
+    if os.environ.get("SUDO_USER", "root") != "root" and os.getuid() == 0:
         raise SystemExit(
             f"Run this without sudo: the service belongs to your own user ({os.environ['SUDO_USER']}) "
             "and needs no root."

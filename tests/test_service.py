@@ -128,7 +128,7 @@ class MacInstallTests(unittest.TestCase):
 
     def test_sudo_is_refused_but_a_real_root_login_is_not(self):
         with (
-            mock.patch.object(service_macos.os, "getuid", return_value=0),
+            mock.patch.object(service_macos.os, "getuid", create=True, return_value=0),
             mock.patch.dict(service_macos.os.environ, SUDO_USER="sol"),
         ):
             for action in (service_macos.install, service_macos.uninstall):
@@ -138,7 +138,7 @@ class MacInstallTests(unittest.TestCase):
         self.assertEqual(self.commands, [])
         self.assertFalse(self.plist.exists())
         with (
-            mock.patch.object(service_macos.os, "getuid", return_value=0),
+            mock.patch.object(service_macos.os, "getuid", create=True, return_value=0),
             mock.patch.dict(service_macos.os.environ),
         ):
             service_macos.os.environ.pop("SUDO_USER", None)
