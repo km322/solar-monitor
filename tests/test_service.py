@@ -8,7 +8,7 @@ import tomllib
 import unittest
 from contextlib import redirect_stdout
 from io import StringIO
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from subprocess import CompletedProcess
 from unittest import mock
 
@@ -71,7 +71,7 @@ class LaunchdTests(unittest.TestCase):
         output = StringIO()
         with (
             mock.patch.object(service_macos, "protected_folder", return_value="~/Downloads"),
-            mock.patch.object(service_macos, "PROJECT_ROOT", Path("/Users/x/Downloads/Ket's code")),
+            mock.patch.object(service_macos, "PROJECT_ROOT", PurePosixPath("/Users/x/Downloads/Ket's code")),
             redirect_stdout(output),
         ):
             service_macos.install()
